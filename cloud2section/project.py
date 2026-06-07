@@ -110,9 +110,16 @@ def load_project(toml_path: Path) -> Project:
             n_voxel_layers=p.get("n_voxel_layers"),
         )
 
+    cloud_path = (base / proj["las_file"]).resolve()
+    if cloud_path.suffix.lower() not in {".las", ".laz", ".e57"}:
+        raise ValueError(
+            f"Unsupported point cloud format '{cloud_path.suffix}'. "
+            "Use .laz, .las, or .e57."
+        )
+
     return Project(
         name=proj["name"],
-        las_file=(base / proj["las_file"]).resolve(),
+        las_file=cloud_path,
         output_dir=(base / proj.get("output_dir", "output")).resolve(),
         cell_size=float(proj.get("cell_size", 0.005)),
         slab_depth=float(proj.get("slab_depth", 0.30)),

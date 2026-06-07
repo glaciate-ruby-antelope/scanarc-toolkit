@@ -33,17 +33,40 @@ def _safe_fc_name(name: str) -> str:
 
 
 def _load_points(las_file: Path) -> np.ndarray:
-    """Load XYZ from a LAS/LAZ file. Returns (N, 3) float64 array."""
+    """Load XYZ from a LAS/LAZ or E57 file. Returns (N, 3) float64 array."""
     click.echo(f"  Loading {las_file.name} ...")
-    with laspy.open(las_file) as f:
-        las = f.read()
-    pts = np.vstack([
-        las.x.astype(np.float64),
-        las.y.astype(np.float64),
-        las.z.astype(np.float64),
-    ]).T
+    suffix = las_file.suffix.lower()
+    if suffix == ".e57":
+        pts = _load_e57(las_file)
+    else:
+        pts = _load_las(las_file)
     click.echo(f"  {len(pts):,} points loaded")
     return pts
+
+
+def _load_las(path: Path) -> np.ndarray:
+    with laspy.open(path) as f:
+        las = f.read()
+    return las.xyz.astype(np.float64)  # las.xyz returns (N,3) numpy array
+
+
+def _load_e57(path: Path) -> np.ndarray:
+    import pye57
+    e57 = pye57.E57(str(path))
+    chunks = []
+    for i in range(e57.scan_count):
+        data = e57.read_scan(i, ignore_missing_fields=True)
+        x = data["cartesianX"].astype(np.float64)
+        y = data["cartesianY"].astype(np.float64)
+        z = data["cartesianZ"].astype(np.float64)
+        # apply scan's own pose (translation + rotation stored in E57 header)
+        header = e57.get_header(i)
+        rot = np.array(header.rotation_matrix, dtype=np.float64).reshape(3, 3)
+        tra = np.array(header.translation, dtype=np.float64)
+        local = np.vstack([x, y, z]).T          # (N, 3)
+        world = local @ rot.T + tra             # apply rigid-body transform
+        chunks.append(world)
+    return np.vstack(chunks)
 
 
 def _process_vertical(
