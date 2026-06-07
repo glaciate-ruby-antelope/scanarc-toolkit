@@ -60,8 +60,14 @@ _MACRO_HEADER = '''\
 #   Macro > Macros... > select this file > Execute
 #
 # Camera alignment (facades/sections):
-#   Click the blue transparent face in the 3D view, then press Numpad 0
-#   (or View > Standard Views > Align to selection).
+#   Click the blue dashed face → Numpad 0 to snap camera perpendicular.
+#
+# Drawing workflow (Draft workbench):
+#   1. Click the blue dashed face → Numpad 0  (align camera)
+#   2. With face still selected → press W      (set Draft working plane)
+#   3. Double-click the group folder in the model tree (activates it)
+#   4. Draw — lines go into the active group and sit in front of the image
+#   5. Double-click the document root when done to deactivate the group
 #
 # Each run creates or updates objects.  Safe to re-run after adding sections.
 
@@ -113,6 +119,10 @@ def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
     obj.XSize = xsize_mm
     obj.YSize = ysize_mm
     obj.Placement = _placement(cx_mm, cy_mm, cz_mm, alpha_deg, is_vertical)
+    try:
+        obj.ViewObject.Transparency = 20  # keep image visible but let drawn lines show through
+    except Exception:
+        pass
     return obj
 
 
