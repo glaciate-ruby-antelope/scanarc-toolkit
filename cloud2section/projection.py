@@ -1,0 +1,143 @@
+"""
+X-ray orthographic projection of point clouds.
+
+Algorithm (same as PointCab's X-ray mode):
+  1. Project all points onto the section plane.
+  2. Filter: keep only points within the slab (|w| <= slab_depth/2).
+  3. Divide the slab depth into n_voxel_layers thin slices.
+  4. For each (u, v) pixel cell, count how many distinct depth layers
+     contain at least one point. This is the "voxel accumulation" count.
+     It evens out scanner density variation (a face 1m away from the scanner
+     has 4x the point density of a face 2m away, but both fill the same
+     voxel layers).
+  5. Apply tone mapping (sqrt scale) and invert: dense = dark, empty = white.
+
+Efficiency:
+  All steps use numpy vectorised operations. No Python loop over layers.
+  The key trick: encode each point as a 3D voxel index (row, col, layer),
+  then np.unique() deduplicates within each voxel, then np.bincount()
+  counts occupied layers per 2D cell -- all in O(N log N).
+"""
+
+import numpy as np
+from PIL import Image
+
+from .geometry import project_to_plane
+
+
+def generate_xray(
+    points: np.ndarray,
+    origin: np.ndarray,
+    u_hat: np.ndarray,
+    v_hat: np.ndarray,
+    n_hat: np.ndarray,
+    cell_size: float,
+    w_min: float,
+    w_max: float,
+    n_voxel_layers: int = 64,
+) -> tuple[Image.Image, float, float, float, float]:
+    """
+    Generate an X-ray orthographic image from a point cloud projection.
+
+    Args:
+        points        : (N, 3) float64 point cloud
+        origin        : (3,) plane origin
+        u_hat         : (3,) horizontal direction on plane (u axis)
+        v_hat         : (3,) vertical direction on plane (v axis, = Z for facades)
+        n_hat         : (3,) plane normal (depth / slab direction)
+        cell_size     : pixel size in metres
+        w_min, w_max  : slab extent in the n_hat direction (metres)
+                        For facades: -slab_depth/2 .. +slab_depth/2
+                        For plans:   z_bottom .. z_top
+        n_voxel_layers: number of depth voxel layers for accumulation
+
+    Returns:
+        img           : PIL Image, mode='L', 8-bit greyscale
+                        White = empty, dark = dense (like pencil on paper)
+                        Row 0 = top of image = maximum v (up or north)
+        u_min, u_max  : extent of the image in u direction (metres)
+        v_min, v_max  : extent of the image in v direction (metres)
+
+    Raises:
+        ValueError if no points are found in the slab.
+    """
+    u, v, w = project_to_plane(points, origin, u_hat, v_hat, n_hat)
+
+    # --- Slab filter ---
+    mask = (w >= w_min) & (w <= w_max)
+    u_f = u[mask]
+    v_f = v[mask]
+    w_f = w[mask]
+
+    if len(u_f) == 0:
+        raise ValueError(
+            f"No points found in slab (w_min={w_min:.3f}, w_max={w_max:.3f}). "
+            "Check slab_depth and section placement."
+        )
+
+    # --- Grid bounds ---
+    u_min = float(u_f.min())
+    u_max = float(u_f.max())
+    v_min = float(v_f.min())
+    v_max = float(v_f.max())
+
+    n_cols = max(1, int(np.ceil((u_max - u_min) / cell_size)))
+    n_rows = max(1, int(np.ceil((v_max - v_min) / cell_size)))
+
+    # Guard against pathologically large grids
+    if n_cols * n_rows > 400_000_000:
+        raise ValueError(
+            f"Grid too large: {n_cols} x {n_rows} = {n_cols*n_rows:,} cells. "
+            "Increase cell_size or reduce slab extent."
+        )
+
+    # --- Pixel indices for each filtered point ---
+    col_idx = np.clip(
+        ((u_f - u_min) / cell_size).astype(np.int32), 0, n_cols - 1
+    )
+    row_idx = np.clip(
+        ((v_f - v_min) / cell_size).astype(np.int32), 0, n_rows - 1
+    )
+
+    # --- Voxel layer index ---
+    depth_range = w_max - w_min
+    if depth_range < 1e-9:
+        layer_idx = np.zeros(len(w_f), dtype=np.int32)
+    else:
+        layer_idx = np.clip(
+            ((w_f - w_min) / depth_range * n_voxel_layers).astype(np.int32),
+            0, n_voxel_layers - 1,
+        )
+
+    # --- Vectorised voxel accumulation ---
+    # Encode each point as a unique 3D voxel integer:
+    #   vox = (row * n_cols + col) * n_voxel_layers + layer
+    flat_2d = row_idx.astype(np.int64) * n_cols + col_idx.astype(np.int64)
+    vox_3d  = flat_2d * np.int64(n_voxel_layers) + layer_idx.astype(np.int64)
+
+    # Deduplicate: each voxel counted at most once regardless of point density
+    unique_3d = np.unique(vox_3d)
+
+    # 2D cell index for each unique voxel
+    unique_2d = (unique_3d // n_voxel_layers).astype(np.int64)
+
+    # Count occupied voxel layers per 2D cell
+    accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
+    accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
+
+    # --- Tone mapping ---
+    # sqrt scale: moderate compression, preserves gradation better than log
+    # for architectural sections (not as aggressive as point cloud terrain maps)
+    acc_max = float(accumulation.max())
+    if acc_max > 0:
+        acc_norm = np.sqrt(accumulation / acc_max)
+    else:
+        acc_norm = accumulation
+
+    # Invert: dense = dark (0), empty = white (255)
+    # Flip vertically: row 0 = bottom in numpy but we want row 0 = top in image
+    # so that v (height or northing) increases upward when displayed
+    img_data = np.flipud(((1.0 - acc_norm) * 255).astype(np.uint8))
+
+    img = Image.fromarray(img_data, mode="L")
+    return img, u_min, u_max, v_min, v_max
