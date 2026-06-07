@@ -165,6 +165,80 @@ except Exception:
 '''
 
 
+_WATCHER_TEMPLATE = '''\
+#!/usr/bin/env python3
+# cloud2section -- FreeCAD live-update watcher
+# Run this macro ONCE in FreeCAD.  After that, every time you run
+#   cloud2section run <project.toml>
+# FreeCAD will automatically reload the image planes — no manual macro
+# execution needed.
+#
+# To stop watching:  FreeCADGui.getMainWindow()._c2s_watcher = None
+
+import os
+import FreeCAD
+import FreeCADGui
+
+_MACRO = os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    {macro_rel!r},
+))
+
+try:
+    from PySide2.QtCore import QObject, QTimer
+except ImportError:
+    from PySide6.QtCore import QObject, QTimer
+
+
+class _C2SWatcher(QObject):
+    def __init__(self, macro_path):
+        super().__init__()
+        self._macro = macro_path
+        self._mtime = 0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._check)
+        self._timer.start(1000)
+        FreeCAD.Console.PrintMessage(
+            f"[cloud2section] Live watcher active.\\n"
+            f"[cloud2section] Watching: {{self._macro}}\\n"
+            "[cloud2section] Stop: FreeCADGui.getMainWindow()._c2s_watcher = None\\n"
+        )
+
+    def _check(self):
+        try:
+            mtime = os.path.getmtime(self._macro)
+        except OSError:
+            return
+        if mtime == self._mtime:
+            return
+        self._mtime = mtime
+        FreeCAD.Console.PrintMessage("[cloud2section] Update detected — reloading...\\n")
+        try:
+            with open(self._macro, encoding="utf-8") as fh:
+                code = fh.read()
+            exec(compile(code, self._macro, "exec"), {{"__file__": self._macro}})
+            FreeCAD.Console.PrintMessage("[cloud2section] Done.\\n")
+        except Exception as exc:
+            FreeCAD.Console.PrintError(f"[cloud2section] Error: {{exc}}\\n")
+
+
+_mw = FreeCADGui.getMainWindow()
+_mw._c2s_watcher = _C2SWatcher(_MACRO)
+'''
+
+
+def generate_watcher_macro(macro_path: Path, watcher_path: Path) -> None:
+    """Generate a FreeCAD watcher macro that auto-executes macro_path on change."""
+    try:
+        rel = macro_path.resolve().name   # watcher sits next to the main macro
+    except Exception:
+        rel = macro_path.name
+    watcher_path.write_text(
+        _WATCHER_TEMPLATE.format(macro_rel=rel),
+        encoding="utf-8",
+    )
+
+
 def generate_macro(metadata_path: Path, macro_path: Path) -> None:
     """Read sections.json and write a FreeCAD macro to macro_path."""
     with open(metadata_path) as f:
