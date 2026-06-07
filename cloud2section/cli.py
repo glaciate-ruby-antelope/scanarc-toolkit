@@ -18,7 +18,7 @@ import laspy
 import numpy as np
 from tqdm import tqdm
 
-from .freecad_macro import generate_macro, generate_watcher_macro
+from .freecad_macro import generate_macro
 from .geometry import define_vertical_plane, facade_alpha_degrees
 from .project import Project, SectionDef, PlanDef, load_project
 from .projection import generate_xray
@@ -201,86 +201,6 @@ def main():
     """cloud2section — X-ray orthographic sections from LiDAR, for FreeCAD."""
 
 
-def _process_all(
-    proj,
-    project_file: Path,
-    only: tuple[str, ...],
-    cloud: np.ndarray,
-) -> None:
-    """Run all section projections and write outputs. Called from run and watch loop."""
-    filter_names = set(only) if only else None
-
-    def should_process(name: str) -> bool:
-        return filter_names is None or name in filter_names
-
-    metadata = {"project": proj.name, "images": []}
-
-    if proj.facades:
-        click.echo(f"Facades ({len(proj.facades)}):")
-        for sec in proj.facades:
-            if not should_process(sec.name):
-                continue
-            try:
-                metadata["images"].append(_process_vertical(
-                    name=sec.name, sec_type="facade",
-                    points_xy=sec.points, cloud=cloud,
-                    cell_size=sec.cell_size or proj.cell_size,
-                    slab_depth=sec.slab_depth or proj.slab_depth,
-                    n_voxel_layers=sec.n_voxel_layers or proj.n_voxel_layers,
-                    output_dir=proj.output_dir,
-                ))
-            except ValueError as e:
-                click.echo(f"    [WARNING] {sec.name}: {e}", err=True)
-
-    if proj.sections:
-        click.echo(f"\nSections ({len(proj.sections)}):")
-        for sec in proj.sections:
-            if not should_process(sec.name):
-                continue
-            try:
-                metadata["images"].append(_process_vertical(
-                    name=sec.name, sec_type="section",
-                    points_xy=sec.points, cloud=cloud,
-                    cell_size=sec.cell_size or proj.cell_size,
-                    slab_depth=sec.slab_depth or proj.slab_depth,
-                    n_voxel_layers=sec.n_voxel_layers or proj.n_voxel_layers,
-                    output_dir=proj.output_dir,
-                ))
-            except ValueError as e:
-                click.echo(f"    [WARNING] {sec.name}: {e}", err=True)
-
-    if proj.plans:
-        click.echo(f"\nPlans ({len(proj.plans)}):")
-        for plan in proj.plans:
-            if not should_process(plan.name):
-                continue
-            try:
-                metadata["images"].append(_process_plan(
-                    plan=plan, cloud=cloud,
-                    cell_size=plan.cell_size or proj.cell_size,
-                    n_voxel_layers=plan.n_voxel_layers or proj.n_voxel_layers,
-                    output_dir=proj.output_dir,
-                ))
-            except ValueError as e:
-                click.echo(f"    [WARNING] {plan.name}: {e}", err=True)
-
-    click.echo()
-    macro_name   = proj.name.replace(" ", "_")
-    meta_path    = proj.output_dir / "sections.json"
-    macro_path   = project_file.parent / f"{macro_name}.FCMacro"
-    watcher_path = project_file.parent / f"{macro_name}_watch.FCMacro"
-
-    with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump(metadata, f, indent=2, ensure_ascii=False)
-
-    generate_macro(meta_path, macro_path)
-    generate_watcher_macro(macro_path, watcher_path)
-
-    n = len(metadata["images"])
-    click.echo(f"✓  {n} image(s) → {proj.output_dir.name}/")
-    click.echo(f"✓  {macro_path.name}  +  {watcher_path.name}")
-
-
 @main.command("run")
 @click.argument("project_file", type=click.Path(exists=True, path_type=Path))
 @click.option(
@@ -288,87 +208,120 @@ def _process_all(
     default=None, multiple=True,
     help="Process only sections with these names (repeatable). Default: all.",
 )
-@click.option(
-    "--watch", "-w", is_flag=True, default=False,
-    help="Re-run automatically whenever the TOML is saved (Ctrl-C to stop).",
-)
-def run(project_file: Path, only: tuple[str, ...], watch: bool):
+def run(project_file: Path, only: tuple[str, ...]):
     """
-    Process all sections in PROJECT_FILE and generate the FreeCAD macros.
+    Process all sections in PROJECT_FILE and generate the FreeCAD macro.
 
     \b
-    Normal workflow:
+    Workflow:
       1. Edit your project TOML (add facades, sections, plans with XY picks).
       2. Run:  cloud2section run myproject.toml
-      3. In FreeCAD, run <Name>_watch.FCMacro once to enable live updates.
-      4. Next time you run cloud2section, FreeCAD updates automatically.
+      3. Open FreeCAD, run the generated .FCMacro.
+      4. Use the Draft workbench to trace over the positioned image planes.
 
-    Live workflow (keeps cloud in memory, re-runs on TOML save):
-      cloud2section run myproject.toml --watch
+    To add a section later:
+      1. Add it to the TOML.
+      2. Re-run this command.
+      3. Re-run the macro in FreeCAD -- only new/changed planes are affected.
     """
-    import time
-
     click.echo(f"\ncloud2section :: {project_file.name}")
     click.echo("─" * 52)
 
     proj = load_project(project_file)
     proj.output_dir.mkdir(parents=True, exist_ok=True)
 
+    # Filter by --only if given
+    filter_names = set(only) if only else None
+
+    def should_process(name: str) -> bool:
+        return filter_names is None or name in filter_names
+
+    # Load point cloud once for all sections
     cloud = _load_points(proj.las_file)
     click.echo()
-    _process_all(proj, project_file, only, cloud)
 
-    if not watch:
-        macro_name = proj.name.replace(" ", "_")
-        watcher_name = f"{macro_name}_watch.FCMacro"
-        click.echo()
-        click.echo("Next steps in FreeCAD:")
-        click.echo(f"  1. Run {macro_name}.FCMacro  (loads image planes)")
-        click.echo(f"  2. Run {watcher_name} once   (enables live auto-update)")
-        click.echo()
-        return
+    metadata = {"project": proj.name, "images": []}
 
-    # ── Watch mode ────────────────────────────────────────────────────────────
+    # ── Facades ──────────────────────────────────────────────────────────────
+    if proj.facades:
+        click.echo(f"Facades ({len(proj.facades)}):")
+        for sec in proj.facades:
+            if not should_process(sec.name):
+                continue
+            try:
+                item = _process_vertical(
+                    name         = sec.name,
+                    sec_type     = "facade",
+                    points_xy    = sec.points,
+                    cloud        = cloud,
+                    cell_size    = sec.cell_size    or proj.cell_size,
+                    slab_depth   = sec.slab_depth   or proj.slab_depth,
+                    n_voxel_layers = sec.n_voxel_layers or proj.n_voxel_layers,
+                    output_dir   = proj.output_dir,
+                )
+                metadata["images"].append(item)
+            except ValueError as e:
+                click.echo(f"    [WARNING] {sec.name}: {e}", err=True)
+
+    # ── Sections ─────────────────────────────────────────────────────────────
+    if proj.sections:
+        click.echo(f"\nSections ({len(proj.sections)}):")
+        for sec in proj.sections:
+            if not should_process(sec.name):
+                continue
+            try:
+                item = _process_vertical(
+                    name         = sec.name,
+                    sec_type     = "section",
+                    points_xy    = sec.points,
+                    cloud        = cloud,
+                    cell_size    = sec.cell_size    or proj.cell_size,
+                    slab_depth   = sec.slab_depth   or proj.slab_depth,
+                    n_voxel_layers = sec.n_voxel_layers or proj.n_voxel_layers,
+                    output_dir   = proj.output_dir,
+                )
+                metadata["images"].append(item)
+            except ValueError as e:
+                click.echo(f"    [WARNING] {sec.name}: {e}", err=True)
+
+    # ── Plans ─────────────────────────────────────────────────────────────────
+    if proj.plans:
+        click.echo(f"\nPlans ({len(proj.plans)}):")
+        for plan in proj.plans:
+            if not should_process(plan.name):
+                continue
+            try:
+                item = _process_plan(
+                    plan         = plan,
+                    cloud        = cloud,
+                    cell_size    = plan.cell_size or proj.cell_size,
+                    n_voxel_layers = plan.n_voxel_layers or proj.n_voxel_layers,
+                    output_dir   = proj.output_dir,
+                )
+                metadata["images"].append(item)
+            except ValueError as e:
+                click.echo(f"    [WARNING] {plan.name}: {e}", err=True)
+
+    # ── Write outputs ─────────────────────────────────────────────────────────
     click.echo()
-    click.echo(f"Watching {project_file.name} — save the TOML to trigger a re-run.")
-    click.echo("Ctrl-C to stop.\n")
 
-    last_toml_mtime = project_file.stat().st_mtime
-    last_las_path   = proj.las_file
+    meta_path  = proj.output_dir / "sections.json"
+    macro_name = proj.name.replace(" ", "_")
+    # Macro lives at project root (next to TOML and .FCStd), not inside sections/
+    macro_path = project_file.parent / f"{macro_name}.FCMacro"
 
-    while True:
-        try:
-            time.sleep(1)
-        except KeyboardInterrupt:
-            click.echo("\nStopped.")
-            break
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(metadata, f, indent=2, ensure_ascii=False)
 
-        try:
-            mtime = project_file.stat().st_mtime
-        except OSError:
-            continue
+    generate_macro(meta_path, macro_path)
 
-        if mtime == last_toml_mtime:
-            continue
-
-        last_toml_mtime = mtime
-        click.echo(f"\n── TOML changed — re-running ──")
-
-        try:
-            proj = load_project(project_file)
-        except Exception as e:
-            click.echo(f"  [ERROR] {e}", err=True)
-            continue
-
-        proj.output_dir.mkdir(parents=True, exist_ok=True)
-
-        if proj.las_file != last_las_path:
-            click.echo("  Point cloud changed — reloading...")
-            cloud = _load_points(proj.las_file)
-            last_las_path = proj.las_file
-
-        click.echo()
-        _process_all(proj, project_file, only, cloud)
+    n = len(metadata["images"])
+    click.echo(f"✓  {n} image(s) → {proj.output_dir.name}/")
+    click.echo(f"✓  FreeCAD macro → {macro_path.name}  (project root)")
+    click.echo()
+    click.echo("Next step in FreeCAD:")
+    click.echo(f"  Macro > Macros... > {macro_path.name} > Execute")
+    click.echo()
 
 
 @main.command("init")
