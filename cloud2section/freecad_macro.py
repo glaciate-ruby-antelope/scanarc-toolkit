@@ -71,6 +71,10 @@ import Part
 import FreeCAD
 import FreeCADGui
 
+# All image paths are relative to this macro file.
+# Move the whole project folder and nothing breaks.
+_BASE = os.path.dirname(os.path.abspath(__file__))
+
 doc = FreeCAD.activeDocument()
 if doc is None:
     doc = FreeCAD.newDocument("Sections")
@@ -166,28 +170,38 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
     with open(metadata_path) as f:
         meta = json.load(f)
 
-    images = meta["images"]
+    images  = meta["images"]
+    mac_dir = macro_path.resolve().parent   # always absolute so relative_to() works
+
     lines = [_MACRO_HEADER]
 
     for item in images:
         is_vertical = item["type"] in ("facade", "section")
-        c = item["center_mm"]
-        fc   = item["fc_name"]          # e.g. c2s_nord
-        grp  = fc + "_grp"              # e.g. c2s_nord_grp
-        face = fc + "_face"             # e.g. c2s_nord_face
+        c    = item["center_mm"]
+        fc   = item["fc_name"]
+        grp  = fc + "_grp"
+        face = fc + "_face"
         label = f"{item['type'].capitalize()}: {item['name']}"
+
+        # Relative path from macro file to the PNG image
+        img_abs = Path(item["filepath"])
+        try:
+            rel = img_abs.relative_to(mac_dir)
+            # Use forward slashes — os.path.join handles them on all platforms
+            filepath_expr = f'os.path.normpath(os.path.join(_BASE, {repr(rel.as_posix())}))'
+        except ValueError:
+            # Different filesystem root — fall back to absolute (should not happen)
+            filepath_expr = repr(str(img_abs))
 
         lines.append(f"# {'─' * 56}")
         lines.append(f"# {item['type'].upper()}: {item['name']}")
         lines.append(f"")
 
-        # Group
         lines.append(f"_grp = _upsert_group({repr(grp)}, {repr(label)})")
 
-        # ImagePlane
         lines.append(f"_img = _upsert_plane(")
         lines.append(f"    name       = {repr(fc)},")
-        lines.append(f"    filepath   = {repr(item['filepath'])},")
+        lines.append(f"    filepath   = {filepath_expr},")
         lines.append(f"    cx_mm      = {c[0]:.4f},")
         lines.append(f"    cy_mm      = {c[1]:.4f},")
         lines.append(f"    cz_mm      = {c[2]:.4f},")
@@ -198,7 +212,6 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         lines.append(f")")
         lines.append(f"_add_to_group(_grp, _img)")
 
-        # Alignment face (facades and cut sections only — plans use top view naturally)
         if is_vertical:
             lines.append(f"_face = _upsert_align_face(")
             lines.append(f"    name       = {repr(face)},")

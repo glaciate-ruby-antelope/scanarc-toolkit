@@ -307,7 +307,8 @@ def run(project_file: Path, only: tuple[str, ...]):
 
     meta_path  = proj.output_dir / "sections.json"
     macro_name = proj.name.replace(" ", "_")
-    macro_path = proj.output_dir / f"{macro_name}.FCMacro"
+    # Macro lives at project root (next to TOML and .FCStd), not inside sections/
+    macro_path = project_file.parent / f"{macro_name}.FCMacro"
 
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2, ensure_ascii=False)
@@ -315,8 +316,8 @@ def run(project_file: Path, only: tuple[str, ...]):
     generate_macro(meta_path, macro_path)
 
     n = len(metadata["images"])
-    click.echo(f"✓  {n} image(s) → {proj.output_dir}/")
-    click.echo(f"✓  FreeCAD macro → {macro_path.name}")
+    click.echo(f"✓  {n} image(s) → {proj.output_dir.name}/")
+    click.echo(f"✓  FreeCAD macro → {macro_path.name}  (project root)")
     click.echo()
     click.echo("Next step in FreeCAD:")
     click.echo(f"  Macro > Macros... > {macro_path.name} > Execute")
@@ -351,10 +352,25 @@ def init(project_name: str, las_file: str, output: str | None):
     out_path = Path(output) if output else Path(f"{project_name.replace(' ', '_')}.toml")
 
     content = f'''\
+# Recommended project layout:
+#
+#   {project_name.replace(' ', '_')}/        ← project root (keep everything here)
+#   ├── {out_path.name}   ← this file
+#   ├── {project_name.replace(' ', '_')}.FCMacro  ← generated macro (run in FreeCAD)
+#   ├── {project_name.replace(' ', '_')}.FCStd     ← your FreeCAD file
+#   ├── cloud/                       ← point cloud(s)
+#   │   └── scan.e57
+#   └── sections/                    ← generated images (output_dir below)
+#       ├── EG.png
+#       ├── sud.png
+#       └── sections.json
+#
+# Move the whole folder and nothing breaks — all paths are relative.
+
 [project]
 name        = {repr(project_name)}
 las_file    = {repr(las_file)}
-output_dir  = "output"
+output_dir  = "sections"
 
 # Pixel size in metres. 5 mm is good for detailed facades at 1:50.
 # Use 0.010 (10 mm) for large facades or plans to keep file sizes manageable.
