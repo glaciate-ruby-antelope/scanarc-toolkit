@@ -1,79 +1,76 @@
 # cloud2section
 
-X-ray orthographic section generator from LiDAR point clouds, designed for architectural survey workflows on Fedora Linux with FreeCAD output.
+X-ray orthographic section generator from LiDAR point clouds, designed for
+architectural survey workflows on Fedora Linux with FreeCAD output.
 
 ## What it does
 
-Reads a LiDAR point cloud (LAS, LAZ, or E57) and produces PNG X-ray images of facades, cut sections, and floor plans — positioned in 3D space. Generates a FreeCAD Python macro (`.FCMacro`) that loads all images as `Image::ImagePlane` objects at their correct coordinates, ready for tracing in the Draft workbench.
+Reads a LiDAR point cloud (LAS, LAZ, or E57) and produces PNG X-ray images of
+facades, cut sections, and floor plans — positioned in 3D space. Generates a
+FreeCAD Python macro (`.FCMacro`) that loads all images as `Image::ImagePlane`
+objects at correct coordinates inside organised group folders, ready for tracing
+in the Draft workbench.
 
-The X-ray algorithm matches PointCab: voxel accumulation (count occupied depth layers per pixel column, not raw point count) + sqrt tone mapping. This evens out scanner density variation.
+X-ray algorithm: voxel accumulation (count occupied depth layers per pixel
+column, not raw point count) + sqrt tone mapping. Matches PointCab output.
 
 ## Environment
 
 - **Python**: 3.14 in `.venv/`
 - **Activate**: `source .venv/bin/activate`
-- **Run CLI**: `.venv/bin/cloud2section` (or activate venv first)
+- **Run CLI**: `.venv/bin/cloud2section` (or activate venv / use alias)
 - **Install/update**: `.venv/bin/pip install -e .`
 - **Platform**: Fedora Linux
 
-## Project layout
+## Repository layout
 
 ```
-cloud2section/
+cloud2section/          ← repo root (also used as a project here for testing)
 ├── pyproject.toml
+├── README.md
 ├── CLAUDE.md
-├── cloud2section/
-│   ├── cli.py           — entry point, point cloud loading, section dispatch
-│   ├── geometry.py      — vertical plane from 2 XY picks, projection math
-│   ├── projection.py    — vectorised voxel X-ray accumulation (numpy only)
-│   ├── project.py       — TOML loader + dataclasses (Project, SectionDef, PlanDef)
-│   └── freecad_macro.py — .FCMacro generator
-└── example/
-    └── example_project.toml
+├── cloud2section/      ← Python package
+│   ├── cli.py           entry point: cloud loading, section dispatch, probe/init/run/info
+│   ├── geometry.py      vertical plane from 2 XY picks, projection math
+│   ├── projection.py    vectorised voxel X-ray accumulation (numpy only)
+│   ├── project.py       TOML loader + dataclasses (Project, SectionDef, PlanDef)
+│   └── freecad_macro.py .FCMacro generator (groups, image planes, alignment faces)
+├── example/
+│   └── example_project.toml
+└── TestProject/        ← live test project (not committed)
 ```
 
 ## Key dependencies
 
 | Package | Role |
 |---------|------|
-| `laspy[lazrs]` | Read LAS/LAZ files (Cyclone Register 360 export) |
-| `pye57` | Read E57 files (native Leica format) |
-| `numpy` | Vectorised voxel accumulation |
+| `laspy[lazrs]` | Read LAS/LAZ |
+| `pye57` | Read E57 (pye57 applies per-scan pose via `transform=True` default — do NOT re-apply manually) |
+| `numpy` | Vectorised projection |
 | `Pillow` | PNG output |
 | `click` | CLI |
-| `tqdm` | Progress bar |
 
 ## Point cloud formats
 
-**Recommended: export as LAZ from Cyclone Register 360.**
-- LAZ (compressed LAS) is smaller than E57, faster to load, and has the most mature tooling (`laspy` + `lazrs`).
-- E57 is also supported — the loader reads all scans, applies each scan's stored rigid-body pose (rotation + translation from the E57 header), and concatenates into a single array.
-- LAS (uncompressed) works but files are large.
+- **LAZ**: recommended — smaller, faster, best tooling
+- **LAS**: works, large files
+- **E57**: supported; `pye57.read_scan(i)` already applies the scan pose; do not re-apply rotation/translation manually (was a bug, now fixed)
 
-Both formats carry the local coordinate system you set up in Cyclone Register 360 (0.00 = main door threshold, Z up, roughly north-aligned).
+## Coordinate system
 
-## Coordinate system convention
-
-- Origin (0, 0, 0): main door threshold
+- Origin (0, 0, 0): main door threshold (set in Cyclone Register 360)
 - Z+: up
-- Roughly north-aligned (main facade aligned if not orthogonal)
-- All picks and outputs in **metres**
-- FreeCAD macro uses **millimetres** (multiplied ×1000 internally)
+- Roughly north-aligned
+- All picks and outputs in **metres**; FreeCAD macro uses **millimetres** (×1000)
 
 ## CLI commands
 
 ```bash
-# Create project template
-cloud2section init "House Name" scan.laz
-
-# Process all sections → PNG images + FreeCAD macro
-cloud2section run myproject.toml
-
-# Process only specific sections (fast re-run after adding one section)
-cloud2section run myproject.toml --only nord --only EG
-
-# Show project summary without processing
-cloud2section info myproject.toml
+cloud2section init  "Name" scan.e57        # create TOML template
+cloud2section run   project.toml           # process all sections
+cloud2section run   project.toml --only nord  # process one section
+cloud2section probe project.toml <name>    # diagnose slab placement
+cloud2section info  project.toml           # print summary
 ```
 
 ## Project TOML schema
@@ -81,86 +78,123 @@ cloud2section info myproject.toml
 ```toml
 [project]
 name           = "My House"
-las_file       = "cloud.laz"    # relative to this TOML; .e57 also accepted
-output_dir     = "output"
-cell_size      = 0.005          # metres/pixel (5 mm = 1:50 detail)
-slab_depth     = 0.30           # slab thickness for facades/sections (metres)
-n_voxel_layers = 64             # depth resolution for accumulation
+las_file       = "cloud/scan.e57"   # .laz also accepted; relative to TOML
+output_dir     = "sections"
+cell_size      = 0.005
+slab_depth     = 0.30
+n_voxel_layers = 64
 
 [[facades]]
 name   = "nord"
-points = [[x1, y1], [x2, y2]]  # 2 XY picks; pick left-to-right facing the facade
-# slab_depth / cell_size / n_voxel_layers can override project defaults
+points = [[x1, y1], [x2, y2]]      # XY only; pick left-to-right facing facade
+# slab_depth / cell_size / n_voxel_layers override project defaults
 
 [[sections]]
 name       = "schnitt_AA"
 points     = [[x1, y1], [x2, y2]]
-slab_depth = 0.10               # thin for a crisp cut line
+slab_depth = 0.10
 
 [[plans]]
 name     = "EG"
 z_bottom = -0.10
 z_top    =  1.20
-cell_size = 0.010               # 10 mm is enough for plans
+cell_size = 0.010
 ```
 
-## Picking coordinates
+## Recommended project folder layout
 
-**In CloudCompare** (recommended for LAS/LAZ):
-1. Open your `.laz` file
-2. Select the point cloud object
-3. Press `Shift+P` (Point Picking tool)
-4. Click a point on the facade
-5. Read X, Y from the CloudCompare console (Z is ignored for facades/sections)
+```
+MyProject/
+├── MyProject.toml
+├── MyProject.FCMacro       ← at project root (not inside sections/)
+├── MyProject.FCStd
+├── cloud/
+│   └── scan.e57
+└── sections/               ← output_dir
+    ├── EG.png
+    ├── sud.png
+    └── sections.json
+```
 
-**In CloudCompare for E57**: same workflow — open the `.e57`, all scans are merged automatically.
+Macro uses `_BASE = os.path.dirname(os.path.abspath(__file__))` and relative
+paths, so the whole folder can be moved freely.
 
-Convention for facades: pick **left-to-right when standing outside facing the facade**. This determines the "front" normal direction for slab filtering.
+## FreeCAD macro — what it generates
 
-## FreeCAD workflow
+Per section:
+- `App::DocumentObjectGroup` (`c2s_<name>_grp`, label "Facade: nord" etc.)
+  - `Image::ImagePlane` (`c2s_<name>`) — 20% transparent so drawn lines show through
+  - `Part::Feature` face (`c2s_<name>_face`) — blue dashed, coplanar with image;
+    select → Numpad 0 to align camera; select → W to set Draft working plane
 
-1. Run `cloud2section run myproject.toml` → generates `output/*.png` + `output/MyHouse.FCMacro`
-2. Open FreeCAD → **Draft workbench**
-3. `Macro > Macros... > MyHouse.FCMacro > Execute`
-4. All image planes appear at correct 3D positions (facades vertical, plans horizontal)
-5. Trace over the images using Draft tools
+Plans get a group + image plane only (no alignment face needed).
 
-**Adding a section later:**
-1. Add `[[facades]]` / `[[sections]]` / `[[plans]]` entry to the TOML
-2. Re-run `cloud2section run myproject.toml --only <new_name>`
-3. Re-execute the macro in FreeCAD — existing planes are updated, new ones added, no duplicates
+The macro is idempotent: re-running updates existing objects in place, adds new
+ones, never duplicates. Objects removed from TOML must be deleted manually.
 
-## Algorithm detail (projection.py)
+## FreeCAD drawing workflow
 
-1. Project all cloud points onto the section plane → local (u, v, w) coordinates
-2. Filter: keep points where `w_min ≤ w ≤ w_max` (slab)
-3. Assign each filtered point to a 3D voxel: `(row, col, layer)`
-4. `np.unique()` deduplicates — each voxel counts once regardless of scanner density
-5. `np.bincount()` counts occupied layers per 2D pixel cell
-6. Sqrt tone mapping, invert (dense=dark), flip vertically (row 0 = top)
-7. Output: 8-bit greyscale PNG
+1. Click blue dashed face → **Numpad 0** (camera perpendicular to facade)
+2. Face still selected → **W** (set Draft working plane to facade)
+3. **Double-click group folder** in model tree (activates it — shown bold)
+4. Draw with Draft tools → objects go into the group, in front of the image
+5. **Double-click document root** when done (deactivates group)
 
-All steps are vectorised numpy — no Python loop over points or layers.
+## `probe` command
 
-## Geometry (geometry.py)
+Used to diagnose "No points found in slab" warnings:
 
-Facades and sections are always **vertical** planes. Given two XY picks P1, P2:
-- `u_hat` = unit vector from P1 → P2 (horizontal, along facade)
-- `v_hat` = (0, 0, 1) always (vertical, up)
-- `n_hat` = cross(u_hat, v_hat) = plane normal (depth direction)
+```bash
+cloud2section probe project.toml <section_name>
+```
 
-Plans use world axes: u=X (Easting), v=Y (Northing), n=Z (vertical).
+Prints:
+- Cloud bounding box (reveals coordinate system mismatches)
+- Plane geometry (origin, u_hat, n_hat)
+- Histogram of signed distances (w) from plane in 0.25 m bins
+- Bars marked "◄ IN SLAB" show where the slab currently sits
 
-## E57 loading detail (cli.py `_load_e57`)
+Common causes of empty slabs:
+- E57 double-transform bug (fixed: pye57 applies pose automatically)
+- Picks made in a different coordinate system than the cloud
+- Exterior wall not scanned (interior-only scan)
+- Picks at wrong XY (use probe to find correct offset)
 
-- Opens the file with `pye57.E57`
-- Iterates all scans (`scan_count`)
-- For each scan: reads `cartesianX/Y/Z`, applies stored pose (`rotation_matrix` + `translation` from the E57 scan header) to transform from scanner-local to project coordinates
-- Concatenates all scans into one (N, 3) float64 array
+## Algorithm detail
 
-## Known issues / next features
+### projection.py — generate_xray()
 
-- If facades appear upside-down in FreeCAD, add `flip_y = true` option (not yet implemented)
-- `--only` flag works for fast re-runs but the full cloud is still loaded; a bounding-box pre-filter would speed this up for large clouds
-- Intensity channel not yet used as an alternative to voxel count for X-ray accumulation
-- Point colours (RGB from E57) not yet supported
+1. Project all cloud points onto section plane → local (u, v, w)
+2. Filter: `w_min ≤ w ≤ w_max` (slab)
+3. Assign each point to 3D voxel index `(row, col, layer)`
+4. `np.unique(vox_3d)` — deduplicate (each voxel counts once)
+5. `np.bincount(unique_2d)` — count occupied layers per 2D cell
+6. Sqrt tone mapping, invert (dense=dark), `np.flipud` (row 0 = top)
+7. Return 8-bit greyscale PIL Image
+
+All numpy, no Python loop over points.
+
+### geometry.py — define_vertical_plane()
+
+Facades and sections are always vertical. From two XY picks P1, P2:
+- `u_hat` = normalised (P2 - P1) in XY (along facade)
+- `v_hat` = (0, 0, 1) always (up)
+- `n_hat` = cross(u_hat, v_hat) = (u_hat[1], -u_hat[0], 0) (plane normal)
+
+Plans: u=world X, v=world Y, n=world Z.
+
+### freecad_macro.py — generate_macro()
+
+- Resolves `macro_path` to absolute before computing relative image paths
+  (mac_dir = macro_path.resolve().parent) to avoid relative-vs-absolute mismatch
+- Image paths in macro: `os.path.normpath(os.path.join(_BASE, 'sections/EG.png'))`
+- Rotation for vertical planes: rot_z(alpha).multiply(rot_x(90))
+  — tilts local Y from world Y to world Z, then spins to face correct direction
+
+## Known issues / future work
+
+- `--only` flag re-loads the full cloud; a bounding-box pre-filter would speed
+  this up for large clouds with many spatially separated sections
+- Intensity channel not yet used as alternative X-ray accumulation source
+- Point RGB colours (from E57) not yet supported
+- `flip_y` option not yet implemented (may be needed for some FreeCAD versions)

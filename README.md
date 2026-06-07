@@ -3,9 +3,9 @@
 Generate X-ray orthographic sections from LiDAR point clouds, with automatic
 FreeCAD import at correct 3D positions.
 
-Replaces the PointCab X-ray workflow with open-source tools: CloudCompare for
-point picking, cloud2section for image generation, FreeCAD Draft workbench for
-tracing.
+Replaces the PointCab X-ray workflow with open-source tools: Cyclone Register 360
+for scanning and registration, CloudCompare for point picking, cloud2section for
+image generation, FreeCAD Draft workbench for tracing.
 
 ---
 
@@ -17,75 +17,125 @@ due to scanner distance variation), the slab is divided into N voxel layers.
 Each pixel counts how many distinct layers contain at least one point. This
 evens out density variation and gives a smooth, PointCab-like X-ray look.
 
+Tone mapping: square-root scale, inverted (dense = dark, empty = white).
+
 ---
 
 ## Installation (Fedora)
 
 ```bash
-pip install --user laspy[lazrs] numpy Pillow click tqdm
-pip install --user -e /path/to/cloud2section
+cd /path/to/cloud2section
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e .
 ```
 
-Or with pipx for isolation:
+Add a permanent alias so the command works from any directory:
 
 ```bash
-pipx install /path/to/cloud2section
+echo 'alias cloud2section="/path/to/cloud2section/.venv/bin/cloud2section"' >> ~/.bashrc
+source ~/.bashrc
 ```
+
+---
+
+## Point cloud formats
+
+| Format | Support | Notes |
+|--------|---------|-------|
+| `.laz` | Full | Recommended — smaller, faster to load |
+| `.las` | Full | Uncompressed, large files |
+| `.e57` | Full | Native Leica format; all scans merged with pose applied |
+
+Export from Cyclone Register 360 as **LAZ** for best performance.
+E57 is also supported if that is more convenient.
+
+---
+
+## Recommended project layout
+
+```
+MyProject/
+├── MyProject.toml          ← project definition (edit this)
+├── MyProject.FCMacro       ← generated — run in FreeCAD
+├── MyProject.FCStd         ← your FreeCAD file (save here)
+├── cloud/
+│   └── scan.e57            ← point cloud (reference as cloud/scan.e57 in TOML)
+└── sections/               ← generated images + sections.json
+    ├── EG.png
+    ├── sud.png
+    └── sections.json
+```
+
+Move the whole folder and nothing breaks — the macro uses paths relative to
+its own location.
 
 ---
 
 ## Quick start
 
-### 1. Create a project file
+### 1. Create a project
 
 ```bash
-cloud2section init "Haus Müller" scan.laz
+mkdir MyProject && cd MyProject
+cloud2section init "My House" cloud/scan.e57
 ```
 
-This creates `Haus_Müller.toml`. Edit it to add your picks.
+This creates `My_House.toml`. Edit it to add your picks.
 
 ### 2. Pick points in CloudCompare
 
-For each facade or section:
+For each **facade or section**:
 
-1. Open your point cloud in CloudCompare.
+1. Open the point cloud in CloudCompare.
 2. Press **Shift+P** to activate the Point Picking tool.
-3. Click a point on the left edge of the facade (when standing outside).
-4. Read X, Y from the CloudCompare console. Copy them into the TOML.
+3. Click a point on the **left edge** of the facade (when standing outside).
+4. Read X, Y from the CloudCompare console — copy into the TOML.
 5. Repeat for the right edge.
 
-For plans:
+For **plans**:
 
-- Pick a point near the floor to read Z → use as `z_bottom` (minus ~5 cm).
-- Pick a point at window-sill height → use as `z_top`.
+- Pick a point near the floor → `z_bottom` (minus ~5 cm).
+- Pick a point at window-sill height → `z_top`.
 
 ### 3. Generate sections
 
 ```bash
-cloud2section run Haus_Müller.toml
+cloud2section run My_House.toml
 ```
 
-Output in `output/`:
-- `nord.png`, `EG.png`, ... — the X-ray section images
-- `sections.json` — geometry metadata
-- `Haus_Müller.FCMacro` — FreeCAD import macro
+Output:
+- `sections/EG.png`, `sections/sud.png`, ... — X-ray images
+- `sections/sections.json` — geometry metadata
+- `My_House.FCMacro` — FreeCAD macro (at project root)
 
 ### 4. Import into FreeCAD
 
-1. Open FreeCAD (any existing document, or let the macro create one).
-2. **Macro > Macros... > Browse** to `Haus_Müller.FCMacro` > **Execute**.
-3. All image planes appear at their correct 3D positions.
-4. Switch to **Isometric** view to see all planes in space.
-5. Use the **Draft workbench** to trace over the image planes.
+1. Open FreeCAD (any document, or let the macro create one).
+2. **Macro > Macros... > My_House.FCMacro > Execute**.
+3. Image planes appear at their correct 3D positions, organised in folders.
+4. Use the **Draft workbench** to trace over the images.
 
-### 5. Adding a section later
+### 5. Draw over a facade in FreeCAD
 
-1. Add the new entry to your TOML.
-2. Re-run `cloud2section run Haus_Müller.toml`.
-3. Re-run the macro in FreeCAD.
+1. **Click the blue dashed face** of a facade → **Numpad 0** — camera snaps perpendicular.
+2. **Face still selected** → **W** — sets Draft working plane to that facade.
+3. **Double-click the group folder** in the model tree — activates it (shown bold).
+4. **Draw** — lines land inside the group and in front of the semi-transparent image.
+5. **Double-click the document root** when done to deactivate the group.
 
-Existing image planes are updated in place. New ones are created. No
-duplicates. Your traced geometry is not affected.
+### 6. Adding a section later
+
+1. Add an entry to the TOML.
+2. Re-run `cloud2section run My_House.toml`.
+3. Re-execute the macro in FreeCAD — existing planes update, new ones are added,
+   no duplicates, traced geometry is not affected.
+
+To regenerate only one section (faster — cloud stays loaded once):
+
+```bash
+cloud2section run My_House.toml --only nord
+```
 
 ---
 
@@ -93,57 +143,36 @@ duplicates. Your traced geometry is not affected.
 
 ```toml
 [project]
-name           = "Haus Müller"
-las_file       = "scan.laz"      # relative to this TOML file
-output_dir     = "output"        # relative to this TOML file
-cell_size      = 0.005           # metres per pixel (5 mm default)
-slab_depth     = 0.30            # metres, for facades/sections (30 cm default)
-n_voxel_layers = 64              # voxel depth resolution
+name           = "My House"
+las_file       = "cloud/scan.e57"  # relative to this TOML; .laz also works
+output_dir     = "sections"
+cell_size      = 0.005             # metres per pixel (5 mm = 1:50 detail)
+slab_depth     = 0.30              # slab thickness for facades/sections
+n_voxel_layers = 64                # depth voxel resolution
 
-# Facades: 2 XY picks. Always vertical.
-# Pick left-to-right when standing outside facing the facade.
+# Facades — pick left-to-right when standing outside facing the facade.
 [[facades]]
 name        = "nord"
-points      = [[0.0, 12.0], [10.0, 12.0]]
-slab_depth  = 0.20   # optional, overrides project default
-cell_size   = 0.005  # optional, overrides project default
+points      = [[x1, y1], [x2, y2]]
+slab_depth  = 0.20   # optional override
+cell_size   = 0.005  # optional override
 
-# Sections: same geometry as facades.
+# Cut sections — same geometry as facades, usually thinner slab.
 [[sections]]
 name       = "schnitt_AA"
-points     = [[0.0, 6.0], [10.0, 6.0]]
+points     = [[x1, y1], [x2, y2]]
 slab_depth = 0.10
 
-# Plans: horizontal sections, defined by Z range.
-# 0.00 = your local origin (main door threshold).
+# Horizontal plans — defined by Z range. 0.00 = main door threshold.
 [[plans]]
 name           = "EG"
 z_bottom       = -0.10
 z_top          =  1.20
-cell_size      = 0.010   # 10 mm is usually enough for plans
-n_voxel_layers = 128     # optional, overrides project default
+cell_size      = 0.010   # 10 mm is enough for plans
+n_voxel_layers = 128
 ```
 
-### Facade point order and orientation
-
-The two points define the section plane. In the generated image and in FreeCAD:
-- Left edge of image = P1
-- Right edge of image = P2
-
-Convention: pick P1 on the left, P2 on the right, when standing **outside**
-facing the facade. This gives the correct "facade elevation" orientation.
-
-For the **opposite** facade, reverse the points (P1 right, P2 left as seen from
-outside) so the image still reads left-to-right from outside.
-
-### Plan orientation
-
-Plans are projected onto the world XY plane:
-- Image horizontal = world X (Easting)
-- Image top = world Y max (North, assuming your local coordinate system is
-  roughly north-aligned as set up in Cyclone Register 360)
-
-### Cell size recommendations
+### Cell size guide
 
 | Use case              | cell_size |
 |-----------------------|-----------|
@@ -152,77 +181,74 @@ Plans are projected onto the world XY plane:
 | Floor plan 1:50       | 0.010 m   |
 | Floor plan 1:100      | 0.020 m   |
 
-### Slab depth recommendations
+### Slab depth guide
 
-| Use case                        | slab_depth |
-|---------------------------------|------------|
-| Exterior facade                 | 0.20–0.40 m |
-| Interior cut (show wall faces)  | 0.10 m      |
-| Interior cut (show both sides)  | 1.00+ m     |
-| Plan (controlled by z range)    | — (use z_bottom/z_top) |
+| Use case                       | slab_depth  |
+|--------------------------------|-------------|
+| Exterior facade                | 0.20–0.40 m |
+| Interior cut (crisp line)      | 0.10 m      |
+| Interior cut (show both faces) | 1.00+ m     |
+| Plan                           | use z_bottom/z_top |
 
 ---
 
-## FreeCAD workflow notes
+## FreeCAD macro — what it creates
 
-### Image planes appear upside-down or mirrored
+For each section the macro creates an **App::DocumentObjectGroup** (folder) in
+the model tree containing:
 
-FreeCAD's Image::ImagePlane convention:
-- `XSize` is the image width, along the plane's local X axis.
-- `YSize` is the image height, along the plane's local Y axis.
-- Pixel (0, 0) = top-left of image = local (-XSize/2, +YSize/2).
+- **ImagePlane** (`c2s_<name>`) — the X-ray image at its correct 3D position,
+  20% transparent so drawn lines show through.
+- **Alignment face** (`c2s_<name>_face`) — a blue dashed transparent face
+  coplanar with the image. Select it → **Numpad 0** to align the camera
+  perpendicular to that facade. Select it → **W** to set the Draft working plane.
 
-This should match cloud2section's output (row 0 = top = max height/northing).
-If facades appear upside-down, the FreeCAD version you have may use a different
-convention. In that case, open the image in an editor and flip it vertically,
-or wait for a `--flip-y` option in a future release.
+Plans get a folder and image plane only (top view with Numpad 2 is sufficient).
 
-### Draft workbench tracing
+---
 
-1. Set the **Working plane** to match the image plane (use the 3-point picker
-   or select the image plane and use Draft > Set Working Plane).
-2. Enable **Snap to grid** with grid size matching your cell_size.
-3. Trace with **Draft Line**, **Draft Arc**, **Draft Rectangle**.
-4. Export to DXF: File > Export > DXF.
+## Diagnosing a "No points found in slab" warning
 
-### Snap to image plane surface
+```bash
+cloud2section probe My_House.toml <section_name>
+```
 
-Enable **Snap > On faces** in the Draft toolbar so your cursor snaps to the
-surface of the image plane rather than floating in space.
+Prints the cloud bounding box and a histogram of signed distances from the
+plane, showing exactly where the walls are and whether the slab is in the
+right place.
 
 ---
 
 ## CLI reference
 
 ```
-cloud2section init  <name> <las_file>   Create project TOML template
-cloud2section run   <project.toml>      Process all sections, generate macro
-cloud2section run   <project.toml> --only nord --only EG   Process subset
-cloud2section info  <project.toml>      Print project summary
+cloud2section init  <name> <las_file>            Create project TOML template
+cloud2section run   <project.toml>               Process all sections + generate macro
+cloud2section run   <project.toml> --only <name> Process a single section
+cloud2section probe <project.toml> <name>        Diagnose a failing section
+cloud2section info  <project.toml>               Print project summary
 ```
 
 ---
 
-## Memory notes
+## Memory
 
-The full point cloud is loaded into RAM once and reused for all sections.
-A 100 M point cloud uses approximately 2.4 GB (3 × float64 × 100 M).
-
-For very large clouds, you can reduce RAM usage by:
-- Exporting a spatial subset from CloudCompare (Extract > Crop) before running.
-- A chunked loading mode may be added in a future release.
+The full cloud loads into RAM once and is reused for all sections.
+100 M points ≈ 2.4 GB RAM. For very large clouds, crop a spatial subset in
+CloudCompare first (Edit > Crop).
 
 ---
 
 ## Dependencies
 
-| Package        | Purpose                |
-|----------------|------------------------|
-| laspy[lazrs]   | Read LAS/LAZ files     |
-| numpy          | Array math             |
-| Pillow         | PNG output             |
-| click          | CLI                    |
-| tqdm           | Progress bars          |
+| Package      | Purpose                     |
+|--------------|-----------------------------|
+| laspy[lazrs] | Read LAS/LAZ files          |
+| pye57        | Read E57 files              |
+| numpy        | Vectorised voxel projection |
+| Pillow       | PNG output                  |
+| click        | CLI                         |
+| tqdm         | Progress bar                |
 
 No GDAL, no rasterio, no heavy system dependencies.
 
