@@ -112,13 +112,72 @@ def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
 
 '''
 
+_CAMERA_HELPER = '''\
+import math as _math
+import __main__ as _main
+
+def _set_camera(cx_mm, cy_mm, cz_mm, nx, ny, nz, xsize_mm, ysize_mm, is_vertical):
+    """Orient the FreeCAD camera perpendicular to a section plane."""
+    try:
+        from pivy import coin
+    except ImportError:
+        FreeCAD.Console.PrintWarning("[cloud2section] pivy not available\\n")
+        return
+    view = FreeCADGui.activeDocument().activeView()
+    cam  = view.getCameraNode()
+    # Camera forward = opposite of plane normal
+    fx, fy, fz = -nx, -ny, -nz
+    # World up: Z for vertical facades, -Y for plans (so north faces up)
+    if is_vertical:
+        wx, wy, wz = 0., 0., 1.
+    else:
+        wx, wy, wz = 0., -1., 0.
+    # Camera right = forward × up_world
+    rx = fy*wz - fz*wy; ry = fz*wx - fx*wz; rz = fx*wy - fy*wx
+    r_len = _math.sqrt(rx*rx + ry*ry + rz*rz)
+    if r_len < 1e-9: rx, ry, rz = 1., 0., 0.
+    else: rx, ry, rz = rx/r_len, ry/r_len, rz/r_len
+    # Recompute up (ensures orthogonality)
+    ux = ry*fz - rz*fy; uy = rz*fx - rx*fz; uz = rx*fy - ry*fx
+    # Rotation matrix cols: [right | up | -forward]  (camera looks -Z)
+    m = [[rx, ux, -fx], [ry, uy, -fy], [rz, uz, -fz]]
+    tr = m[0][0] + m[1][1] + m[2][2]
+    if tr > 0:
+        s = .5/_math.sqrt(tr+1.); qw = .25/s
+        qx=(m[2][1]-m[1][2])*s; qy=(m[0][2]-m[2][0])*s; qz=(m[1][0]-m[0][1])*s
+    elif m[0][0] > m[1][1] and m[0][0] > m[2][2]:
+        s=2.*_math.sqrt(1.+m[0][0]-m[1][1]-m[2][2]); qw=(m[2][1]-m[1][2])/s
+        qx=.25*s; qy=(m[0][1]+m[1][0])/s; qz=(m[0][2]+m[2][0])/s
+    elif m[1][1] > m[2][2]:
+        s=2.*_math.sqrt(1.+m[1][1]-m[0][0]-m[2][2]); qw=(m[0][2]-m[2][0])/s
+        qx=(m[0][1]+m[1][0])/s; qy=.25*s; qz=(m[1][2]+m[2][1])/s
+    else:
+        s=2.*_math.sqrt(1.+m[2][2]-m[0][0]-m[1][1]); qw=(m[1][0]-m[0][1])/s
+        qx=(m[0][2]+m[2][0])/s; qy=(m[1][2]+m[2][1])/s; qz=.25*s
+    cam.orientation.setValue(coin.SbVec3f(qx, qy, qz), qw)
+    dist = max(xsize_mm, ysize_mm) * 1.5 + 5000.
+    cam.position.setValue(coin.SbVec3f(
+        cx_mm + nx*dist, cy_mm + ny*dist, cz_mm + nz*dist,
+    ))
+    try: FreeCADGui.SendMsgToActiveView("OrthographicCamera")
+    except Exception: pass
+    view.fitAll()
+
+'''
+
 _MACRO_FOOTER = '''\
 
 doc.recompute()
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done. {n} image planes loaded.\\n"
 )
-# Switch to isometric view to see all planes
+# Inject view_*() helpers into __main__ so they work from the Python console
+for _name, _fn in _view_funcs.items():
+    setattr(_main, _name, _fn)
+FreeCAD.Console.PrintMessage(
+    "[cloud2section] Camera helpers injected. Type in Python console:\\n"
+    "{helpers}\\n"
+)
 try:
     import FreeCADGui
     FreeCADGui.activeDocument().activeView().viewIsometric()
@@ -136,8 +195,9 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         meta = json.load(f)
 
     images = meta["images"]
-    lines = [_MACRO_HEADER]
+    lines = [_MACRO_HEADER, _CAMERA_HELPER]
 
+    # ── ImagePlane upserts ────────────────────────────────────────────────────
     for item in images:
         is_vertical = item["type"] in ("facade", "section")
         c = item["center_mm"]
@@ -158,6 +218,36 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         lines.append(f")")
         lines.append("")
 
-    lines.append(_MACRO_FOOTER.format(n=len(images)))
+    # ── Camera view helpers ───────────────────────────────────────────────────
+    # One view_<name>() per section; injected into __main__ after macro runs
+    # so the user can call them from the FreeCAD Python console.
+    view_func_names = []
+    for item in images:
+        is_vertical = item["type"] in ("facade", "section")
+        c = item["center_mm"]
+        fn = f"view_{item['name']}"
+        view_func_names.append(fn)
+
+        lines.append(f"def {fn}():")
+        lines.append(f'    """Look straight at {item["type"]} \'{item["name"]}\'."""')
+        if is_vertical:
+            a = item["alpha_deg"]
+            lines.append(f"    _a = _math.radians({a:.6f})")
+            lines.append(f"    nx = _math.sin(_a); ny = -_math.cos(_a); nz = 0.0")
+        else:
+            lines.append(f"    nx = 0.0; ny = 0.0; nz = 1.0")
+        lines.append(
+            f"    _set_camera({c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}, "
+            f"nx, ny, nz, {item['xsize_mm']:.2f}, {item['ysize_mm']:.2f}, {is_vertical})"
+        )
+        lines.append("")
+
+    # Dict used by footer to inject into __main__
+    fn_dict = "{" + ", ".join(f'"{fn}": {fn}' for fn in view_func_names) + "}"
+    lines.append(f"_view_funcs = {fn_dict}")
+    lines.append("")
+
+    helper_str = "  ".join(f"{fn}()" for fn in view_func_names)
+    lines.append(_MACRO_FOOTER.format(n=len(images), helpers=helper_str))
 
     macro_path.write_text("\n".join(lines), encoding="utf-8")
