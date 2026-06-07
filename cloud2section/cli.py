@@ -55,17 +55,13 @@ def _load_e57(path: Path) -> np.ndarray:
     e57 = pye57.E57(str(path))
     chunks = []
     for i in range(e57.scan_count):
+        # transform=True (pye57 default) applies the per-scan pose automatically;
+        # do not re-apply the rotation/translation manually.
         data = e57.read_scan(i, ignore_missing_fields=True)
         x = data["cartesianX"].astype(np.float64)
         y = data["cartesianY"].astype(np.float64)
         z = data["cartesianZ"].astype(np.float64)
-        # apply scan's own pose (translation + rotation stored in E57 header)
-        header = e57.get_header(i)
-        rot = np.array(header.rotation_matrix, dtype=np.float64).reshape(3, 3)
-        tra = np.array(header.translation, dtype=np.float64)
-        local = np.vstack([x, y, z]).T          # (N, 3)
-        world = local @ rot.T + tra             # apply rigid-body transform
-        chunks.append(world)
+        chunks.append(np.vstack([x, y, z]).T)
     return np.vstack(chunks)
 
 
@@ -441,6 +437,81 @@ z_top    =  1.20
     click.echo("Next steps:")
     click.echo(f"  1. Edit {out_path} -- replace placeholder points with your CloudCompare picks")
     click.echo(f"  2. Run: cloud2section run {out_path}")
+
+
+@main.command("probe")
+@click.argument("project_file", type=click.Path(exists=True, path_type=Path))
+@click.argument("section_name")
+def probe(project_file: Path, section_name: str):
+    """
+    Diagnose a facade/section by showing where cloud points fall relative to its plane.
+
+    \b
+    Use this when a section produces a "No points found in slab" warning.
+    The histogram shows the signed distance (w) from the plane for all points,
+    so you can see whether the plane is in the wrong place or facing the wrong way.
+
+    \b
+    Example:
+      cloud2section probe myproject.toml ouest
+    """
+    proj = load_project(project_file)
+
+    all_secs = [(s, "facade") for s in proj.facades] + \
+               [(s, "section") for s in proj.sections]
+    match = next(((s, t) for s, t in all_secs if s.name == section_name), None)
+    if match is None:
+        raise click.ClickException(
+            f"No facade or section named '{section_name}'. "
+            f"Available: {[s.name for s, _ in all_secs]}"
+        )
+    sec, sec_type = match
+
+    cloud = _load_points(proj.las_file)
+
+    origin, u_hat, v_hat, n_hat, pick_length = define_vertical_plane(
+        sec.points[0], sec.points[1]
+    )
+    from .geometry import project_to_plane
+    _, _, w = project_to_plane(cloud, origin, u_hat, v_hat, n_hat)
+
+    slab_depth = sec.slab_depth or proj.slab_depth
+
+    click.echo(f"\nProbe: {sec_type} '{section_name}'")
+    click.echo(f"  P1 = ({sec.points[0][0]:.4f}, {sec.points[0][1]:.4f})")
+    click.echo(f"  P2 = ({sec.points[1][0]:.4f}, {sec.points[1][1]:.4f})")
+    click.echo(f"  u_hat (along facade) : ({u_hat[0]:.3f}, {u_hat[1]:.3f})")
+    click.echo(f"  n_hat (depth normal) : ({n_hat[0]:.3f}, {n_hat[1]:.3f})")
+    click.echo(f"  slab_depth : ±{slab_depth/2:.3f} m  ({slab_depth:.3f} m total)")
+
+    click.echo(f"  Cloud X : {cloud[:,0].min():.3f} → {cloud[:,0].max():.3f} m")
+    click.echo(f"  Cloud Y : {cloud[:,1].min():.3f} → {cloud[:,1].max():.3f} m")
+    click.echo(f"  Cloud Z : {cloud[:,2].min():.3f} → {cloud[:,2].max():.3f} m")
+
+    n_in_slab = int(np.sum(np.abs(w) <= slab_depth / 2))
+    click.echo(f"  Points in slab : {n_in_slab:,} / {len(w):,}")
+
+    # Histogram of signed w in 0.25 m bins, capped at ±15 m
+    click.echo(f"\nSigned distance from plane (w), 0.25 m bins:")
+    w_clip = np.clip(w, -15.0, 15.0)
+    bins = np.arange(-15.0, 15.25, 0.25)
+    counts, edges = np.histogram(w_clip, bins=bins)
+    max_count = counts.max() if counts.max() > 0 else 1
+    bar_width = 36
+    threshold = slab_depth / 2
+    for i, count in enumerate(counts):
+        if count == 0:
+            continue
+        lo, hi = edges[i], edges[i + 1]
+        bar = "█" * max(1, int(count / max_count * bar_width))
+        in_slab = "◄ IN SLAB" if abs((lo + hi) / 2) <= threshold else ""
+        click.echo(f"  {lo:+6.2f} → {hi:+6.2f} m  {bar:<38} {in_slab}")
+
+    click.echo()
+    click.echo("If all bars are far from 0, the plane normal points the wrong way")
+    click.echo("or the picks are not on the facade surface.")
+    click.echo("Tip: positive w = on the n_hat side of the plane.")
+    click.echo()
 
 
 @main.command("info")
