@@ -116,8 +116,10 @@ MyProject/
     └── sections.json
 ```
 
-Macro uses `_BASE = os.path.dirname(os.path.abspath(__file__))` and relative
-paths, so the whole folder can be moved freely.
+Macro embeds absolute image paths (resolved at generation time). Moving the
+project folder requires re-running `cloud2section run` to regenerate the macro.
+(Relative-path + `__file__` approach was abandoned: FreeCAD Flatpak resolves
+`__file__` to its sandbox Macro dir, not the actual project folder.)
 
 ## FreeCAD macro — what it generates
 
