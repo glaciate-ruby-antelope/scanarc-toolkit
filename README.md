@@ -153,13 +153,24 @@ output_dir     = "sections"
 cell_size      = 0.005             # metres per pixel (5 mm = 1:50 detail)
 slab_depth     = 0.30              # slab thickness for facades/sections
 n_voxel_layers = 64                # depth voxel resolution
+render_mode    = "xray"            # "xray" (default) or "surface"
+point_size     = 1                 # pixels per point for surface mode
 
 # Facades — pick left-to-right when standing outside facing the facade.
 [[facades]]
 name        = "nord"
 points      = [[x1, y1], [x2, y2]]
-slab_depth  = 0.20   # optional override
-cell_size   = 0.005  # optional override
+slab_depth  = 0.20      # optional override
+cell_size   = 0.005     # optional override
+render_mode = "surface" # optional override: show only outermost surface in RGB
+
+# Use surface mode + thick slab to capture a pitched roof without interior bleed.
+[[facades]]
+name        = "sud_roof"
+points      = [[x1, y1], [x2, y2]]
+slab_depth  = 50.00
+render_mode = "surface"
+point_size  = 2         # optional: expand sparse points to 2×2 px
 
 # Cut sections — same geometry as facades, usually thinner slab.
 [[sections]]
@@ -175,6 +186,16 @@ z_top          =  1.20
 cell_size      = 0.010   # 10 mm is enough for plans
 n_voxel_layers = 128
 ```
+
+### Render mode guide
+
+| Mode      | Output  | Best for |
+|-----------|---------|----------|
+| `"xray"`  | Greyscale, all points accumulated | Standard facades, sections, plans |
+| `"surface"` | RGB colour, outermost point only | Thick slabs (pitched roofs) where interior bleed is a problem |
+
+Surface mode falls back to mid-grey if the point cloud has no RGB colour channels.
+Use `point_size = 2` or `3` to fill pixel gaps in sparse scans.
 
 ### Cell size guide
 

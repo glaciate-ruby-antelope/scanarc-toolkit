@@ -17,6 +17,7 @@
 name        = 'TestProject'
 las_file    = 'scan.e57'
 output_dir  = "sections"
+render_mode = "xray"
 
 # Pixel size in metres. 5 mm is good for detailed facades at 1:50.
 # Use 0.010 (10 mm) for large facades or plans to keep file sizes manageable.
@@ -42,16 +43,19 @@ n_voxel_layers = 64
 name   = "ouest"
 # Replace with your actual picks:
 points = [[-4.664734, 10.051178], [-5.668518, 2.759583]]
+render_mode = "surface"
 # slab_depth  = 0.20   # override project default for this facade
 # cell_size   = 0.005  # override project default for this facade
 
 [[facades]]
 name   = "nord"
 points = [[2.688171, 13.317444], [-2.357239, 13.439209]]  # right-to-left = correct "outside" view
+render_mode = "surface"
 
 [[facades]]
 name   = "sud"
 points = [[-5.398376,-0.135681], [1.866028,-0.132660]]
+render_mode = "surface"
 # slab_depth  = 0.80   # override project default for this facade
 # cell_size   = 0.005  # override project default for this facade
 
@@ -66,6 +70,7 @@ render_mode = "surface"
 name   = "est"
 points = [[9.615784, 6.633270], [9.3587, 11.6130]]
 slab_depth  = 3.00   # override project default for this facade
+render_mode = "surface"
 
 
 # ────────────────────────────────────────────────────────────────────────────
