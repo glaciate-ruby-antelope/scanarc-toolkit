@@ -87,12 +87,15 @@ n_voxel_layers = 64
 [[facades]]
 name   = "nord"
 points = [[x1, y1], [x2, y2]]      # XY only; pick left-to-right facing facade
-# slab_depth / cell_size / n_voxel_layers / render_mode / point_size override project defaults
+# w_front = 1.0   # metres in front of plane toward camera (default: 1.0)
+# w_back  = 20.0  # metres behind plane into building (default: all / ∞)
+# cell_size / n_voxel_layers / render_mode / point_size override project defaults
 
 [[sections]]
 name       = "schnitt_AA"
 points     = [[x1, y1], [x2, y2]]
-slab_depth = 0.10
+slab_depth = 0.10   # depth behind the cut plane (measured from plane, not symmetric)
+# w_front = 0.02  # optional: thin layer in front of cut too
 
 [[plans]]
 name     = "EG"
@@ -100,6 +103,27 @@ z_bottom = -0.10
 z_top    =  1.20
 cell_size = 0.010
 ```
+
+### Facade slab model
+
+The section **plane** is placed at the wall surface (at the picks). The rendered
+volume is asymmetric:
+
+```
+camera  →  [w_front cap]  →  facade plane  →  [w_back depth]  →  ...
+                1.0 m (default)                   ∞ (default)
+```
+
+- `w_front` (default `1.0` m): thin slice toward the camera — captures scanner
+  noise and any elements in front of the wall. Keeps the image clean.
+- `w_back` (default: all): everything behind the plane — the full wall, floors,
+  roof structure. Set an explicit value to exclude distant noise.
+
+For **cut sections** the slab starts at the plane and goes back only:
+`w_front = 0.0` (default), `w_back = slab_depth`.
+
+Legacy: setting `slab_depth` on a `[[facades]]` entry is still accepted and
+maps to `w_back` (old symmetric behaviour no longer applies).
 
 ### render_mode and point_size
 

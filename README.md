@@ -157,26 +157,27 @@ render_mode    = "xray"            # "xray" (default) or "surface"
 point_size     = 1                 # pixels per point for surface mode
 
 # Facades — pick left-to-right when standing outside facing the facade.
+# Slab: w_front (toward camera, default 1 m) + w_back (into building, default all).
 [[facades]]
 name        = "nord"
 points      = [[x1, y1], [x2, y2]]
-slab_depth  = 0.20      # optional override
-cell_size   = 0.005     # optional override
-render_mode = "surface" # optional override: show only outermost surface in RGB
+# w_front   = 1.0    # default: 1 m cap toward camera
+# w_back    = 20.0   # default: all — explicit value to exclude distant noise
+cell_size   = 0.005  # optional override
+render_mode = "surface" # optional: show outermost surface in RGB instead of X-ray
 
-# Use surface mode + thick slab to capture a pitched roof without interior bleed.
+# Use surface mode to capture a pitched roof without interior bleed.
 [[facades]]
 name        = "sud_roof"
 points      = [[x1, y1], [x2, y2]]
-slab_depth  = 50.00
 render_mode = "surface"
 point_size  = 2         # optional: expand sparse points to 2×2 px
 
-# Cut sections — same geometry as facades, usually thinner slab.
+# Cut sections — slab is measured from the plane going back (not symmetric).
 [[sections]]
 name       = "schnitt_AA"
 points     = [[x1, y1], [x2, y2]]
-slab_depth = 0.10
+slab_depth = 0.10   # depth behind the cut plane
 
 # Horizontal plans — defined by Z range. 0.00 = main door threshold.
 [[plans]]
@@ -208,12 +209,22 @@ Use `point_size = 2` or `3` to fill pixel gaps in sparse scans.
 
 ### Slab depth guide
 
-| Use case                       | slab_depth  |
-|--------------------------------|-------------|
-| Exterior facade                | 0.20–0.40 m |
-| Interior cut (crisp line)      | 0.10 m      |
-| Interior cut (show both faces) | 1.00+ m     |
-| Plan                           | use z_bottom/z_top |
+**Facades** use `w_front` / `w_back`:
+
+| Use case               | w_front | w_back |
+|------------------------|---------|--------|
+| Standard exterior view | 1.0 m (default) | omit (all) |
+| Limit to building only | 1.0 m   | building depth (e.g. 15 m) |
+| Surface only (thin)    | 0.05 m  | 0.05 m |
+
+**Sections** use `slab_depth` (measured behind the cut plane):
+
+| Use case                   | slab_depth |
+|----------------------------|------------|
+| Crisp cut line             | 0.05–0.10 m |
+| Show both wall faces       | wall thickness + margin |
+
+**Plans** use `z_bottom` / `z_top` (absolute Z in metres).
 
 ---
 

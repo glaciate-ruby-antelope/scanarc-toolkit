@@ -45,6 +45,12 @@ class SectionDef:
     n_voxel_layers: Optional[int] = None
     render_mode: Optional[str] = None   # "xray" or "surface"; None = use project default
     point_size:  Optional[int] = None   # pixels per point for surface mode; None = use project default
+    # Explicit slab bounds in the plane-normal (w) direction.
+    # Positive w = outward (toward camera/scanner side of the plane).
+    # Facade defaults: w_front=1.0m, w_back=∞  (camera-side cap + full depth behind)
+    # Section defaults: w_front=0.0m, w_back=slab_depth  (only behind the cut)
+    w_front:     Optional[float] = None   # metres in front of plane (toward camera)
+    w_back:      Optional[float] = None   # metres behind plane (into building/wall)
 
 
 @dataclass
@@ -102,6 +108,8 @@ def load_project(toml_path: Path) -> Project:
             n_voxel_layers=s.get("n_voxel_layers"),
             render_mode=s.get("render_mode"),
             point_size=s.get("point_size"),
+            w_front=s.get("w_front"),
+            w_back=s.get("w_back"),
         )
 
     def parse_plan(p: dict) -> PlanDef:

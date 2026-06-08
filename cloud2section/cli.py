@@ -26,6 +26,33 @@ from .projection import generate_xray, generate_surface
 
 # ── helpers ─────────────────────────────────────────────────────────────────
 
+_INF_DEPTH = 10_000.0  # practical "infinity" — further than any real building
+
+
+def _vertical_bounds(sec: SectionDef, proj: Project, sec_type: str) -> tuple[float, float]:
+    """Return (w_min, w_max) for a vertical section.
+
+    Positive w = outward (camera/scanner side of the plane).
+
+    Facades: thin cap in front (w_front, default 1 m) + everything behind (w_back,
+             default ∞).  Camera → [w_front cap] → plane → [full depth behind].
+    Sections: nothing in front (w_front, default 0) + slab behind (w_back = slab_depth).
+    """
+    if sec_type == "facade":
+        w_front = sec.w_front if sec.w_front is not None else 1.0
+        if sec.w_back is not None:
+            w_back = sec.w_back
+        elif sec.slab_depth is not None:
+            w_back = sec.slab_depth   # legacy: explicit slab_depth on facade → back bound
+        else:
+            w_back = _INF_DEPTH
+    else:  # cut section
+        eff_slab = sec.slab_depth or proj.slab_depth
+        w_front  = sec.w_front if sec.w_front is not None else 0.0
+        w_back   = sec.w_back  if sec.w_back  is not None else eff_slab
+    return (-w_back, +w_front)
+
+
 def _safe_fc_name(name: str) -> str:
     """Convert section name to a valid FreeCAD object name (alphanumeric + _)."""
     safe = "".join(c if c.isalnum() or c == "_" else "_" for c in name)
@@ -105,7 +132,8 @@ def _process_vertical(
     cloud: np.ndarray,
     colors: np.ndarray | None,
     cell_size: float,
-    slab_depth: float,
+    w_min: float,
+    w_max: float,
     n_voxel_layers: int,
     render_mode: str,
     point_size: int,
@@ -114,17 +142,17 @@ def _process_vertical(
     """
     Generate section image for a vertical section (facade or cut).
 
+    w_min/w_max are in the plane-normal (w) direction:
+      positive w = outward (camera side), negative w = into building.
+
     Returns metadata dict for sections.json.
     """
     origin, u_hat, v_hat, n_hat, _length = define_vertical_plane(
         points_xy[0], points_xy[1]
     )
 
-    w_min = -slab_depth / 2.0
-    w_max = +slab_depth / 2.0
-
     if render_mode == "surface":
-        img, u_min, u_max, v_min, v_max = generate_surface(
+        img, u_min_m, u_max_m, v_min_m, v_max_m = generate_surface(
             cloud, colors,
             origin, u_hat, v_hat, n_hat,
             cell_size=cell_size,
@@ -133,7 +161,7 @@ def _process_vertical(
             point_size=point_size,
         )
     else:
-        img, u_min, u_max, v_min, v_max = generate_xray(
+        img, u_min_m, u_max_m, v_min_m, v_max_m = generate_xray(
             cloud,
             origin, u_hat, v_hat, n_hat,
             cell_size=cell_size,
@@ -145,21 +173,22 @@ def _process_vertical(
     png_path = output_dir / f"{name}.png"
     img.save(png_path, optimize=False)
 
-    width_m  = u_max - u_min    # image width in metres
-    height_m = v_max - v_min    # image height in metres
+    width_m  = u_max_m - u_min_m
+    height_m = v_max_m - v_min_m
 
-    # Centre of image in world space
-    # P1 displaced by (u_min + width/2) along u_hat, plus (v_min + height/2) in Z
-    cx = origin[0] + (u_min + width_m / 2) * u_hat[0]
-    cy = origin[1] + (u_min + width_m / 2) * u_hat[1]
-    cz = v_min + height_m / 2
+    cx = origin[0] + (u_min_m + width_m / 2) * u_hat[0]
+    cy = origin[1] + (u_min_m + width_m / 2) * u_hat[1]
+    cz = v_min_m + height_m / 2
 
     alpha = facade_alpha_degrees(u_hat)
 
+    # Slab summary for display: clip infinity to avoid ugly output
+    w_back_disp  = f"{-w_min:.2f}"  if w_min  > -_INF_DEPTH / 2 else "∞"
+    w_front_disp = f"{+w_max:.2f}" if w_max  <  _INF_DEPTH / 2 else "∞"
     click.echo(
         f"    {name}: {img.width}×{img.height} px  |  "
         f"{width_m:.3f} × {height_m:.3f} m  |  "
-        f"α={alpha:.1f}°  |  slab={slab_depth:.2f} m  |  {render_mode}"
+        f"α={alpha:.1f}°  |  w=[{'-'+w_back_disp}…+{w_front_disp}] m  |  {render_mode}"
     )
 
     return {
@@ -172,13 +201,13 @@ def _process_vertical(
         "ysize_mm":    height_m * 1000,
         "alpha_deg":   alpha,
         "cell_size":   cell_size,
-        "slab_depth":  slab_depth,
+        "w_min_m":     w_min,
+        "w_max_m":     w_max,
         "render_mode": render_mode,
-        # Raw extents (for reference / debugging)
-        "u_min_m":     u_min,
-        "u_max_m":     u_max,
-        "v_min_m":     v_min,
-        "v_max_m":     v_max,
+        "u_min_m":     u_min_m,
+        "u_max_m":     u_max_m,
+        "v_min_m":     v_min_m,
+        "v_max_m":     v_max_m,
         "p1_xy":       points_xy[0],
         "p2_xy":       points_xy[1],
     }
@@ -313,6 +342,7 @@ def run(project_file: Path, only: tuple[str, ...]):
             if not should_process(sec.name):
                 continue
             try:
+                w_min, w_max = _vertical_bounds(sec, proj, "facade")
                 item = _process_vertical(
                     name           = sec.name,
                     sec_type       = "facade",
@@ -320,7 +350,8 @@ def run(project_file: Path, only: tuple[str, ...]):
                     cloud          = cloud,
                     colors         = colors,
                     cell_size      = sec.cell_size      or proj.cell_size,
-                    slab_depth     = sec.slab_depth     or proj.slab_depth,
+                    w_min          = w_min,
+                    w_max          = w_max,
                     n_voxel_layers = sec.n_voxel_layers or proj.n_voxel_layers,
                     render_mode    = sec.render_mode    or proj.render_mode,
                     point_size     = sec.point_size     or proj.point_size,
@@ -337,6 +368,7 @@ def run(project_file: Path, only: tuple[str, ...]):
             if not should_process(sec.name):
                 continue
             try:
+                w_min, w_max = _vertical_bounds(sec, proj, "section")
                 item = _process_vertical(
                     name           = sec.name,
                     sec_type       = "section",
@@ -344,7 +376,8 @@ def run(project_file: Path, only: tuple[str, ...]):
                     cloud          = cloud,
                     colors         = colors,
                     cell_size      = sec.cell_size      or proj.cell_size,
-                    slab_depth     = sec.slab_depth     or proj.slab_depth,
+                    w_min          = w_min,
+                    w_max          = w_max,
                     n_voxel_layers = sec.n_voxel_layers or proj.n_voxel_layers,
                     render_mode    = sec.render_mode    or proj.render_mode,
                     point_size     = sec.point_size     or proj.point_size,
@@ -449,10 +482,9 @@ output_dir  = "sections"
 # Use 0.010 (10 mm) for large facades or plans to keep file sizes manageable.
 cell_size   = 0.005
 
-# Slab depth: how thick a "slice" to project for facades and sections.
-# 0.20-0.50 m works well for exterior facades. Increase for interior sections
-# where you want to show more depth (e.g. 1.0 m to see both wall faces).
-slab_depth  = 0.30
+# slab_depth is used by cut sections (measured behind the cut plane).
+# Facades use w_front/w_back instead (see below).
+slab_depth  = 0.10
 
 # Number of voxel depth layers. Higher = smoother X-ray gradient but slower.
 # 64 is fine for facades; use 128+ for tall plans with large Z ranges.
@@ -463,14 +495,19 @@ n_voxel_layers = 64
 # FACADES
 # Points picked in CloudCompare (Shift+P). Only X and Y matter.
 # Convention: pick left-to-right when standing outside facing the facade.
+#
+# Slab model: w_front = distance in front of plane (toward camera, default 1.0 m)
+#             w_back  = distance behind plane (into building, default = all)
+# This means: camera → [1 m cap] → facade plane → [full building depth rendered]
 # ────────────────────────────────────────────────────────────────────────────
 
 [[facades]]
 name   = "nord"
 # Replace with your actual picks:
 points = [[0.0, 0.0], [10.0, 0.0]]
-# slab_depth  = 0.20   # override project default for this facade
-# cell_size   = 0.005  # override project default for this facade
+# w_front = 1.0   # metres in front of plane toward camera (default: 1.0)
+# w_back  = 20.0  # metres behind plane into building (default: all)
+# cell_size = 0.005  # override pixel size for this facade
 
 # [[facades]]
 # name   = "sud"
@@ -490,9 +527,10 @@ points = [[0.0, 0.0], [10.0, 0.0]]
 # ────────────────────────────────────────────────────────────────────────────
 
 # [[sections]]
-# name   = "schnitt_AA"
-# points = [[5.0, 0.0], [5.0, 12.0]]
-# slab_depth = 0.10  # thin slice for a crisp cut section
+# name       = "schnitt_AA"
+# points     = [[5.0, 0.0], [5.0, 12.0]]
+# slab_depth = 0.10   # depth behind the cut plane (default: project slab_depth)
+# w_front    = 0.02   # optional: show a thin layer in front of the cut too
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -564,42 +602,47 @@ def probe(project_file: Path, section_name: str):
     from .geometry import project_to_plane
     _, _, w = project_to_plane(cloud, origin, u_hat, v_hat, n_hat)
 
-    slab_depth = sec.slab_depth or proj.slab_depth
+    w_min, w_max = _vertical_bounds(sec, proj, sec_type)
+
+    w_back_disp  = f"{-w_min:.2f} m" if w_min  > -_INF_DEPTH / 2 else "∞"
+    w_front_disp = f"{+w_max:.2f} m" if w_max  <  _INF_DEPTH / 2 else "∞"
 
     click.echo(f"\nProbe: {sec_type} '{section_name}'")
     click.echo(f"  P1 = ({sec.points[0][0]:.4f}, {sec.points[0][1]:.4f})")
     click.echo(f"  P2 = ({sec.points[1][0]:.4f}, {sec.points[1][1]:.4f})")
     click.echo(f"  u_hat (along facade) : ({u_hat[0]:.3f}, {u_hat[1]:.3f})")
-    click.echo(f"  n_hat (depth normal) : ({n_hat[0]:.3f}, {n_hat[1]:.3f})")
-    click.echo(f"  slab_depth : ±{slab_depth/2:.3f} m  ({slab_depth:.3f} m total)")
+    click.echo(f"  n_hat (outward normal): ({n_hat[0]:.3f}, {n_hat[1]:.3f})")
+    click.echo(f"  slab: +{w_front_disp} in front (camera side) / {w_back_disp} behind")
+    click.echo(f"  w range: [{w_min:.3f}, {w_max:.3f}] m")
 
     click.echo(f"  Cloud X : {cloud[:,0].min():.3f} → {cloud[:,0].max():.3f} m")
     click.echo(f"  Cloud Y : {cloud[:,1].min():.3f} → {cloud[:,1].max():.3f} m")
     click.echo(f"  Cloud Z : {cloud[:,2].min():.3f} → {cloud[:,2].max():.3f} m")
 
-    n_in_slab = int(np.sum(np.abs(w) <= slab_depth / 2))
+    n_in_slab = int(np.sum((w >= w_min) & (w <= w_max)))
     click.echo(f"  Points in slab : {n_in_slab:,} / {len(w):,}")
 
     # Histogram of signed w in 0.25 m bins, capped at ±15 m
     click.echo(f"\nSigned distance from plane (w), 0.25 m bins:")
+    click.echo(f"  (+) = camera side / outward      (−) = into building")
     w_clip = np.clip(w, -15.0, 15.0)
     bins = np.arange(-15.0, 15.25, 0.25)
     counts, edges = np.histogram(w_clip, bins=bins)
     max_count = counts.max() if counts.max() > 0 else 1
     bar_width = 36
-    threshold = slab_depth / 2
     for i, count in enumerate(counts):
         if count == 0:
             continue
         lo, hi = edges[i], edges[i + 1]
+        mid = (lo + hi) / 2
         bar = "█" * max(1, int(count / max_count * bar_width))
-        in_slab = "◄ IN SLAB" if abs((lo + hi) / 2) <= threshold else ""
+        in_slab = "◄ IN SLAB" if w_min <= mid <= w_max else ""
         click.echo(f"  {lo:+6.2f} → {hi:+6.2f} m  {bar:<38} {in_slab}")
 
     click.echo()
     click.echo("If all bars are far from 0, the plane normal points the wrong way")
     click.echo("or the picks are not on the facade surface.")
-    click.echo("Tip: positive w = on the n_hat side of the plane.")
+    click.echo("Tip: positive w = outward (camera/scanner side of the plane).")
     click.echo()
 
 
