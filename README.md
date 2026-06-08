@@ -118,11 +118,15 @@ Output:
 
 ### 5. Draw over a facade in FreeCAD
 
-1. **Click the blue dashed face** of a facade → **Numpad 0** — camera snaps perpendicular.
-2. **Face still selected** → **W** — sets Draft working plane to that facade.
-3. **Double-click the group folder** in the model tree — activates it (shown bold).
-4. **Draw** — lines land inside the group and in front of the semi-transparent image.
-5. **Double-click the document root** when done to deactivate the group.
+1. **Double-click the working plane proxy** (`c2s_<name>_wp`) in the model tree
+   or viewport — sets the Draft working plane and snaps the camera perpendicular
+   to that facade in one action.
+2. **Double-click the group folder** in the model tree — activates it (shown bold).
+3. **Draw** — lines land inside the group, 500 mm in front of the image (always visible).
+4. **Double-click the document root** when done to deactivate the group.
+
+The image plane is click-through in the viewport (`Selectable = False`).
+Toggle visibility with Space after selecting it in the model tree.
 
 ### 6. Adding a section later
 
@@ -198,10 +202,11 @@ For each section the macro creates an **App::DocumentObjectGroup** (folder) in
 the model tree containing:
 
 - **ImagePlane** (`c2s_<name>`) — the X-ray image at its correct 3D position,
-  20% transparent so drawn lines show through.
-- **Alignment face** (`c2s_<name>_face`) — a blue dashed transparent face
-  coplanar with the image. Select it → **Numpad 0** to align the camera
-  perpendicular to that facade. Select it → **W** to set the Draft working plane.
+  20% transparent and non-selectable in the viewport (click-through).
+- **WorkingPlaneProxy** (`c2s_<name>_wp`) — a small Draft proxy positioned
+  500 mm in front of the facade. Double-click it to set the Draft working plane
+  and snap the camera perpendicular in one action. Drawn lines land at this
+  offset and are always visible in front of the image.
 
 Plans get a folder and image plane only (top view with Numpad 2 is sufficient).
 

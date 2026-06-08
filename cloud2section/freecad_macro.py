@@ -34,9 +34,10 @@ Organisation
 The macro creates one App::DocumentObjectGroup per section, named after it.
 Each group contains:
   - The Image::ImagePlane (the X-ray image)
-  - A transparent Part::Feature face (same size/position) for camera alignment:
-    select it in the 3D view, then press Numpad 0 to snap the camera
-    perpendicular to that facade/section.
+  - A Draft::WorkingPlaneProxy placed 500 mm in front of the facade (along the
+    outward normal). Double-click it to set the Draft working plane and snap
+    the camera perpendicular in one action. Drawn lines land 500 mm in front of
+    the image surface, always visible above it.
 
 Update workflow
 ---------------
@@ -59,21 +60,20 @@ _MACRO_HEADER = '''\
 # Usage:
 #   Macro > Macros... > select this file > Execute
 #
-# Camera alignment (facades/sections):
-#   Click the blue dashed face → Numpad 0 to snap camera perpendicular.
-#
 # Drawing workflow (Draft workbench):
-#   1. Click the blue dashed face → Numpad 0  (align camera)
-#   2. With face still selected → press W      (set Draft working plane)
-#   3. Double-click the group folder in the model tree (activates it)
-#   4. Draw — lines go into the active group and sit in front of the image
-#   5. Double-click the document root when done to deactivate the group
+#   1. Double-click the working plane proxy in the model tree (or viewport)
+#      → sets Draft working plane + camera perpendicular to facade in one step
+#   2. Double-click the group folder in the model tree (activates it — shown bold)
+#   3. Draw — lines go into the group, 500 mm in front of the image
+#   4. Double-click the document root when done to deactivate the group
+#
+# The image plane is non-selectable in the 3D viewport (click-through).
+# Use the model tree to hide/show it (Space key).
 #
 # Each run creates or updates objects.  Safe to re-run after adding sections.
 
 import math
 import os
-import Part
 import FreeCAD
 import FreeCADGui
 
@@ -120,35 +120,35 @@ def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
     obj.YSize = ysize_mm
     obj.Placement = _placement(cx_mm, cy_mm, cz_mm, alpha_deg, is_vertical)
     try:
-        obj.ViewObject.Transparency = 20  # keep image visible but let drawn lines show through
+        obj.ViewObject.Transparency = 20
+        obj.ViewObject.Selectable = False  # never accidentally picked in viewport; use model tree to select
     except Exception:
         pass
     return obj
 
 
-def _upsert_align_face(name, cx_mm, cy_mm, cz_mm,
-                       xsize_mm, ysize_mm, alpha_deg, is_vertical):
-    """Transparent face coplanar with the image plane.
-    Select it in the 3D view, then press Numpad 0 to align the camera."""
-    hx, hy = xsize_mm / 2.0, ysize_mm / 2.0
-    wire = Part.makePolygon([
-        FreeCAD.Vector(-hx, -hy, 0), FreeCAD.Vector( hx, -hy, 0),
-        FreeCAD.Vector( hx,  hy, 0), FreeCAD.Vector(-hx,  hy, 0),
-        FreeCAD.Vector(-hx, -hy, 0),
-    ])
-    face_shape = Part.Face(wire)
-
+def _upsert_wp_proxy(name, cx_mm, cy_mm, cz_mm, alpha_deg, display_size_mm=500):
+    """Draft working plane proxy, 500 mm in front of the facade (along outward normal).
+    Double-click to set the Draft working plane and snap the camera in one action."""
+    alpha_rad = math.radians(alpha_deg)
+    nx = math.sin(alpha_rad)
+    ny = -math.cos(alpha_rad)
+    offset = 500.0
+    px, py, pz = cx_mm + offset * nx, cy_mm + offset * ny, cz_mm
+    rot_x = FreeCAD.Rotation(FreeCAD.Vector(1, 0, 0), 90)
+    rot_z = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), alpha_deg)
+    rotation = rot_z.multiply(rot_x)
+    placement = FreeCAD.Placement(FreeCAD.Vector(px, py, pz), rotation)
     obj = doc.getObject(name)
     if obj is None:
-        obj = doc.addObject("Part::Feature", name)
-    obj.Shape = face_shape
-    obj.Placement = _placement(cx_mm, cy_mm, cz_mm, alpha_deg, is_vertical)
+        obj = doc.addObject("Draft::WorkingPlaneProxy", name)
+        FreeCAD.Console.PrintMessage(f"[cloud2section] Created: {name}\\n")
+    else:
+        FreeCAD.Console.PrintMessage(f"[cloud2section] Updated: {name}\\n")
+    obj.Placement = placement
     try:
-        obj.ViewObject.Transparency = 85
-        obj.ViewObject.ShapeColor   = (0.2, 0.55, 1.0)
-        obj.ViewObject.LineColor    = (0.2, 0.55, 1.0)
-        obj.ViewObject.LineWidth    = 2.0
-        obj.ViewObject.DrawStyle    = "Dashed"
+        obj.ViewObject.DisplaySize = display_size_mm
+        obj.ViewObject.ArrowSize   = display_size_mm * 0.1
     except Exception:
         pass
     return obj
@@ -165,7 +165,7 @@ _MACRO_FOOTER = '''\
 doc.recompute()
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — {n} section(s) loaded.\\n"
-    "[cloud2section] Camera alignment: click a blue dashed face → Numpad 0.\\n"
+    "[cloud2section] Double-click a working plane proxy to align camera + working plane.\\n"
 )
 try:
     FreeCADGui.activeDocument().activeView().viewIsometric()
@@ -189,8 +189,8 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         is_vertical = item["type"] in ("facade", "section")
         c    = item["center_mm"]
         fc   = item["fc_name"]
-        grp  = fc + "_grp"
-        face = fc + "_face"
+        grp   = fc + "_grp"
+        proxy = fc + "_wp"
         label = f"{item['type'].capitalize()}: {item['name']}"
 
         # Relative path from macro file to the PNG image
@@ -223,17 +223,14 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         lines.append(f"_add_to_group(_grp, _img)")
 
         if is_vertical:
-            lines.append(f"_face = _upsert_align_face(")
-            lines.append(f"    name       = {repr(face)},")
+            lines.append(f"_proxy = _upsert_wp_proxy(")
+            lines.append(f"    name       = {repr(proxy)},")
             lines.append(f"    cx_mm      = {c[0]:.4f},")
             lines.append(f"    cy_mm      = {c[1]:.4f},")
             lines.append(f"    cz_mm      = {c[2]:.4f},")
-            lines.append(f"    xsize_mm   = {item['xsize_mm']:.4f},")
-            lines.append(f"    ysize_mm   = {item['ysize_mm']:.4f},")
             lines.append(f"    alpha_deg  = {item['alpha_deg']:.6f},")
-            lines.append(f"    is_vertical= True,")
             lines.append(f")")
-            lines.append(f"_add_to_group(_grp, _face)")
+            lines.append(f"_add_to_group(_grp, _proxy)")
 
         lines.append("")
 

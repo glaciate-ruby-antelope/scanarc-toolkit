@@ -123,22 +123,25 @@ paths, so the whole folder can be moved freely.
 
 Per section:
 - `App::DocumentObjectGroup` (`c2s_<name>_grp`, label "Facade: nord" etc.)
-  - `Image::ImagePlane` (`c2s_<name>`) — 20% transparent so drawn lines show through
-  - `Part::Feature` face (`c2s_<name>_face`) — blue dashed, coplanar with image;
-    select → Numpad 0 to align camera; select → W to set Draft working plane
+  - `Image::ImagePlane` (`c2s_<name>`) — 20% transparent, non-selectable in viewport
+  - `Draft::WorkingPlaneProxy` (`c2s_<name>_wp`) — positioned 500 mm in front of
+    the facade along the outward normal; double-click to set working plane + camera
 
-Plans get a group + image plane only (no alignment face needed).
+Plans get a group + image plane only (no proxy needed).
 
 The macro is idempotent: re-running updates existing objects in place, adds new
 ones, never duplicates. Objects removed from TOML must be deleted manually.
 
 ## FreeCAD drawing workflow
 
-1. Click blue dashed face → **Numpad 0** (camera perpendicular to facade)
-2. Face still selected → **W** (set Draft working plane to facade)
-3. **Double-click group folder** in model tree (activates it — shown bold)
-4. Draw with Draft tools → objects go into the group, in front of the image
-5. **Double-click document root** when done (deactivates group)
+1. **Double-click the working plane proxy** (`c2s_<name>_wp`) in model tree or
+   viewport → sets Draft working plane and camera perpendicular in one action
+2. **Double-click the group folder** in model tree (activates it — shown bold)
+3. Draw with Draft tools → objects go into the group, 500 mm in front of the image
+4. **Double-click document root** when done (deactivates group)
+
+The ImagePlane has `Selectable = False` — it is click-through in the viewport.
+Use the model tree to hide/show it (Space key).
 
 ## `probe` command
 
