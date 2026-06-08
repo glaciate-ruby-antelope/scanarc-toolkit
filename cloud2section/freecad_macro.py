@@ -127,10 +127,11 @@ def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
     return obj
 
 
-def _upsert_wp_proxy(name, cx_mm, cy_mm, cz_mm, alpha_deg, display_size_mm=1000):
+def _upsert_wp_proxy(name, cx_mm, cy_mm, cz_mm, alpha_deg,
+                     xsize_mm, ysize_mm, display_size_mm=1000):
     """Working plane proxy, 500 mm in front of the facade (along outward normal).
     Double-click to set Draft working plane + camera in one action.
-    Uses App::FeaturePython + WorkingPlaneProxy class (FreeCAD 1.x API)."""
+    Camera is pre-computed: orthographic, perpendicular, centred on the image."""
     alpha_rad = math.radians(alpha_deg)
     nx = math.sin(alpha_rad)
     ny = -math.cos(alpha_rad)
@@ -140,6 +141,30 @@ def _upsert_wp_proxy(name, cx_mm, cy_mm, cz_mm, alpha_deg, display_size_mm=1000)
     rot_z = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), alpha_deg)
     rotation = rot_z.multiply(rot_x)
     placement = FreeCAD.Placement(FreeCAD.Vector(px, py, pz), rotation)
+
+    # Orthographic camera perpendicular to facade, centred on image.
+    # Coin3D ViewData: [pos_x,pos_y,pos_z, q_x,q_y,q_z,q_w,
+    #                   near, far, aspect, focal, height, 0=ortho]
+    # Camera quaternion = proxy rotation quaternion (same orientation).
+    # rot_z(α)*rot_x(90) as a quaternion:
+    #   q = (cos(α/2)*s, sin(α/2)*s, sin(α/2)*s, cos(α/2)*s)  where s=√2/2
+    a2 = alpha_rad / 2.0
+    s  = math.sqrt(2.0) / 2.0
+    q  = (math.cos(a2)*s, math.sin(a2)*s, math.sin(a2)*s, math.cos(a2)*s)
+    diagonal   = math.hypot(xsize_mm, ysize_mm)
+    cam_dist   = diagonal + 5000.0          # 5 m behind proxy
+    cam_height = max(ysize_mm, xsize_mm / 1.778) * 1.1   # fit facade, 10 % margin
+    cam_pos    = (cx_mm + cam_dist*nx, cy_mm + cam_dist*ny, cz_mm)
+    view_data  = [
+        cam_pos[0], cam_pos[1], cam_pos[2],
+        q[0], q[1], q[2], q[3],
+        100.0,                          # nearDistance
+        cam_dist * 2 + diagonal,        # farDistance
+        1.778,                          # aspectRatio (16:9)
+        cam_dist,                       # focalDistance
+        cam_height,                     # ortho height
+        0.0,                            # 0 = orthographic
+    ]
 
     obj = doc.getObject(name)
 
@@ -156,7 +181,6 @@ def _upsert_wp_proxy(name, cx_mm, cy_mm, cz_mm, alpha_deg, display_size_mm=1000)
             if FreeCAD.GuiUp:
                 from draftviewproviders.view_wpproxy import ViewProviderWorkingPlaneProxy as _WPVPClass
                 _WPVPClass(obj.ViewObject)
-                obj.ViewObject.RestoreView = False  # camera managed separately
             FreeCAD.Console.PrintMessage(f"[cloud2section] Created proxy: {name}\\n")
         except Exception as e:
             FreeCAD.Console.PrintError(f"[cloud2section] WorkingPlaneProxy failed for '{name}': {e}\\n")
@@ -166,8 +190,10 @@ def _upsert_wp_proxy(name, cx_mm, cy_mm, cz_mm, alpha_deg, display_size_mm=1000)
 
     obj.Placement = placement
     try:
-        obj.ViewObject.DisplaySize = display_size_mm
-        obj.ViewObject.ArrowSize   = display_size_mm * 0.05
+        obj.ViewObject.DisplaySize  = display_size_mm
+        obj.ViewObject.ArrowSize    = display_size_mm * 0.05
+        obj.ViewObject.RestoreView  = True
+        obj.ViewObject.ViewData     = view_data
     except Exception:
         pass
     return obj
@@ -239,6 +265,8 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
             lines.append(f"    cy_mm      = {c[1]:.4f},")
             lines.append(f"    cz_mm      = {c[2]:.4f},")
             lines.append(f"    alpha_deg  = {item['alpha_deg']:.6f},")
+            lines.append(f"    xsize_mm   = {item['xsize_mm']:.4f},")
+            lines.append(f"    ysize_mm   = {item['ysize_mm']:.4f},")
             lines.append(f")")
             lines.append(f"_add_to_group(_grp, _proxy)")
 
