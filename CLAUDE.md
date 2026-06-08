@@ -87,7 +87,7 @@ n_voxel_layers = 64
 [[facades]]
 name   = "nord"
 points = [[x1, y1], [x2, y2]]      # XY only; pick left-to-right facing facade
-# slab_depth / cell_size / n_voxel_layers override project defaults
+# slab_depth / cell_size / n_voxel_layers / render_mode / point_size override project defaults
 
 [[sections]]
 name       = "schnitt_AA"
@@ -99,6 +99,30 @@ name     = "EG"
 z_bottom = -0.10
 z_top    =  1.20
 cell_size = 0.010
+```
+
+### render_mode and point_size
+
+`render_mode` can be set at project level (default `"xray"`) and overridden per section:
+
+- `"xray"` — voxel accumulation + sqrt tone mapping (default, see Algorithm section)
+- `"surface"` — depth-buffer: only the outermost point per pixel is rendered in its
+  RGB colour. Use for thick slabs that capture a pitched roof — avoids interior
+  elements bleeding through. Falls back to mid-grey if the cloud has no RGB.
+
+`point_size` (default `1`) sets the square footprint in pixels per point for surface
+mode. Use `2` or `3` to fill gaps in sparse clouds.
+
+```toml
+[project]
+render_mode = "xray"   # project default
+point_size  = 1
+
+[[facades]]
+name        = "sud_roof"
+slab_depth  = 50.00
+render_mode = "surface"   # override for this facade
+point_size  = 2           # optional: fill gaps in sparse clouds
 ```
 
 ## Recommended project folder layout
@@ -175,9 +199,25 @@ Common causes of empty slabs:
 4. `np.unique(vox_3d)` — deduplicate (each voxel counts once)
 5. `np.bincount(unique_2d)` — count occupied layers per 2D cell
 6. Sqrt tone mapping, invert (dense=dark), `np.flipud` (row 0 = top)
-7. Return 8-bit greyscale PIL Image
+7. Return 8-bit greyscale PIL Image (`mode="L"`)
 
 All numpy, no Python loop over points.
+
+### projection.py — generate_surface()
+
+Depth-buffer render — shows only the outermost surface, not the interior.
+
+1. Project all cloud points onto section plane → local (u, v, w)
+2. Filter: `w_min ≤ w ≤ w_max` (slab)
+3. Compute pixel indices `(row, col)` (same grid as xray)
+4. `np.maximum.at(depth, flat_idx, w_f)` — per-pixel maximum w
+5. Winner mask: `w_f == depth[flat_idx]` — one winner per pixel (frontmost point)
+6. Paint winner pixels with their RGB colour (or mid-grey if cloud has no RGB)
+7. For `point_size > 1`: expand each winner to a square kernel (Python loop, ≤ 9 iters)
+8. `np.flipud`, return 24-bit RGB PIL Image (`mode="RGB"`)
+
+RGB loading: LAZ/LAS `las.red/green/blue` (16-bit → /256 → uint8);
+E57 `colorRed/Green/Blue` (float 0-1 or 0-255 → normalised to uint8).
 
 ### geometry.py — define_vertical_plane()
 
@@ -201,5 +241,4 @@ Plans: u=world X, v=world Y, n=world Z.
 - `--only` flag re-loads the full cloud; a bounding-box pre-filter would speed
   this up for large clouds with many spatially separated sections
 - Intensity channel not yet used as alternative X-ray accumulation source
-- Point RGB colours (from E57) not yet supported
 - `flip_y` option not yet implemented (may be needed for some FreeCAD versions)

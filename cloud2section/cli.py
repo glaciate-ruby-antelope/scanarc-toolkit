@@ -21,7 +21,7 @@ from tqdm import tqdm
 from .freecad_macro import generate_macro
 from .geometry import define_vertical_plane, facade_alpha_degrees
 from .project import Project, SectionDef, PlanDef, load_project
-from .projection import generate_xray
+from .projection import generate_xray, generate_surface
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
@@ -32,28 +32,44 @@ def _safe_fc_name(name: str) -> str:
     return f"c2s_{safe}"
 
 
-def _load_points(las_file: Path) -> np.ndarray:
-    """Load XYZ from a LAS/LAZ or E57 file. Returns (N, 3) float64 array."""
+def _load_points(las_file: Path) -> tuple[np.ndarray, np.ndarray | None]:
+    """Load XYZ (and RGB if available) from a LAS/LAZ or E57 file.
+
+    Returns:
+        (xyz, rgb) where xyz is (N,3) float64 and rgb is (N,3) uint8 or None.
+    """
     click.echo(f"  Loading {las_file.name} ...")
     suffix = las_file.suffix.lower()
     if suffix == ".e57":
-        pts = _load_e57(las_file)
+        xyz, rgb = _load_e57(las_file)
     else:
-        pts = _load_las(las_file)
-    click.echo(f"  {len(pts):,} points loaded")
-    return pts
+        xyz, rgb = _load_las(las_file)
+    click.echo(f"  {len(xyz):,} points loaded" +
+               ("  (RGB)" if rgb is not None else "  (no RGB)"))
+    return xyz, rgb
 
 
-def _load_las(path: Path) -> np.ndarray:
+def _load_las(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
     with laspy.open(path) as f:
         las = f.read()
-    return las.xyz.astype(np.float64)  # las.xyz returns (N,3) numpy array
+    xyz = las.xyz.astype(np.float64)
+    try:
+        # laspy returns 16-bit colour; scale to 8-bit
+        r = (np.asarray(las.red,   dtype=np.float32) / 256).astype(np.uint8)
+        g = (np.asarray(las.green, dtype=np.float32) / 256).astype(np.uint8)
+        b = (np.asarray(las.blue,  dtype=np.float32) / 256).astype(np.uint8)
+        rgb = np.stack([r, g, b], axis=1)
+    except Exception:
+        rgb = None
+    return xyz, rgb
 
 
-def _load_e57(path: Path) -> np.ndarray:
+def _load_e57(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
     import pye57
     e57 = pye57.E57(str(path))
-    chunks = []
+    xyz_chunks: list[np.ndarray] = []
+    rgb_chunks: list[np.ndarray] = []
+    has_rgb = True
     for i in range(e57.scan_count):
         # transform=True (pye57 default) applies the per-scan pose automatically;
         # do not re-apply the rotation/translation manually.
@@ -61,8 +77,25 @@ def _load_e57(path: Path) -> np.ndarray:
         x = data["cartesianX"].astype(np.float64)
         y = data["cartesianY"].astype(np.float64)
         z = data["cartesianZ"].astype(np.float64)
-        chunks.append(np.vstack([x, y, z]).T)
-    return np.vstack(chunks)
+        xyz_chunks.append(np.vstack([x, y, z]).T)
+        if has_rgb:
+            try:
+                # E57 colour channels can be float 0-1 or uint8 0-255 depending on scanner
+                cr = np.asarray(data["colorRed"],   dtype=np.float32)
+                cg = np.asarray(data["colorGreen"], dtype=np.float32)
+                cb = np.asarray(data["colorBlue"],  dtype=np.float32)
+                # Normalise to 0-255 if stored as 0-1 float
+                if cr.max() <= 1.0:
+                    cr, cg, cb = cr * 255, cg * 255, cb * 255
+                rgb_chunks.append(np.stack(
+                    [cr.astype(np.uint8), cg.astype(np.uint8), cb.astype(np.uint8)],
+                    axis=1
+                ))
+            except (KeyError, Exception):
+                has_rgb = False
+    xyz = np.vstack(xyz_chunks)
+    rgb = np.vstack(rgb_chunks) if has_rgb and rgb_chunks else None
+    return xyz, rgb
 
 
 def _process_vertical(
@@ -70,13 +103,16 @@ def _process_vertical(
     sec_type: str,
     points_xy: list[list[float]],
     cloud: np.ndarray,
+    colors: np.ndarray | None,
     cell_size: float,
     slab_depth: float,
     n_voxel_layers: int,
+    render_mode: str,
+    point_size: int,
     output_dir: Path,
 ) -> dict:
     """
-    Generate X-ray image for a vertical section (facade or cut).
+    Generate section image for a vertical section (facade or cut).
 
     Returns metadata dict for sections.json.
     """
@@ -84,14 +120,27 @@ def _process_vertical(
         points_xy[0], points_xy[1]
     )
 
-    img, u_min, u_max, v_min, v_max = generate_xray(
-        cloud,
-        origin, u_hat, v_hat, n_hat,
-        cell_size=cell_size,
-        w_min=-slab_depth / 2.0,
-        w_max=+slab_depth / 2.0,
-        n_voxel_layers=n_voxel_layers,
-    )
+    w_min = -slab_depth / 2.0
+    w_max = +slab_depth / 2.0
+
+    if render_mode == "surface":
+        img, u_min, u_max, v_min, v_max = generate_surface(
+            cloud, colors,
+            origin, u_hat, v_hat, n_hat,
+            cell_size=cell_size,
+            w_min=w_min,
+            w_max=w_max,
+            point_size=point_size,
+        )
+    else:
+        img, u_min, u_max, v_min, v_max = generate_xray(
+            cloud,
+            origin, u_hat, v_hat, n_hat,
+            cell_size=cell_size,
+            w_min=w_min,
+            w_max=w_max,
+            n_voxel_layers=n_voxel_layers,
+        )
 
     png_path = output_dir / f"{name}.png"
     img.save(png_path, optimize=False)
@@ -110,39 +159,43 @@ def _process_vertical(
     click.echo(
         f"    {name}: {img.width}×{img.height} px  |  "
         f"{width_m:.3f} × {height_m:.3f} m  |  "
-        f"α={alpha:.1f}°  |  slab={slab_depth:.2f} m"
+        f"α={alpha:.1f}°  |  slab={slab_depth:.2f} m  |  {render_mode}"
     )
 
     return {
-        "type":      sec_type,
-        "name":      name,
-        "fc_name":   _safe_fc_name(name),
-        "filepath":  str(png_path.resolve()),
-        "center_mm": [cx * 1000, cy * 1000, cz * 1000],
-        "xsize_mm":  width_m  * 1000,
-        "ysize_mm":  height_m * 1000,
-        "alpha_deg": alpha,
-        "cell_size": cell_size,
-        "slab_depth": slab_depth,
+        "type":        sec_type,
+        "name":        name,
+        "fc_name":     _safe_fc_name(name),
+        "filepath":    str(png_path.resolve()),
+        "center_mm":   [cx * 1000, cy * 1000, cz * 1000],
+        "xsize_mm":    width_m  * 1000,
+        "ysize_mm":    height_m * 1000,
+        "alpha_deg":   alpha,
+        "cell_size":   cell_size,
+        "slab_depth":  slab_depth,
+        "render_mode": render_mode,
         # Raw extents (for reference / debugging)
-        "u_min_m":   u_min,
-        "u_max_m":   u_max,
-        "v_min_m":   v_min,
-        "v_max_m":   v_max,
-        "p1_xy":     points_xy[0],
-        "p2_xy":     points_xy[1],
+        "u_min_m":     u_min,
+        "u_max_m":     u_max,
+        "v_min_m":     v_min,
+        "v_max_m":     v_max,
+        "p1_xy":       points_xy[0],
+        "p2_xy":       points_xy[1],
     }
 
 
 def _process_plan(
     plan: PlanDef,
     cloud: np.ndarray,
+    colors: np.ndarray | None,
     cell_size: float,
     n_voxel_layers: int,
+    render_mode: str,
+    point_size: int,
     output_dir: Path,
 ) -> dict:
     """
-    Generate X-ray image for a horizontal plan section.
+    Generate section image for a horizontal plan section.
 
     Returns metadata dict for sections.json.
     """
@@ -151,14 +204,24 @@ def _process_plan(
     v_hat  = np.array([0.0, 1.0, 0.0])   # world Y (Northing)
     n_hat  = np.array([0.0, 0.0, 1.0])   # world Z (vertical)
 
-    img, u_min, u_max, v_min, v_max = generate_xray(
-        cloud,
-        origin, u_hat, v_hat, n_hat,
-        cell_size=cell_size,
-        w_min=plan.z_bottom,
-        w_max=plan.z_top,
-        n_voxel_layers=n_voxel_layers,
-    )
+    if render_mode == "surface":
+        img, u_min, u_max, v_min, v_max = generate_surface(
+            cloud, colors,
+            origin, u_hat, v_hat, n_hat,
+            cell_size=cell_size,
+            w_min=plan.z_bottom,
+            w_max=plan.z_top,
+            point_size=point_size,
+        )
+    else:
+        img, u_min, u_max, v_min, v_max = generate_xray(
+            cloud,
+            origin, u_hat, v_hat, n_hat,
+            cell_size=cell_size,
+            w_min=plan.z_bottom,
+            w_max=plan.z_top,
+            n_voxel_layers=n_voxel_layers,
+        )
 
     png_path = output_dir / f"{plan.name}.png"
     img.save(png_path, optimize=False)
@@ -172,25 +235,26 @@ def _process_plan(
     click.echo(
         f"    {plan.name}: {img.width}×{img.height} px  |  "
         f"{width_m:.3f} × {height_m:.3f} m  |  "
-        f"Z {plan.z_bottom:.3f} → {plan.z_top:.3f} m"
+        f"Z {plan.z_bottom:.3f} → {plan.z_top:.3f} m  |  {render_mode}"
     )
 
     return {
-        "type":      "plan",
-        "name":      plan.name,
-        "fc_name":   _safe_fc_name(plan.name),
-        "filepath":  str(png_path.resolve()),
-        "center_mm": [cx * 1000, cy * 1000, cz * 1000],
-        "xsize_mm":  width_m  * 1000,
-        "ysize_mm":  height_m * 1000,
-        "alpha_deg": 0.0,
-        "cell_size": cell_size,
-        "z_bottom":  plan.z_bottom,
-        "z_top":     plan.z_top,
-        "u_min_m":   u_min,
-        "u_max_m":   u_max,
-        "v_min_m":   v_min,
-        "v_max_m":   v_max,
+        "type":        "plan",
+        "name":        plan.name,
+        "fc_name":     _safe_fc_name(plan.name),
+        "filepath":    str(png_path.resolve()),
+        "center_mm":   [cx * 1000, cy * 1000, cz * 1000],
+        "xsize_mm":    width_m  * 1000,
+        "ysize_mm":    height_m * 1000,
+        "alpha_deg":   0.0,
+        "cell_size":   cell_size,
+        "render_mode": render_mode,
+        "z_bottom":    plan.z_bottom,
+        "z_top":       plan.z_top,
+        "u_min_m":     u_min,
+        "u_max_m":     u_max,
+        "v_min_m":     v_min,
+        "v_max_m":     v_max,
     }
 
 
@@ -237,7 +301,7 @@ def run(project_file: Path, only: tuple[str, ...]):
         return filter_names is None or name in filter_names
 
     # Load point cloud once for all sections
-    cloud = _load_points(proj.las_file)
+    cloud, colors = _load_points(proj.las_file)
     click.echo()
 
     metadata = {"project": proj.name, "images": []}
@@ -250,14 +314,17 @@ def run(project_file: Path, only: tuple[str, ...]):
                 continue
             try:
                 item = _process_vertical(
-                    name         = sec.name,
-                    sec_type     = "facade",
-                    points_xy    = sec.points,
-                    cloud        = cloud,
-                    cell_size    = sec.cell_size    or proj.cell_size,
-                    slab_depth   = sec.slab_depth   or proj.slab_depth,
+                    name           = sec.name,
+                    sec_type       = "facade",
+                    points_xy      = sec.points,
+                    cloud          = cloud,
+                    colors         = colors,
+                    cell_size      = sec.cell_size      or proj.cell_size,
+                    slab_depth     = sec.slab_depth     or proj.slab_depth,
                     n_voxel_layers = sec.n_voxel_layers or proj.n_voxel_layers,
-                    output_dir   = proj.output_dir,
+                    render_mode    = sec.render_mode    or proj.render_mode,
+                    point_size     = sec.point_size     or proj.point_size,
+                    output_dir     = proj.output_dir,
                 )
                 metadata["images"].append(item)
             except ValueError as e:
@@ -271,14 +338,17 @@ def run(project_file: Path, only: tuple[str, ...]):
                 continue
             try:
                 item = _process_vertical(
-                    name         = sec.name,
-                    sec_type     = "section",
-                    points_xy    = sec.points,
-                    cloud        = cloud,
-                    cell_size    = sec.cell_size    or proj.cell_size,
-                    slab_depth   = sec.slab_depth   or proj.slab_depth,
+                    name           = sec.name,
+                    sec_type       = "section",
+                    points_xy      = sec.points,
+                    cloud          = cloud,
+                    colors         = colors,
+                    cell_size      = sec.cell_size      or proj.cell_size,
+                    slab_depth     = sec.slab_depth     or proj.slab_depth,
                     n_voxel_layers = sec.n_voxel_layers or proj.n_voxel_layers,
-                    output_dir   = proj.output_dir,
+                    render_mode    = sec.render_mode    or proj.render_mode,
+                    point_size     = sec.point_size     or proj.point_size,
+                    output_dir     = proj.output_dir,
                 )
                 metadata["images"].append(item)
             except ValueError as e:
@@ -292,11 +362,14 @@ def run(project_file: Path, only: tuple[str, ...]):
                 continue
             try:
                 item = _process_plan(
-                    plan         = plan,
-                    cloud        = cloud,
-                    cell_size    = plan.cell_size or proj.cell_size,
+                    plan           = plan,
+                    cloud          = cloud,
+                    colors         = colors,
+                    cell_size      = plan.cell_size      or proj.cell_size,
                     n_voxel_layers = plan.n_voxel_layers or proj.n_voxel_layers,
-                    output_dir   = proj.output_dir,
+                    render_mode    = plan.render_mode    or proj.render_mode,
+                    point_size     = plan.point_size     or proj.point_size,
+                    output_dir     = proj.output_dir,
                 )
                 metadata["images"].append(item)
             except ValueError as e:
@@ -483,7 +556,7 @@ def probe(project_file: Path, section_name: str):
         )
     sec, sec_type = match
 
-    cloud = _load_points(proj.las_file)
+    cloud, _colors = _load_points(proj.las_file)
 
     origin, u_hat, v_hat, n_hat, pick_length = define_vertical_plane(
         sec.points[0], sec.points[1]

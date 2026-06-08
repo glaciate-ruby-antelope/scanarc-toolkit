@@ -141,3 +141,97 @@ def generate_xray(
 
     img = Image.fromarray(img_data, mode="L")
     return img, u_min, u_max, v_min, v_max
+
+
+def generate_surface(
+    points: np.ndarray,
+    colors: np.ndarray | None,
+    origin: np.ndarray,
+    u_hat: np.ndarray,
+    v_hat: np.ndarray,
+    n_hat: np.ndarray,
+    cell_size: float,
+    w_min: float,
+    w_max: float,
+    point_size: int = 1,
+) -> tuple[Image.Image, float, float, float, float]:
+    """
+    Depth-buffer surface render: per pixel, keep the point with the highest w
+    (outward normal = closest to the scanner / camera side).
+
+    Args:
+        points     : (N, 3) float64 point cloud
+        colors     : (N, 3) uint8 RGB, or None → mid-grey fallback
+        origin/u_hat/v_hat/n_hat : plane geometry (same as generate_xray)
+        cell_size  : pixel size in metres
+        w_min/w_max: slab extent in n_hat direction
+        point_size : square footprint per point in pixels (1 = single pixel)
+
+    Returns:
+        img        : PIL Image, mode='RGB', white background
+        u_min, u_max, v_min, v_max : image extents in metres
+    """
+    u, v, w = project_to_plane(points, origin, u_hat, v_hat, n_hat)
+
+    mask = (w >= w_min) & (w <= w_max)
+    u_f = u[mask]
+    v_f = v[mask]
+    w_f = w[mask]
+    c_f = colors[mask] if colors is not None else None
+
+    if len(u_f) == 0:
+        raise ValueError(
+            f"No points found in slab (w_min={w_min:.3f}, w_max={w_max:.3f}). "
+            "Check slab_depth and section placement."
+        )
+
+    u_min = float(u_f.min())
+    u_max = float(u_f.max())
+    v_min = float(v_f.min())
+    v_max = float(v_f.max())
+
+    n_cols = max(1, int(np.ceil((u_max - u_min) / cell_size)))
+    n_rows = max(1, int(np.ceil((v_max - v_min) / cell_size)))
+
+    if n_cols * n_rows > 400_000_000:
+        raise ValueError(
+            f"Grid too large: {n_cols} x {n_rows} = {n_cols*n_rows:,} cells. "
+            "Increase cell_size or reduce slab extent."
+        )
+
+    col_idx = np.clip(
+        ((u_f - u_min) / cell_size).astype(np.int32), 0, n_cols - 1
+    )
+    row_idx = np.clip(
+        ((v_f - v_min) / cell_size).astype(np.int32), 0, n_rows - 1
+    )
+    flat_idx = row_idx.astype(np.int64) * n_cols + col_idx.astype(np.int64)
+
+    # Depth buffer: find the frontmost (max-w) point per pixel using maximum.at
+    depth = np.full(n_rows * n_cols, -np.inf, dtype=np.float64)
+    np.maximum.at(depth, flat_idx, w_f)
+
+    # Winner mask: each point that equals the max w at its pixel
+    winner_mask = w_f == depth[flat_idx]
+
+    # Fallback to mid-grey when the cloud has no RGB data
+    rgb_f = c_f if c_f is not None else np.full((len(w_f), 3), 128, dtype=np.uint8)
+
+    win_row = row_idx[winner_mask]
+    win_col = col_idx[winner_mask]
+    win_rgb = rgb_f[winner_mask]
+
+    # Paint: white background, write winner colours with optional square kernel
+    buf = np.full((n_rows * n_cols, 3), 255, dtype=np.uint8)
+    half = max(0, point_size // 2)
+    for dr in range(-half, half + 1):
+        for dc in range(-half, half + 1):
+            r_off = np.clip(win_row + dr, 0, n_rows - 1)
+            c_off = np.clip(win_col + dc, 0, n_cols - 1)
+            flat_off = r_off.astype(np.int64) * n_cols + c_off.astype(np.int64)
+            buf[flat_off] = win_rgb  # neighbour overlaps handled by last-write; acceptable
+
+    # Flip vertically: row 0 = top of image = max v
+    img_data = np.flipud(buf.reshape(n_rows, n_cols, 3))
+    img = Image.fromarray(img_data, mode="RGB")
+    return img, u_min, u_max, v_min, v_max

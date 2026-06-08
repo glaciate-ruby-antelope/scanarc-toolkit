@@ -1,0 +1,103 @@
+# Recommended project layout:
+#
+#   TestProject/        ← project root (keep everything here)
+#   ├── TestProject.toml   ← this file
+#   ├── TestProject.FCMacro  ← generated macro (run in FreeCAD)
+#   ├── TestProject.FCStd     ← your FreeCAD file
+#   ├── cloud/                       ← point cloud(s)
+#   │   └── scan.e57
+#   └── sections/                    ← generated images (output_dir below)
+#       ├── EG.png
+#       ├── sud.png
+#       └── sections.json
+#
+# Move the whole folder and nothing breaks — all paths are relative.
+
+[project]
+name        = 'TestProject'
+las_file    = 'scan.e57'
+output_dir  = "sections"
+
+# Pixel size in metres. 5 mm is good for detailed facades at 1:50.
+# Use 0.010 (10 mm) for large facades or plans to keep file sizes manageable.
+cell_size   = 0.005
+
+# Slab depth: how thick a "slice" to project for facades and sections.
+# 0.20-0.50 m works well for exterior facades. Increase for interior sections
+# where you want to show more depth (e.g. 1.0 m to see both wall faces).
+slab_depth  = 0.60
+
+# Number of voxel depth layers. Higher = smoother X-ray gradient but slower.
+# 64 is fine for facades; use 128+ for tall plans with large Z ranges.
+n_voxel_layers = 64
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# FACADES
+# Points picked in CloudCompare (Shift+P). Only X and Y matter.
+# Convention: pick left-to-right when standing outside facing the facade.
+# ────────────────────────────────────────────────────────────────────────────
+
+[[facades]]
+name   = "ouest"
+# Replace with your actual picks:
+points = [[-4.664734, 10.051178], [-5.668518, 2.759583]]
+# slab_depth  = 0.20   # override project default for this facade
+# cell_size   = 0.005  # override project default for this facade
+
+[[facades]]
+name   = "nord"
+points = [[2.688171, 13.317444], [-2.357239, 13.439209]]  # right-to-left = correct "outside" view
+
+[[facades]]
+name   = "sud"
+points = [[-5.398376,-0.135681], [1.866028,-0.132660]]
+# slab_depth  = 0.80   # override project default for this facade
+# cell_size   = 0.005  # override project default for this facade
+
+[[facades]]
+name   = "sud_roof"
+points = [[-5.398376,-0.135681], [1.866028,-0.132660]]
+slab_depth  = 50.00   # override project default for this facade
+# cell_size   = 0.005  # override project default for this facade
+render_mode = "surface"
+
+[[facades]]
+name   = "est"
+points = [[9.615784, 6.633270], [9.3587, 11.6130]]
+slab_depth  = 3.00   # override project default for this facade
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# SECTIONS (vertical cuts, same geometry as facades)
+# ────────────────────────────────────────────────────────────────────────────
+
+# [[sections]]
+# name   = "schnitt_AA"
+# points = [[5.0, 0.0], [5.0, 12.0]]
+# slab_depth = 0.10  # thin slice for a crisp cut section
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# PLANS (horizontal sections)
+# z_bottom and z_top in your coordinate system.
+# 0.00 = main door threshold. Positive Z = above, negative Z = below.
+#
+# Tips:
+#   - EG plan: z_bottom slightly below floor slab, z_top at window-sill height
+#   - For Strickbau / Blockbau: set z_top just below the log course above
+#     to see the full log pattern without the floor above cutting through
+#   - Use more n_voxel_layers for large Z ranges to keep accumulation quality
+# ────────────────────────────────────────────────────────────────────────────
+
+[[plans]]
+name     = "EG"
+z_bottom = -0.20
+z_top    =  2.20
+cell_size = 0.010     # 10 mm is often enough for plans
+n_voxel_layers = 64   # more layers for large Z range
+
+[[plans]]
+name     = "OG"
+z_bottom =  2.20
+z_top    =  4.90

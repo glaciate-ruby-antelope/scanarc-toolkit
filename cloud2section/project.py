@@ -43,6 +43,8 @@ class SectionDef:
     slab_depth:  Optional[float] = None
     cell_size:   Optional[float] = None
     n_voxel_layers: Optional[int] = None
+    render_mode: Optional[str] = None   # "xray" or "surface"; None = use project default
+    point_size:  Optional[int] = None   # pixels per point for surface mode; None = use project default
 
 
 @dataclass
@@ -53,6 +55,8 @@ class PlanDef:
     z_top:       float
     cell_size:   Optional[float] = None
     n_voxel_layers: Optional[int] = None
+    render_mode: Optional[str] = None
+    point_size:  Optional[int] = None
 
 
 @dataclass
@@ -66,6 +70,8 @@ class Project:
     facades:        list[SectionDef]
     sections:       list[SectionDef]
     plans:          list[PlanDef]
+    render_mode:    str = "xray"   # project-level default: "xray" or "surface"
+    point_size:     int = 1        # project-level default pixels per point
 
 
 def load_project(toml_path: Path) -> Project:
@@ -94,6 +100,8 @@ def load_project(toml_path: Path) -> Project:
             slab_depth=s.get("slab_depth"),
             cell_size=s.get("cell_size"),
             n_voxel_layers=s.get("n_voxel_layers"),
+            render_mode=s.get("render_mode"),
+            point_size=s.get("point_size"),
         )
 
     def parse_plan(p: dict) -> PlanDef:
@@ -108,6 +116,8 @@ def load_project(toml_path: Path) -> Project:
             z_top=float(p["z_top"]),
             cell_size=p.get("cell_size"),
             n_voxel_layers=p.get("n_voxel_layers"),
+            render_mode=p.get("render_mode"),
+            point_size=p.get("point_size"),
         )
 
     cloud_path = (base / proj["las_file"]).resolve()
@@ -127,4 +137,6 @@ def load_project(toml_path: Path) -> Project:
         facades=[parse_section(s) for s in data.get("facades", [])],
         sections=[parse_section(s) for s in data.get("sections", [])],
         plans=[parse_plan(p) for p in data.get("plans", [])],
+        render_mode=proj.get("render_mode", "xray"),
+        point_size=int(proj.get("point_size", 1)),
     )
