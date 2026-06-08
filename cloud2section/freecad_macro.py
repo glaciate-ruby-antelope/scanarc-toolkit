@@ -77,10 +77,6 @@ import os
 import FreeCAD
 import FreeCADGui
 
-# All image paths are relative to this macro file.
-# Move the whole project folder and nothing breaks.
-_BASE = os.path.dirname(os.path.abspath(__file__))
-
 doc = FreeCAD.activeDocument()
 if doc is None:
     doc = FreeCAD.newDocument("Sections")
@@ -180,10 +176,8 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
     with open(metadata_path) as f:
         meta = json.load(f)
 
-    images  = meta["images"]
-    mac_dir = macro_path.resolve().parent   # always absolute so relative_to() works
-
-    lines = [_MACRO_HEADER]
+    images = meta["images"]
+    lines  = [_MACRO_HEADER]
 
     for item in images:
         is_vertical = item["type"] in ("facade", "section")
@@ -193,15 +187,8 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         proxy = fc + "_wp"
         label = f"{item['type'].capitalize()}: {item['name']}"
 
-        # Relative path from macro file to the PNG image
-        img_abs = Path(item["filepath"])
-        try:
-            rel = img_abs.relative_to(mac_dir)
-            # Use forward slashes — os.path.join handles them on all platforms
-            filepath_expr = f'os.path.normpath(os.path.join(_BASE, {repr(rel.as_posix())}))'
-        except ValueError:
-            # Different filesystem root — fall back to absolute (should not happen)
-            filepath_expr = repr(str(img_abs))
+        # Absolute path — avoids __file__ resolution issues in FreeCAD Flatpak
+        filepath_expr = repr(str(Path(item["filepath"]).resolve()))
 
         lines.append(f"# {'─' * 56}")
         lines.append(f"# {item['type'].upper()}: {item['name']}")
