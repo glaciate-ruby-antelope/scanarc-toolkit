@@ -669,3 +669,19 @@ def info(project_file: Path):
         click.echo(f"  Plans    ({len(proj.plans)}): " +
                    ", ".join(f"{p.name} (Z {p.z_bottom:.2f}→{p.z_top:.2f})" for p in proj.plans))
     click.echo()
+
+
+@main.command("ui")
+@click.argument("project_file", type=click.Path(path_type=Path), required=False, default=None)
+def ui(project_file: Path | None):
+    """Launch the graphical project editor."""
+    try:
+        from .gui import main as gui_main
+    except ImportError:
+        click.echo("PyQt6 is required for the GUI. Install it with:")
+        click.echo("  pip install 'cloud2section[gui]'")
+        raise SystemExit(1)
+    import sys
+    args = [str(project_file)] if project_file else []
+    sys.argv = [sys.argv[0]] + args
+    gui_main()

@@ -17,8 +17,12 @@ dependencies = [
     "pye57>=0.4.19",
 ]
 
+[project.optional-dependencies]
+gui = ["PyQt6>=6.4"]
+
 [project.scripts]
-cloud2section = "cloud2section.cli:main"
+cloud2section    = "cloud2section.cli:main"
+cloud2section-ui = "cloud2section.gui:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
