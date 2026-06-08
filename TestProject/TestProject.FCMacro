@@ -157,23 +157,23 @@ _grp = _upsert_group('c2s_ouest_grp', 'Facade: ouest')
 _img = _upsert_plane(
     name       = 'c2s_ouest',
     filepath   = '/home/user/Projects/cloud2section/TestProject/sections/ouest.png',
-    cx_mm      = -5056.0514,
-    cy_mm      = 7208.6066,
-    cz_mm      = 6047.0578,
-    xsize_mm   = 24525.4401,
-    ysize_mm   = 9918.3345,
+    cx_mm      = -5064.8123,
+    cy_mm      = 7144.9664,
+    cz_mm      = 11624.5724,
+    xsize_mm   = 25266.1351,
+    ysize_mm   = 25042.6023,
     alpha_deg  = -97.838251,
     is_vertical= True,
 )
 _add_to_group(_grp, _img)
 _proxy = _upsert_wp_proxy(
     name       = 'c2s_ouest_wp',
-    cx_mm      = -5056.0514,
-    cy_mm      = 7208.6066,
-    cz_mm      = 6047.0578,
+    cx_mm      = -5064.8123,
+    cy_mm      = 7144.9664,
+    cz_mm      = 11624.5724,
     alpha_deg  = -97.838251,
-    xsize_mm   = 24525.4401,
-    ysize_mm   = 9918.3345,
+    xsize_mm   = 25266.1351,
+    ysize_mm   = 25042.6023,
 )
 _add_to_group(_grp, _proxy)
 
@@ -184,23 +184,23 @@ _grp = _upsert_group('c2s_nord_grp', 'Facade: nord')
 _img = _upsert_plane(
     name       = 'c2s_nord',
     filepath   = '/home/user/Projects/cloud2section/TestProject/sections/nord.png',
-    cx_mm      = 2205.8073,
-    cy_mm      = 13329.0853,
-    cz_mm      = 4164.9780,
-    xsize_mm   = 16773.9381,
-    ysize_mm   = 8531.0059,
+    cx_mm      = -952.0670,
+    cy_mm      = 13405.2968,
+    cz_mm      = 11624.5724,
+    xsize_mm   = 23550.8814,
+    ysize_mm   = 25042.6023,
     alpha_deg  = 178.617503,
     is_vertical= True,
 )
 _add_to_group(_grp, _img)
 _proxy = _upsert_wp_proxy(
     name       = 'c2s_nord_wp',
-    cx_mm      = 2205.8073,
-    cy_mm      = 13329.0853,
-    cz_mm      = 4164.9780,
+    cx_mm      = -952.0670,
+    cy_mm      = 13405.2968,
+    cz_mm      = 11624.5724,
     alpha_deg  = 178.617503,
-    xsize_mm   = 16773.9381,
-    ysize_mm   = 8531.0059,
+    xsize_mm   = 23550.8814,
+    ysize_mm   = 25042.6023,
 )
 _add_to_group(_grp, _proxy)
 
@@ -211,23 +211,23 @@ _grp = _upsert_group('c2s_sud_grp', 'Facade: sud')
 _img = _upsert_plane(
     name       = 'c2s_sud',
     filepath   = '/home/user/Projects/cloud2section/TestProject/sections/sud.png',
-    cx_mm      = -1529.5222,
-    cy_mm      = -134.0721,
-    cz_mm      = 5407.9587,
-    xsize_mm   = 21490.0272,
-    ysize_mm   = 11416.0153,
+    cx_mm      = -1182.6990,
+    cy_mm      = -133.9279,
+    cz_mm      = 5109.6188,
+    xsize_mm   = 23696.9320,
+    ysize_mm   = 12012.6950,
     alpha_deg  = 0.023827,
     is_vertical= True,
 )
 _add_to_group(_grp, _img)
 _proxy = _upsert_wp_proxy(
     name       = 'c2s_sud_wp',
-    cx_mm      = -1529.5222,
-    cy_mm      = -134.0721,
-    cz_mm      = 5407.9587,
+    cx_mm      = -1182.6990,
+    cy_mm      = -133.9279,
+    cz_mm      = 5109.6188,
     alpha_deg  = 0.023827,
-    xsize_mm   = 21490.0272,
-    ysize_mm   = 11416.0153,
+    xsize_mm   = 23696.9320,
+    ysize_mm   = 12012.6950,
 )
 _add_to_group(_grp, _proxy)
 
@@ -240,9 +240,9 @@ _img = _upsert_plane(
     filepath   = '/home/user/Projects/cloud2section/TestProject/sections/sud_roof.png',
     cx_mm      = -1182.6990,
     cy_mm      = -133.9279,
-    cz_mm      = 11624.5724,
+    cz_mm      = 5109.6188,
     xsize_mm   = 23696.9320,
-    ysize_mm   = 25042.6023,
+    ysize_mm   = 12012.6950,
     alpha_deg  = 0.023827,
     is_vertical= True,
 )
@@ -251,10 +251,10 @@ _proxy = _upsert_wp_proxy(
     name       = 'c2s_sud_roof_wp',
     cx_mm      = -1182.6990,
     cy_mm      = -133.9279,
-    cz_mm      = 11624.5724,
+    cz_mm      = 5109.6188,
     alpha_deg  = 0.023827,
     xsize_mm   = 23696.9320,
-    ysize_mm   = 25042.6023,
+    ysize_mm   = 12012.6950,
 )
 _add_to_group(_grp, _proxy)
 
@@ -265,23 +265,23 @@ _grp = _upsert_group('c2s_est_grp', 'Facade: est')
 _img = _upsert_plane(
     name       = 'c2s_est',
     filepath   = '/home/user/Projects/cloud2section/TestProject/sections/est.png',
-    cx_mm      = 9552.0951,
-    cy_mm      = 7866.9281,
-    cz_mm      = 3716.2168,
-    xsize_mm   = 20747.0719,
-    ysize_mm   = 9101.7454,
+    cx_mm      = 9659.9523,
+    cy_mm      = 5777.7271,
+    cz_mm      = 11624.5724,
+    xsize_mm   = 25415.1281,
+    ysize_mm   = 25042.6023,
     alpha_deg  = 92.955333,
     is_vertical= True,
 )
 _add_to_group(_grp, _img)
 _proxy = _upsert_wp_proxy(
     name       = 'c2s_est_wp',
-    cx_mm      = 9552.0951,
-    cy_mm      = 7866.9281,
-    cz_mm      = 3716.2168,
+    cx_mm      = 9659.9523,
+    cy_mm      = 5777.7271,
+    cz_mm      = 11624.5724,
     alpha_deg  = 92.955333,
-    xsize_mm   = 20747.0719,
-    ysize_mm   = 9101.7454,
+    xsize_mm   = 25415.1281,
+    ysize_mm   = 25042.6023,
 )
 _add_to_group(_grp, _proxy)
 
