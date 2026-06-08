@@ -73,7 +73,7 @@ def _load_e57(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
     for i in range(e57.scan_count):
         # transform=True (pye57 default) applies the per-scan pose automatically;
         # do not re-apply the rotation/translation manually.
-        data = e57.read_scan(i, ignore_missing_fields=True)
+        data = e57.read_scan(i, ignore_missing_fields=True, colors=True)
         x = data["cartesianX"].astype(np.float64)
         y = data["cartesianY"].astype(np.float64)
         z = data["cartesianZ"].astype(np.float64)
