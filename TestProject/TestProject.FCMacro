@@ -7,11 +7,10 @@
 #   Macro > Macros... > select this file > Execute
 #
 # Drawing workflow (Draft workbench):
-#   1. Double-click the working plane proxy in the model tree (or viewport)
-#      → sets Draft working plane + camera perpendicular to facade in one step
-#   2. Double-click the group folder in the model tree (activates it — shown bold)
-#   3. Draw — lines go into the group, 500 mm in front of the image
-#   4. Double-click the document root when done to deactivate the group
+#   Each section group contains a working plane reference object (c2s_<name>_wp):
+#   - If Draft::WorkingPlaneProxy: double-click it → sets WP + camera in one step
+#   - If fallback blue dashed face: select in model tree → W (set WP) → Numpad 0 (camera)
+#   Then double-click the group folder (activates it), draw, double-click doc root when done.
 #
 # The image plane is non-selectable in the 3D viewport (click-through).
 # Use the model tree to hide/show it (Space key).
@@ -74,8 +73,10 @@ def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
 
 
 def _upsert_wp_proxy(name, cx_mm, cy_mm, cz_mm, alpha_deg, display_size_mm=500):
-    """Draft working plane proxy, 500 mm in front of the facade (along outward normal).
-    Double-click to set the Draft working plane and snap the camera in one action."""
+    """Working plane reference, 500 mm in front of the facade (along outward normal).
+    Tries Draft::WorkingPlaneProxy first (double-click to activate).
+    Falls back to a selectable Part::Feature face (select → W + Numpad 0)."""
+    import Part
     alpha_rad = math.radians(alpha_deg)
     nx = math.sin(alpha_rad)
     ny = -math.cos(alpha_rad)
@@ -85,20 +86,44 @@ def _upsert_wp_proxy(name, cx_mm, cy_mm, cz_mm, alpha_deg, display_size_mm=500):
     rot_z = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), alpha_deg)
     rotation = rot_z.multiply(rot_x)
     placement = FreeCAD.Placement(FreeCAD.Vector(px, py, pz), rotation)
+
     obj = doc.getObject(name)
+
+    # Try Draft::WorkingPlaneProxy (double-click = set WP + camera)
     if obj is None:
         try:
             obj = doc.addObject("Draft::WorkingPlaneProxy", name)
-        except Exception as e:
-            FreeCAD.Console.PrintError(f"[cloud2section] Could not create WorkingPlaneProxy '{name}': {e}\n")
-            return None
-        FreeCAD.Console.PrintMessage(f"[cloud2section] Created: {name}\n")
-    else:
-        FreeCAD.Console.PrintMessage(f"[cloud2section] Updated: {name}\n")
+            obj.Placement = placement
+            try:
+                obj.ViewObject.DisplaySize = display_size_mm
+                obj.ViewObject.ArrowSize   = display_size_mm * 0.1
+            except Exception:
+                pass
+            FreeCAD.Console.PrintMessage(f"[cloud2section] Created proxy: {name}\n")
+            return obj
+        except Exception:
+            pass  # fall through to Part::Feature face
+
+    # Fallback: blue dashed face (select in model tree → W → Numpad 0)
+    hx = display_size_mm / 2.0
+    hy = display_size_mm / 2.0
+    wire = Part.makePolygon([
+        FreeCAD.Vector(-hx, -hy, 0), FreeCAD.Vector( hx, -hy, 0),
+        FreeCAD.Vector( hx,  hy, 0), FreeCAD.Vector(-hx,  hy, 0),
+        FreeCAD.Vector(-hx, -hy, 0),
+    ])
+    face_shape = Part.Face(wire)
+    if obj is None:
+        obj = doc.addObject("Part::Feature", name)
+        FreeCAD.Console.PrintMessage(f"[cloud2section] Created face (WP proxy unavailable): {name}\n")
+    obj.Shape = face_shape
     obj.Placement = placement
     try:
-        obj.ViewObject.DisplaySize = display_size_mm
-        obj.ViewObject.ArrowSize   = display_size_mm * 0.1
+        obj.ViewObject.Transparency = 85
+        obj.ViewObject.ShapeColor   = (0.2, 0.55, 1.0)
+        obj.ViewObject.LineColor    = (0.2, 0.55, 1.0)
+        obj.ViewObject.LineWidth    = 2.0
+        obj.ViewObject.DrawStyle    = "Dashed"
     except Exception:
         pass
     return obj
@@ -272,7 +297,7 @@ _add_to_group(_grp, _img)
 doc.recompute()
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — 7 section(s) loaded.\n"
-    "[cloud2section] Double-click a working plane proxy to align camera + working plane.\n"
+    "[cloud2section] Working plane refs loaded. If you see blue dashed faces: select in model tree → W + Numpad 0.\n"
 )
 try:
     FreeCADGui.activeDocument().activeView().viewIsometric()
