@@ -62,7 +62,6 @@ render_mode = "surface"
 [[facades]]
 name   = "sud_roof"
 points = [[-5.398376,-0.135681], [1.866028,-0.132660]]
-slab_depth  = 50.00   # override project default for this facade
 # cell_size   = 0.005  # override project default for this facade
 render_mode = "surface"
 
