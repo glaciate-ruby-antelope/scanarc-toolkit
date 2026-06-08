@@ -76,6 +76,10 @@ import math
 import os
 import FreeCAD
 import FreeCADGui
+try:
+    import Draft  # ensures Draft::WorkingPlaneProxy type is registered
+except Exception:
+    pass
 
 doc = FreeCAD.activeDocument()
 if doc is None:
@@ -137,7 +141,11 @@ def _upsert_wp_proxy(name, cx_mm, cy_mm, cz_mm, alpha_deg, display_size_mm=500):
     placement = FreeCAD.Placement(FreeCAD.Vector(px, py, pz), rotation)
     obj = doc.getObject(name)
     if obj is None:
-        obj = doc.addObject("Draft::WorkingPlaneProxy", name)
+        try:
+            obj = doc.addObject("Draft::WorkingPlaneProxy", name)
+        except Exception as e:
+            FreeCAD.Console.PrintError(f"[cloud2section] Could not create WorkingPlaneProxy '{name}': {e}\\n")
+            return None
         FreeCAD.Console.PrintMessage(f"[cloud2section] Created: {name}\\n")
     else:
         FreeCAD.Console.PrintMessage(f"[cloud2section] Updated: {name}\\n")
