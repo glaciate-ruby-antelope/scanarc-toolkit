@@ -102,8 +102,7 @@ def _upsert_wp_proxy(name, cx_mm, cy_mm, cz_mm, alpha_deg, display_size_mm=1000)
             if FreeCAD.GuiUp:
                 from draftviewproviders.view_wpproxy import ViewProviderWorkingPlaneProxy as _WPVPClass
                 _WPVPClass(obj.ViewObject)
-                obj.ViewObject.Proxy.writeCamera()
-                obj.ViewObject.Proxy.writeState()
+                obj.ViewObject.RestoreView = False  # camera managed separately
             FreeCAD.Console.PrintMessage(f"[cloud2section] Created proxy: {name}\n")
         except Exception as e:
             FreeCAD.Console.PrintError(f"[cloud2section] WorkingPlaneProxy failed for '{name}': {e}\n")
@@ -283,6 +282,28 @@ _img = _upsert_plane(
     is_vertical= False,
 )
 _add_to_group(_grp, _img)
+
+# ────────────────────────────────────────────────────────
+# Save per-proxy visibility state (show own group, hide others)
+
+_all_grp_names = ['c2s_ouest_grp', 'c2s_nord_grp', 'c2s_sud_grp', 'c2s_sud_roof_grp', 'c2s_est_grp', 'c2s_EG_grp', 'c2s_OG_grp']
+_proxy_grp_pairs = [('c2s_ouest_wp', 'c2s_ouest_grp'), ('c2s_nord_wp', 'c2s_nord_grp'), ('c2s_sud_wp', 'c2s_sud_grp'), ('c2s_sud_roof_wp', 'c2s_sud_roof_grp'), ('c2s_est_wp', 'c2s_est_grp')]
+if FreeCAD.GuiUp:
+    _all_grps = {n: doc.getObject(n) for n in _all_grp_names}
+    for _wp_name, _own_grp in _proxy_grp_pairs:
+        _wp = doc.getObject(_wp_name)
+        if _wp is None:
+            continue
+        for _n, _g in _all_grps.items():
+            if _g and _g.ViewObject:
+                _g.ViewObject.Visibility = (_n == _own_grp)
+        try:
+            _wp.ViewObject.Proxy.writeState()
+        except Exception:
+            pass
+    for _g in _all_grps.values():
+        if _g and _g.ViewObject:
+            _g.ViewObject.Visibility = True
 
 
 doc.recompute()

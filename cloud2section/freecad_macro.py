@@ -156,8 +156,7 @@ def _upsert_wp_proxy(name, cx_mm, cy_mm, cz_mm, alpha_deg, display_size_mm=1000)
             if FreeCAD.GuiUp:
                 from draftviewproviders.view_wpproxy import ViewProviderWorkingPlaneProxy as _WPVPClass
                 _WPVPClass(obj.ViewObject)
-                obj.ViewObject.Proxy.writeCamera()
-                obj.ViewObject.Proxy.writeState()
+                obj.ViewObject.RestoreView = False  # camera managed separately
             FreeCAD.Console.PrintMessage(f"[cloud2section] Created proxy: {name}\\n")
         except Exception as e:
             FreeCAD.Console.PrintError(f"[cloud2section] WorkingPlaneProxy failed for '{name}': {e}\\n")
@@ -243,6 +242,38 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
             lines.append(f")")
             lines.append(f"_add_to_group(_grp, _proxy)")
 
+        lines.append("")
+
+    # Collect all groups and vertical-section proxy→group pairs for visibility setup
+    all_grps    = [item["fc_name"] + "_grp" for item in images]
+    proxy_pairs = [
+        (item["fc_name"] + "_wp", item["fc_name"] + "_grp")
+        for item in images
+        if item["type"] in ("facade", "section")
+    ]
+
+    if proxy_pairs:
+        lines.append("# ────────────────────────────────────────────────────────")
+        lines.append("# Save per-proxy visibility state (show own group, hide others)")
+        lines.append("")
+        lines.append(f"_all_grp_names = {repr(all_grps)}")
+        lines.append(f"_proxy_grp_pairs = {repr(proxy_pairs)}")
+        lines.append("if FreeCAD.GuiUp:")
+        lines.append("    _all_grps = {n: doc.getObject(n) for n in _all_grp_names}")
+        lines.append("    for _wp_name, _own_grp in _proxy_grp_pairs:")
+        lines.append("        _wp = doc.getObject(_wp_name)")
+        lines.append("        if _wp is None:")
+        lines.append("            continue")
+        lines.append("        for _n, _g in _all_grps.items():")
+        lines.append("            if _g and _g.ViewObject:")
+        lines.append("                _g.ViewObject.Visibility = (_n == _own_grp)")
+        lines.append("        try:")
+        lines.append("            _wp.ViewObject.Proxy.writeState()")
+        lines.append("        except Exception:")
+        lines.append("            pass")
+        lines.append("    for _g in _all_grps.values():")
+        lines.append("        if _g and _g.ViewObject:")
+        lines.append("            _g.ViewObject.Visibility = True")
         lines.append("")
 
     lines.append(_MACRO_FOOTER.format(n=len(images)))
