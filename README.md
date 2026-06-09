@@ -256,6 +256,56 @@ right place.
 
 ---
 
+## CloudCompare plugin
+
+A docked panel lives inside CloudCompare — no separate window, no copy-pasting.
+
+### Install
+
+```bash
+cloud2section install-cc-plugin
+```
+
+Copies the plugin to the CloudCompare Flatpak data folder. Restart
+CloudCompare, then: **Plugins → Python → cloud2section**.
+
+First run: expand **Settings** at the bottom of the panel and set the path to
+your cloud2section executable (e.g. `/path/to/.venv/bin/cloud2section`).
+
+### What the panel does
+
+- **Browse / Load** — open a project TOML
+- **Section tree** — lists all Facades, Sections, Plans
+- **Pick P1/P2 in 3D view** — click to activate, then click two points in the
+  CloudCompare viewport; coordinates fill automatically (no console copy-paste)
+- **Save** — writes the updated coordinates back to the TOML
+- **Run All / Run Selected / Stop** — runs `cloud2section run` with real-time
+  log output
+
+### Requirements
+
+- CloudCompare installed as a Flatpak (`org.cloudcompare.CloudCompare`)
+- The PythonRuntime plugin must be present (it is in the standard Flatpak build)
+
+---
+
+## Standalone GUI
+
+A PyQt6 desktop editor is also available for full project management (creating
+new projects, editing all settings, adding/removing sections):
+
+```bash
+cloud2section ui [project.toml]
+```
+
+Install the optional dependency first:
+
+```bash
+pip install 'cloud2section[gui]'
+```
+
+---
+
 ## CLI reference
 
 ```
@@ -264,6 +314,8 @@ cloud2section run   <project.toml>               Process all sections + generate
 cloud2section run   <project.toml> --only <name> Process a single section
 cloud2section probe <project.toml> <name>        Diagnose a failing section
 cloud2section info  <project.toml>               Print project summary
+cloud2section ui    [project.toml]               Open standalone GUI editor
+cloud2section install-cc-plugin                  Install CloudCompare plugin
 ```
 
 ---
@@ -286,8 +338,12 @@ CloudCompare first (Edit > Crop).
 | Pillow       | PNG output                  |
 | click        | CLI                         |
 | tqdm         | Progress bar                |
+| PyQt6        | Standalone GUI (optional)   |
 
 No GDAL, no rasterio, no heavy system dependencies.
+
+The CloudCompare plugin uses PyQt5 and pycc, which are bundled inside the
+CloudCompare Flatpak — no additional install required.
 
 ---
 
