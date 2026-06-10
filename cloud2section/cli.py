@@ -21,7 +21,7 @@ from tqdm import tqdm
 from .freecad_macro import generate_macro
 from .geometry import define_vertical_plane, facade_alpha_degrees
 from .project import Project, SectionDef, PlanDef, load_project
-from .projection import generate_xray, generate_surface
+from .projection import generate_xray, generate_surface, overlay_section_cut
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
@@ -138,6 +138,7 @@ def _process_vertical(
     render_mode: str,
     point_size: int,
     output_dir: Path,
+    apply_cut_overlay: bool = False,
 ) -> dict:
     """
     Generate section image for a vertical section (facade or cut).
@@ -168,6 +169,13 @@ def _process_vertical(
             w_min=w_min,
             w_max=w_max,
             n_voxel_layers=n_voxel_layers,
+        )
+
+    if apply_cut_overlay:
+        img = overlay_section_cut(
+            img, cloud, origin, u_hat, v_hat, n_hat,
+            u_min_m, v_min_m, cell_size,
+            cut_half_width=0.05, point_size=3,
         )
 
     png_path = output_dir / f"{name}.png"
@@ -370,18 +378,19 @@ def run(project_file: Path, only: tuple[str, ...]):
             try:
                 w_min, w_max = _vertical_bounds(sec, proj, "section")
                 item = _process_vertical(
-                    name           = sec.name,
-                    sec_type       = "section",
-                    points_xy      = sec.points,
-                    cloud          = cloud,
-                    colors         = colors,
-                    cell_size      = sec.cell_size      or proj.cell_size,
-                    w_min          = w_min,
-                    w_max          = w_max,
-                    n_voxel_layers = sec.n_voxel_layers or proj.n_voxel_layers,
-                    render_mode    = sec.render_mode    or proj.render_mode,
-                    point_size     = sec.point_size     or proj.point_size,
-                    output_dir     = proj.output_dir,
+                    name               = sec.name,
+                    sec_type           = "section",
+                    points_xy          = sec.points,
+                    cloud              = cloud,
+                    colors             = colors,
+                    cell_size          = sec.cell_size      or proj.cell_size,
+                    w_min              = w_min,
+                    w_max              = w_max,
+                    n_voxel_layers     = sec.n_voxel_layers or proj.n_voxel_layers,
+                    render_mode        = sec.render_mode    or proj.render_mode,
+                    point_size         = sec.point_size     or proj.point_size,
+                    output_dir         = proj.output_dir,
+                    apply_cut_overlay  = True,
                 )
                 metadata["images"].append(item)
             except ValueError as e:

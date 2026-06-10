@@ -173,8 +173,13 @@ def render_side_view(
     n_hat  = np.array([0.0, 1.0, 0.0])
     y_min  = float(points[:, 1].min())
     y_max  = float(points[:, 1].max())
+    # Clip Z to 99.99th percentile to exclude outlier points (birds, scanner targets)
+    # that would otherwise create large empty areas above the building.
+    z_lo = float(np.quantile(points[:, 2], 0.0001))
+    z_hi = float(np.quantile(points[:, 2], 0.9999))
+    pts  = points[(points[:, 2] >= z_lo) & (points[:, 2] <= z_hi)]
     img, u_min, u_max, v_min, v_max = generate_xray(
-        points, origin, u_hat, v_hat, n_hat, cell_size, y_min, y_max, n_voxel_layers
+        pts, origin, u_hat, v_hat, n_hat, cell_size, y_min, y_max, n_voxel_layers
     )
     return img, u_min, u_max, v_min, v_max
 
@@ -271,3 +276,49 @@ def generate_surface(
     img_data = np.flipud(buf.reshape(n_rows, n_cols, 3))
     img = Image.fromarray(img_data, mode="RGB")
     return img, u_min, u_max, v_min, v_max
+
+
+def overlay_section_cut(
+    img: Image.Image,
+    points: np.ndarray,
+    origin: np.ndarray,
+    u_hat: np.ndarray,
+    v_hat: np.ndarray,
+    n_hat: np.ndarray,
+    u_min: float,
+    v_min: float,
+    cell_size: float,
+    cut_half_width: float = 0.05,
+    point_size: int = 3,
+) -> Image.Image:
+    """Overlay thick black marks at points within cut_half_width of the section plane.
+
+    Creates a bold section-cut line effect for architectural cut sections.
+    """
+    u, v, w = project_to_plane(points, origin, u_hat, v_hat, n_hat)
+    mask = np.abs(w) <= cut_half_width
+    u_c = u[mask]
+    v_c = v[mask]
+    if len(u_c) == 0:
+        return img
+
+    n_cols, n_rows = img.width, img.height
+    col_idx = np.clip(((u_c - u_min) / cell_size).astype(np.int32), 0, n_cols - 1)
+    row_idx = np.clip(((v_c - v_min) / cell_size).astype(np.int32), 0, n_rows - 1)
+    row_flip = (n_rows - 1) - row_idx
+
+    # Deduplicate pixels before expanding to kernel
+    flat = row_flip.astype(np.int64) * n_cols + col_idx.astype(np.int64)
+    unique_flat = np.unique(flat)
+    uf_row = (unique_flat // n_cols).astype(np.int32)
+    uf_col = (unique_flat % n_cols).astype(np.int32)
+
+    arr = np.array(img)
+    black = np.uint8(0) if img.mode == "L" else np.zeros(3, dtype=np.uint8)
+    half = point_size // 2
+    for dr in range(-half, half + 1):
+        for dc in range(-half, half + 1):
+            r = np.clip(uf_row + dr, 0, n_rows - 1)
+            c = np.clip(uf_col + dc, 0, n_cols - 1)
+            arr[r, c] = black
+    return Image.fromarray(arr, img.mode)

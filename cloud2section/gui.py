@@ -20,7 +20,7 @@ from typing import Optional
 from PyQt6.QtCore import Qt, QProcess, QThread, pyqtSignal
 from PyQt6.QtGui import QAction, QFont, QKeySequence
 from PyQt6.QtWidgets import (
-    QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QApplication, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QScrollArea,
     QSpinBox, QSplitter, QStackedWidget, QStatusBar, QTabWidget,
@@ -239,6 +239,26 @@ class _OptCombo(QComboBox):
 _RENDER_MODES = ["xray", "surface"]
 
 
+# ── Log window ────────────────────────────────────────────────────────────────
+
+class LogWindow(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Log")
+        self.resize(640, 320)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        self._text = QTextEdit()
+        self._text.setReadOnly(True)
+        mono = QFont("Monospace"); mono.setStyleHint(QFont.StyleHint.TypeWriter); mono.setPointSize(9)
+        self._text.setFont(mono)
+        layout.addWidget(self._text)
+
+    def append(self, text: str):
+        self._text.insertPlainText(text)
+        self._text.ensureCursorVisible()
+
+
 # ── Properties widgets (no Delete button — handled by toolbar "-") ─────────────
 
 class FacadePropsWidget(QWidget):
@@ -412,6 +432,7 @@ class MainWindow(QMainWindow):
         self._block_prop_signals = False
         self._block_tree_signals = False
 
+        self._log_win = LogWindow(self)
         self.setWindowTitle("cloud2section")
         self.resize(1400, 860)
         self._build_menu()
@@ -454,6 +475,13 @@ class MainWindow(QMainWindow):
         self._gen_sel_act.setEnabled(False)
         self._gen_sel_act.triggered.connect(self._generate_selected)
         pm.addAction(self._gen_sel_act)
+
+        # Window
+        wm = mb.addMenu("Window")
+        log_act = QAction("Show Log", self)
+        log_act.setShortcut(QKeySequence("Ctrl+L"))
+        log_act.triggered.connect(self._show_log)
+        wm.addAction(log_act)
 
     # ── UI ────────────────────────────────────────────────────────────────────
 
@@ -558,23 +586,12 @@ class MainWindow(QMainWindow):
         h_split.setSizes([1020, 340])
         root.addWidget(h_split, stretch=1)
 
-        # ── BOTTOM: progress + log ─────────────────────────────────────────────
-        bottom = QWidget()
-        bl = QVBoxLayout(bottom)
-        bl.setContentsMargins(4, 0, 4, 4)
-        bl.setSpacing(3)
-
+        # ── BOTTOM: progress bar only (log is in Window → Show Log) ───────────
         self._progress = QProgressBar()
         self._progress.setRange(0, 100); self._progress.setFixedHeight(14)
         self._progress.setVisible(False)
-        bl.addWidget(self._progress)
+        root.addWidget(self._progress)
 
-        self._log = QTextEdit(); self._log.setReadOnly(True)
-        mono = QFont("Monospace"); mono.setStyleHint(QFont.StyleHint.TypeWriter); mono.setPointSize(9)
-        self._log.setFont(mono); self._log.setMaximumHeight(100)
-        bl.addWidget(self._log)
-
-        root.addWidget(bottom)
         self._proc: Optional[QProcess] = None
 
     # ── tab change ────────────────────────────────────────────────────────────
@@ -586,6 +603,13 @@ class MainWindow(QMainWindow):
             self._top_canvas.fit_view()
         else:
             self._side_canvas.fit_view()
+
+    # ── log window ────────────────────────────────────────────────────────────
+
+    def _show_log(self):
+        self._log_win.show()
+        self._log_win.raise_()
+        self._log_win.activateWindow()
 
     # ── tree ──────────────────────────────────────────────────────────────────
 
@@ -775,8 +799,12 @@ class MainWindow(QMainWindow):
             return
         items[index]["p1"] = list(p1)
         items[index]["p2"] = list(p2)
-        items[index]["w_front"] = w_front
-        items[index]["w_back"]  = w_back
+        if sec_type != "facade":
+            # Facades have no depth handles; canvas drag only changes p1/p2.
+            # Updating w_front/w_back here would overwrite None (=infinite depth)
+            # with the canvas item's slab_depth fallback value.
+            items[index]["w_front"] = w_front
+            items[index]["w_back"]  = w_back
         if self._selected_key == key:
             self._block_prop_signals = True
             form = self._facade_props if sec_type == "facade" else self._section_props
@@ -1036,7 +1064,8 @@ class MainWindow(QMainWindow):
         if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
             return
         self._save()
-        self._log.append(f"\n▶ cloud2section run {self._toml_path.name} {' '.join(extra)}")
+        self._log_win.append(f"\n▶ cloud2section run {self._toml_path.name} {' '.join(extra)}\n")
+        self._log_win.show(); self._log_win.raise_()
         self._proc = QProcess()
         self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self._proc.readyReadStandardOutput.connect(self._on_proc_output)
@@ -1049,11 +1078,10 @@ class MainWindow(QMainWindow):
 
     def _on_proc_output(self):
         raw = bytes(self._proc.readAllStandardOutput()).decode("utf-8", errors="replace")
-        self._log.insertPlainText(raw)
-        self._log.ensureCursorVisible()
+        self._log_win.append(raw)
 
     def _on_proc_done(self, code: int, _):
-        self._log.append(f"\n{'✓ Done' if code == 0 else f'✗ Exited {code}'}\n")
+        self._log_win.append(f"\n{'✓ Done' if code == 0 else f'✗ Exited {code}'}\n")
         self._set_generating(False)
         self._progress.setRange(0, 100)
         self._progress.setVisible(False)

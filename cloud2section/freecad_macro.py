@@ -217,6 +217,19 @@ try:
     FreeCADGui.SendMsgToActiveView("ViewFit")
 except Exception:
     pass
+
+# Reset the Draft working plane to world XY so that polyline drawing works
+# correctly after running this macro. The proxy activations above may have
+# set it to a facade orientation, which causes offset/scaled mouse behaviour.
+try:
+    wp = getattr(FreeCAD, "DraftWorkingPlane", None)
+    if wp is not None:
+        if hasattr(wp, "reset"):
+            wp.reset()
+        elif hasattr(wp, "alignToPointAndAxis"):
+            wp.alignToPointAndAxis(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(0, 0, 1), 0)
+except Exception:
+    pass
 '''
 
 
@@ -295,10 +308,8 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         lines.append("        for _n, _g in _all_grps.items():")
         lines.append("            if _g and _g.ViewObject:")
         lines.append("                _g.ViewObject.Visibility = (_n == _own_grp)")
-        lines.append("        try:")
-        lines.append("            _wp.ViewObject.Proxy.writeState()")
-        lines.append("        except Exception:")
-        lines.append("            pass")
+        lines.append("        # writeState() omitted: we set ViewData/Placement explicitly;")
+        lines.append("        # calling it would overwrite them with the current camera state.")
         lines.append("    for _g in _all_grps.values():")
         lines.append("        if _g and _g.ViewObject:")
         lines.append("            _g.ViewObject.Visibility = True")
