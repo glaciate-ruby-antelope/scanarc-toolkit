@@ -86,6 +86,10 @@ def _load_las(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
         g = (np.asarray(las.green, dtype=np.float32) / 256).astype(np.uint8)
         b = (np.asarray(las.blue,  dtype=np.float32) / 256).astype(np.uint8)
         rgb = np.stack([r, g, b], axis=1)
+        # Scanner without a camera exports all-zero colour channels.
+        # Surface mode on zero-RGB data produces an all-black useless image.
+        if int(rgb.max()) < 5:
+            rgb = None
     except Exception:
         rgb = None
     return xyz, rgb
@@ -122,6 +126,9 @@ def _load_e57(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
                 has_rgb = False
     xyz = np.vstack(xyz_chunks)
     rgb = np.vstack(rgb_chunks) if has_rgb and rgb_chunks else None
+    # Scanner without a camera exports all-zero colour channels.
+    if rgb is not None and int(rgb.max()) < 5:
+        rgb = None
     return xyz, rgb
 
 
@@ -151,6 +158,10 @@ def _process_vertical(
     origin, u_hat, v_hat, n_hat, _length = define_vertical_plane(
         points_xy[0], points_xy[1]
     )
+
+    if render_mode == "surface" and colors is None:
+        click.echo(f"    {name}: no RGB data — using xray")
+        render_mode = "xray"
 
     if render_mode == "surface":
         img, u_min_m, u_max_m, v_min_m, v_max_m = generate_surface(

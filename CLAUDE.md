@@ -131,10 +131,16 @@ maps to `w_back` (old symmetric behaviour no longer applies).
 
 `render_mode` can be set at project level (default `"xray"`) and overridden per section:
 
-- `"xray"` — voxel accumulation + sqrt tone mapping (default, see Algorithm section)
+- `"xray"` — voxel accumulation + sqrt tone mapping (default for plans and sections)
 - `"surface"` — depth-buffer: only the outermost point per pixel is rendered in its
-  RGB colour. Use for thick slabs that capture a pitched roof — avoids interior
-  elements bleeding through. Falls back to mid-grey if the cloud has no RGB.
+  RGB colour. Default for facades (set in the GUI on draw). **Auto-falls back to xray
+  if the cloud has no usable RGB data** (all-zero channels, common for scanners without
+  a camera — detected at load time via `rgb.max() < 5`).
+
+Three effective modes in practice:
+1. **Xray** — plans and sections (greyscale, shows full depth)
+2. **Surface RGB** — facades with colour scan (shows real wall colours)
+3. **Xray + cut overlay** — sections: xray base + black thick points at the cut plane
 
 `point_size` (default `1`) sets the square footprint in pixels per point for surface
 mode. Use `2` or `3` to fill gaps in sparse clouds.
@@ -173,16 +179,28 @@ project folder requires re-running `cloud2section run` to regenerate the macro.
 
 ## FreeCAD macro — what it generates
 
-Per section:
+Per section (facade, section cut, or plan):
 - `App::DocumentObjectGroup` (`c2s_<name>_grp`, label "Facade: nord" etc.)
   - `Image::ImagePlane` (`c2s_<name>`) — 20% transparent, non-selectable in viewport
-  - `Draft::WorkingPlaneProxy` (`c2s_<name>_wp`) — positioned 500 mm in front of
-    the facade along the outward normal; double-click to set working plane + camera
-
-Plans get a group + image plane only (no proxy needed).
+  - `Draft::WorkingPlaneProxy` (`c2s_<name>_wp`) — double-click to set working plane + camera:
+    - Facades/sections: proxy 500 mm in front of facade, camera faces facade orthographically
+    - Plans: proxy at plan elevation with identity rotation, camera looks straight down
 
 The macro is idempotent: re-running updates existing objects in place, adds new
 ones, never duplicates. Objects removed from TOML must be deleted manually.
+
+### Macro structure (freecad_macro.py)
+
+Three helpers in the generated macro:
+- `_upsert_plane(name, filepath, cx, cy, cz, xsize, ysize, alpha, is_vertical)` — image plane
+- `_wp_proxy_facade(name, cx, cy, cz, alpha, xsize, ysize)` — vertical WP proxy + camera
+- `_wp_proxy_plan(name, cx, cy, cz, xsize, ysize)` — horizontal WP proxy + top-down camera
+- `_add_to_group(group, *objs)` — adds image + proxy to their group
+
+Both proxy helpers call `_upsert_wp_proxy(name, placement, view_data)` which handles the
+`App::FeaturePython` + `WorkingPlaneProxy` creation. ViewData is pre-computed:
+- Facade: quaternion from rot_z(alpha)·rot_x(90), camera on outward-normal axis
+- Plan: identity quaternion (Coin3D top-down = looking in -Z with +Y up)
 
 ## FreeCAD drawing workflow
 
