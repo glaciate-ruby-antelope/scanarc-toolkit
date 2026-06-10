@@ -113,25 +113,33 @@ def _upsert_wp_proxy(name, placement, view_data, display_size_mm=1000):
     return obj
 
 
+_PROXY_OFFSET_MM = 500.0   # working plane sits this far in front of the image
+
 def _wp_proxy_facade(name, cx_mm, cy_mm, cz_mm, alpha_deg, xsize_mm, ysize_mm):
-    """WP proxy 500 mm in front of a vertical facade/section.
-    Camera faces the facade orthographically, centred on the image."""
+    """WP proxy in front of a vertical facade/section.
+    Camera faces the facade orthographically, centred on the image.
+
+    focalDistance is set to camera→proxy distance (not camera→image) so that
+    FreeCAD's getPoint() returns a point exactly on the working plane, avoiding
+    a parallax-magnified horizontal cursor offset that appears when focalDistance
+    points to a different depth than the working plane.
+    """
     a       = math.radians(alpha_deg)
     nx, ny  = math.sin(a), -math.cos(a)        # outward-normal XY unit vector
     rot     = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), alpha_deg).multiply(
               FreeCAD.Rotation(FreeCAD.Vector(1, 0, 0), 90))
     placement = FreeCAD.Placement(
-        FreeCAD.Vector(cx_mm + 500*nx, cy_mm + 500*ny, cz_mm), rot)
-    # Pre-compute orthographic camera: position on outward-normal axis, looking at facade.
+        FreeCAD.Vector(cx_mm + _PROXY_OFFSET_MM*nx,
+                       cy_mm + _PROXY_OFFSET_MM*ny, cz_mm), rot)
     # Coin3D ViewData: [px,py,pz, qx,qy,qz,qw, near,far,aspect,focal,height, 0=ortho]
-    # Quaternion for rot_z(alpha)*rot_x(90): camera looks perpendicular to facade.
-    diag  = math.hypot(xsize_mm, ysize_mm)
-    cam_d = diag + 5000.0
+    diag         = math.hypot(xsize_mm, ysize_mm)
+    cam_d        = diag + 5000.0                    # camera to image-center distance
+    focal_d      = cam_d - _PROXY_OFFSET_MM         # camera to working-plane distance
     a2, s = a / 2.0, math.sqrt(2.0) / 2.0
     q = [math.cos(a2)*s, math.sin(a2)*s, math.sin(a2)*s, math.cos(a2)*s]
     vd = [cx_mm + cam_d*nx, cy_mm + cam_d*ny, cz_mm,
           q[0], q[1], q[2], q[3],
-          10.0, cam_d*2 + diag, 1.778, cam_d,
+          10.0, cam_d*2 + diag, 1.778, focal_d,
           max(ysize_mm, xsize_mm / 1.778) * 1.1, 0.0]
     return _upsert_wp_proxy(name, placement, vd)
 
