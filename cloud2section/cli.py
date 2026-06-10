@@ -145,6 +145,7 @@ def _process_vertical(
     render_mode: str,
     point_size: int,
     output_dir: Path,
+    padding_m: float = 0.5,
     apply_cut_overlay: bool = False,
 ) -> dict:
     """
@@ -171,6 +172,7 @@ def _process_vertical(
             w_min=w_min,
             w_max=w_max,
             point_size=point_size,
+            padding_m=padding_m,
         )
     else:
         img, u_min_m, u_max_m, v_min_m, v_max_m = generate_xray(
@@ -180,6 +182,7 @@ def _process_vertical(
             w_min=w_min,
             w_max=w_max,
             n_voxel_layers=n_voxel_layers,
+            padding_m=padding_m,
         )
 
     if apply_cut_overlay:
@@ -241,6 +244,7 @@ def _process_plan(
     render_mode: str,
     point_size: int,
     output_dir: Path,
+    padding_m: float = 0.5,
 ) -> dict:
     """
     Generate section image for a horizontal plan section.
@@ -260,6 +264,7 @@ def _process_plan(
             w_min=plan.z_bottom,
             w_max=plan.z_top,
             point_size=point_size,
+            padding_m=padding_m,
         )
     else:
         img, u_min, u_max, v_min, v_max = generate_xray(
@@ -269,6 +274,7 @@ def _process_plan(
             w_min=plan.z_bottom,
             w_max=plan.z_top,
             n_voxel_layers=n_voxel_layers,
+            padding_m=padding_m,
         )
 
     png_path = output_dir / f"{plan.name}.png"
@@ -375,6 +381,7 @@ def run(project_file: Path, only: tuple[str, ...]):
                     render_mode    = sec.render_mode    or proj.render_mode,
                     point_size     = sec.point_size     or proj.point_size,
                     output_dir     = proj.output_dir,
+                    padding_m      = proj.padding,
                 )
                 metadata["images"].append(item)
             except ValueError as e:
@@ -402,6 +409,7 @@ def run(project_file: Path, only: tuple[str, ...]):
                     point_size         = sec.point_size     or proj.point_size,
                     output_dir         = proj.output_dir,
                     apply_cut_overlay  = True,
+                    padding_m          = proj.padding,
                 )
                 metadata["images"].append(item)
             except ValueError as e:
@@ -423,6 +431,7 @@ def run(project_file: Path, only: tuple[str, ...]):
                     render_mode    = plan.render_mode    or proj.render_mode,
                     point_size     = plan.point_size     or proj.point_size,
                     output_dir     = proj.output_dir,
+                    padding_m      = proj.padding,
                 )
                 metadata["images"].append(item)
             except ValueError as e:

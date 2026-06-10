@@ -78,6 +78,7 @@ class Project:
     plans:          list[PlanDef]
     render_mode:    str = "xray"   # project-level default: "xray" or "surface"
     point_size:     int = 1        # project-level default pixels per point
+    padding:        float = 0.5    # metres of whitespace added to all image edges
 
 
 def load_project(toml_path: Path) -> Project:
@@ -147,4 +148,5 @@ def load_project(toml_path: Path) -> Project:
         plans=[parse_plan(p) for p in data.get("plans", [])],
         render_mode=proj.get("render_mode", "xray"),
         point_size=int(proj.get("point_size", 1)),
+        padding=float(proj.get("padding", 0.5)),
     )

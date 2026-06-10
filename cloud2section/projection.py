@@ -35,6 +35,8 @@ def generate_xray(
     w_min: float,
     w_max: float,
     n_voxel_layers: int = 64,
+    padding_m: float = 0.0,
+    clip_percentile: float = 0.001,
 ) -> tuple[Image.Image, float, float, float, float]:
     """
     Generate an X-ray orthographic image from a point cloud projection.
@@ -75,11 +77,22 @@ def generate_xray(
             "Check slab_depth and section placement."
         )
 
-    # --- Grid bounds ---
-    u_min = float(u_f.min())
-    u_max = float(u_f.max())
-    v_min = float(v_f.min())
-    v_max = float(v_f.max())
+    # --- Grid bounds (with optional outlier clip + padding) ---
+    if clip_percentile > 0.0 and len(u_f) > 100:
+        u_min = float(np.percentile(u_f, clip_percentile * 100))
+        u_max = float(np.percentile(u_f, (1.0 - clip_percentile) * 100))
+        v_min = float(np.percentile(v_f, clip_percentile * 100))
+        v_max = float(np.percentile(v_f, (1.0 - clip_percentile) * 100))
+    else:
+        u_min = float(u_f.min())
+        u_max = float(u_f.max())
+        v_min = float(v_f.min())
+        v_max = float(v_f.max())
+
+    u_min -= padding_m
+    u_max += padding_m
+    v_min -= padding_m
+    v_max += padding_m
 
     n_cols = max(1, int(np.ceil((u_max - u_min) / cell_size)))
     n_rows = max(1, int(np.ceil((v_max - v_min) / cell_size)))
@@ -195,6 +208,8 @@ def generate_surface(
     w_min: float,
     w_max: float,
     point_size: int = 1,
+    padding_m: float = 0.0,
+    clip_percentile: float = 0.001,
 ) -> tuple[Image.Image, float, float, float, float]:
     """
     Depth-buffer surface render: per pixel, keep the point with the highest w
@@ -226,10 +241,21 @@ def generate_surface(
             "Check slab_depth and section placement."
         )
 
-    u_min = float(u_f.min())
-    u_max = float(u_f.max())
-    v_min = float(v_f.min())
-    v_max = float(v_f.max())
+    if clip_percentile > 0.0 and len(u_f) > 100:
+        u_min = float(np.percentile(u_f, clip_percentile * 100))
+        u_max = float(np.percentile(u_f, (1.0 - clip_percentile) * 100))
+        v_min = float(np.percentile(v_f, clip_percentile * 100))
+        v_max = float(np.percentile(v_f, (1.0 - clip_percentile) * 100))
+    else:
+        u_min = float(u_f.min())
+        u_max = float(u_f.max())
+        v_min = float(v_f.min())
+        v_max = float(v_f.max())
+
+    u_min -= padding_m
+    u_max += padding_m
+    v_min -= padding_m
+    v_max += padding_m
 
     n_cols = max(1, int(np.ceil((u_max - u_min) / cell_size)))
     n_rows = max(1, int(np.ceil((v_max - v_min) / cell_size)))
