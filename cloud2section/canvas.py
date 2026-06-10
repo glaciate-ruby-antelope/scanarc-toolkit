@@ -18,6 +18,7 @@ from PyQt6.QtGui import (
     QPolygonF, QImage,
 )
 from PyQt6.QtWidgets import (
+    QApplication,
     QGraphicsItem, QGraphicsPixmapItem, QGraphicsPolygonItem, QGraphicsRectItem,
     QGraphicsScene, QGraphicsView, QGraphicsTextItem,
 )
@@ -709,6 +710,18 @@ class _CloudCanvas(QGraphicsView):
 
 # ── Top view canvas ───────────────────────────────────────────────────────────
 
+def _snap_end(start: QPointF, end: QPointF) -> QPointF:
+    """Snap end point to horizontal or vertical axis from start when Shift is held."""
+    mods = QApplication.keyboardModifiers()
+    if not (mods & Qt.KeyboardModifier.ShiftModifier):
+        return end
+    dx = abs(end.x() - start.x())
+    dy = abs(end.y() - start.y())
+    if dx >= dy:
+        return QPointF(end.x(), start.y())   # horizontal
+    return QPointF(start.x(), end.y())       # vertical
+
+
 class TopViewCanvas(_CloudCanvas):
     """Top-down XY plan view. Hosts FacadeItem (line) / SectionItem (rectangle)."""
 
@@ -729,6 +742,7 @@ class TopViewCanvas(_CloudCanvas):
     def _finish_draw(self, start: QPointF, end: QPointF):
         if self._tf is None:
             return
+        end = _snap_end(start, end)
         p1 = list(self._tf.scene_to_world(start.x(), start.y()))
         p2 = list(self._tf.scene_to_world(end.x(), end.y()))
         dx, dy = p2[0] - p1[0], p2[1] - p1[1]
@@ -739,6 +753,7 @@ class TopViewCanvas(_CloudCanvas):
     def _update_draw_preview(self, start: QPointF, end: QPointF):
         if self._draw_preview:
             self.scene().removeItem(self._draw_preview)
+        end = _snap_end(start, end)
         line = self.scene().addLine(
             start.x(), start.y(), end.x(), end.y(),
             QPen(QColor(255, 255, 100, 200), 2.5),

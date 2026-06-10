@@ -215,5 +215,49 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         lines.append(f"_add_to_group(_grp, _img, _proxy)")
         lines.append("")
 
+    # Visibility loop (matches original 02cecea style):
+    # For each facade/section proxy, save per-proxy visibility state so
+    # double-clicking a proxy shows only its group and hides the others.
+    # writeState() saves group visibility but may overwrite ViewData, so
+    # we restore ViewData immediately after.
+    all_grps = [item["fc_name"] + "_grp" for item in images]
+    proxy_pairs = [
+        (item["fc_name"] + "_wp", item["fc_name"] + "_grp")
+        for item in images
+        if item["type"] in ("facade", "section", "plan")
+    ]
+    if proxy_pairs:
+        lines.append("# ── save per-proxy visibility + camera state")
+        lines.append(f"_all_grp_names = {repr(all_grps)}")
+        lines.append(f"_proxy_grp_pairs = {repr(proxy_pairs)}")
+        lines.append("if FreeCAD.GuiUp:")
+        lines.append("    _all_grps = {n: doc.getObject(n) for n in _all_grp_names}")
+        lines.append("    for _wp_name, _own_grp in _proxy_grp_pairs:")
+        lines.append("        _wp = doc.getObject(_wp_name)")
+        lines.append("        if _wp is None:")
+        lines.append("            continue")
+        lines.append("        _saved_vd = None")
+        lines.append("        try:")
+        lines.append("            _saved_vd = list(_wp.ViewObject.ViewData)")
+        lines.append("        except Exception:")
+        lines.append("            pass")
+        lines.append("        for _n, _g in _all_grps.items():")
+        lines.append("            if _g and _g.ViewObject:")
+        lines.append("                _g.ViewObject.Visibility = (_n == _own_grp)")
+        lines.append("        try:")
+        lines.append("            _wp.ViewObject.Proxy.writeState()")
+        lines.append("        except Exception:")
+        lines.append("            pass")
+        lines.append("        if _saved_vd:")
+        lines.append("            try:")
+        lines.append("                _wp.ViewObject.ViewData    = _saved_vd")
+        lines.append("                _wp.ViewObject.RestoreView = True")
+        lines.append("            except Exception:")
+        lines.append("                pass")
+        lines.append("    for _g in _all_grps.values():")
+        lines.append("        if _g and _g.ViewObject:")
+        lines.append("            _g.ViewObject.Visibility = True")
+        lines.append("")
+
     lines.append(_MACRO_FOOTER.format(n=len(images)))
     macro_path.write_text("\n".join(lines), encoding="utf-8")

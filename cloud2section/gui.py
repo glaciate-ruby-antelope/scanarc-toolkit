@@ -1006,6 +1006,12 @@ class MainWindow(QMainWindow):
         self._populate_tree()
         self._mark_dirty()
 
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Delete and self._selected_key is not None:
+            self._delete_selected_item()
+        else:
+            super().keyPressEvent(event)
+
     # ── draw mode ─────────────────────────────────────────────────────────────
 
     def _start_draw(self, mode: str):
@@ -1026,7 +1032,8 @@ class MainWindow(QMainWindow):
             "name":           f"new_{sec_type}",
             "p1":             p1, "p2": p2,
             "w_front":        1.0 if sec_type == "facade" else 0.0,
-            "w_back":         None, "slab_depth": None, "cell_size": None,
+            "w_back":         None if sec_type == "facade" else 1.0,
+            "slab_depth": None, "cell_size": None,
             "n_voxel_layers": None,
             "render_mode":    default_render,
             "point_size":     None,
