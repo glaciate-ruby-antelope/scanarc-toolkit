@@ -278,7 +278,6 @@ MainWindow:
       "Parameters" title + QScrollArea(QStackedWidget — props forms)
       "Sections" title + QTreeWidget
       Context buttons: [+Facade][+Section][-]  or  [+Plan][-]
-  Bottom: QProgressBar + QTextEdit log
   StatusBar
 ```
 
@@ -286,6 +285,7 @@ MainWindow:
 
 - **File**: New project / Open project / Save / Open Cloud (Ctrl+Shift+O) / Quit
 - **Process**: Generate All (Ctrl+R) / Generate Selected (Ctrl+Shift+R)
+- **Window**: Show Log (Ctrl+L) / About cloud2section
 
 ### Canvas items
 
@@ -311,10 +311,18 @@ MainWindow:
 adjusts scroll bars directly. Does NOT use Qt's `ScrollHandDrag` mode (which only
 works with left button).
 
+### Progress dialog
+
+`ProgressDialog(QDialog)` is a shared modal dialog used for both cloud loading
+and CLI generation. It shows a status label, a progress bar (deterministic for
+loading, indeterminate for generation), and a "Cancel" button. Cancel opens a
+confirmation dialog before emitting `cancel_requested`. The dialog is shown via
+`self._progress_dlg`; `cancel_requested` is dynamically connected to
+`_cancel_load` or `_cancel_generate` depending on context.
+
 ### Freeze during generate
 
 `_set_generating(True/False)` disables tabs, props form, tree, and add buttons.
-Indeterminate progress bar (`setRange(0, 0)`) shown while subprocess runs.
 
 ### Generate fix
 
@@ -331,9 +339,30 @@ macro from being written as `.FCMacro` (hidden file).
 `_load_file()` resolves `las_file` relative to the TOML, checks existence, shows an
 error dialog if not found, starts `CloudLoader` automatically if file exists.
 
+## Versioning
+
+`__version__` is set in `cloud2section/__init__.py` and `pyproject.toml`.
+Current: **0.3.0**
+
 ## Known issues / future work
 
+- **FreeCAD polyline offset bug** (unresolved): after running the macro, the
+  Draft polyline tool draws lines offset from the mouse cursor. Root cause is
+  unknown — suspected working plane state not fully reset. The macro now tries
+  both `WorkingPlane.get_working_plane().reset()` (FreeCAD 1.x) and
+  `FreeCAD.DraftWorkingPlane.reset()` (FreeCAD 0.20) at the end. If the bug
+  persists, manually reset the WP via Draft menu or double-click the world XY
+  proxy before drawing.
 - `--only` flag re-loads the full cloud; a bounding-box pre-filter would speed
   this up for large clouds with many spatially separated sections
 - Intensity channel not yet used as alternative X-ray accumulation source
 - `flip_y` option not yet implemented (may be needed for some FreeCAD versions)
+
+## Facade depth (w_back) migration note
+
+Old GUI versions (before 0.3.0) incorrectly wrote `w_back` for facades when
+the user body-dragged them on the canvas. This limited render depth to a small
+value instead of the intended ∞. The GUI now strips `w_back` from facades when
+loading TOML (`_load_state_from_toml`, `strip_w_back=True`), so re-saving the
+project removes the stale values. Explicit `w_back` for facades can still be set
+via the props form — it will be written to TOML and honoured by the CLI.

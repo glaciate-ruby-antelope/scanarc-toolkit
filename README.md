@@ -116,13 +116,19 @@ Output:
 3. Image planes appear at their correct 3D positions, organised in folders.
 4. Use the **Draft workbench** to trace over the images.
 
-### 5. Draw over a facade in FreeCAD
+### 5. Draw over a facade or plan in FreeCAD
 
-1. **Double-click the working plane proxy** (`c2s_<name>_wp`) in the model tree
-   or viewport — sets the Draft working plane and snaps the camera perpendicular
-   to that facade in one action.
-2. **Double-click the group folder** in the model tree — activates it (shown bold).
-3. **Draw** — lines land inside the group, 500 mm in front of the image (always visible).
+Every section (facade, cut, and plan) gets a **working plane proxy** (`c2s_<name>_wp`):
+
+- **Facades / cut sections**: proxy is 500 mm in front of the facade. Double-click
+  to align the working plane and camera perpendicular to the facade.
+- **Plans**: proxy is at the plan elevation. Double-click for a top-down orthographic
+  view looking straight down.
+
+Drawing workflow:
+1. **Double-click the proxy** in the model tree or viewport.
+2. **Double-click the group folder** — activates it (shown bold).
+3. **Draw** — lines land inside the group, on the working plane.
 4. **Double-click the document root** when done to deactivate the group.
 
 The image plane is click-through in the viewport (`Selectable = False`).
@@ -283,7 +289,6 @@ pip install 'cloud2section[gui]'
 │                                     │   Plans)                      │
 │                                     │  [+Facade][+Section][-]       │
 ├─────────────────────────────────────┴──────────────────────────────┤
-│  ████████████████ progress    log output                            │
 └─────────────────────────────────────────────────────────────────────┘
   [Facades & Sections] [Plans]   ← tabs at bottom
 ```
@@ -291,12 +296,15 @@ pip install 'cloud2section[gui]'
 ### Workflow
 
 1. **File → Open project** — opens a TOML; the linked cloud loads automatically.
+   A progress dialog appears while loading; click **Cancel** to abort.
 2. **File → Open Cloud** — load a different or new point cloud.
 3. **+ Facade / + Section / + Plan** — drag in the canvas to define.
 4. Click to select → adjust handles or edit parameters on the right.
 5. **Middle-mouse drag** to pan; **scroll wheel** to zoom.
 6. **Process → Generate All** (Ctrl+R) — saves TOML and runs the CLI.
+   A progress dialog appears; click **Cancel** to stop generation.
 7. The FCMacro is written to the project folder; run it in FreeCAD.
+8. **Window → Show Log** (Ctrl+L) — view CLI output from the last run.
 
 ### Key interactions
 

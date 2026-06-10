@@ -94,14 +94,17 @@ def _load_state_from_toml(path: Path) -> dict:
         data = tomllib.load(f)
     proj = data["project"]
 
-    def _sec(s: dict) -> dict:
+    def _sec(s: dict, strip_w_back: bool = False) -> dict:
         pts = s["points"]
         return {
             "name":           s["name"],
             "p1":             [float(pts[0][0]), float(pts[0][1])],
             "p2":             [float(pts[1][0]), float(pts[1][1])],
             "w_front":        s.get("w_front"),
-            "w_back":         s.get("w_back"),
+            # Facades: old GUI versions wrote w_back on body-drag (now fixed).
+            # Strip it on load so the CLI uses infinite depth by default.
+            # Users who need explicit w_back can set it in the props form.
+            "w_back":         None if strip_w_back else s.get("w_back"),
             "slab_depth":     s.get("slab_depth"),
             "cell_size":      s.get("cell_size"),
             "n_voxel_layers": s.get("n_voxel_layers"),
@@ -131,7 +134,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "render_mode":    proj.get("render_mode", "xray"),
             "point_size":     int(proj.get("point_size", 1)),
         },
-        "facades":  [_sec(s) for s in data.get("facades", [])],
+        "facades":  [_sec(s, strip_w_back=True) for s in data.get("facades", [])],
         "sections": [_sec(s) for s in data.get("sections", [])],
         "plans":    [_plan(p) for p in data.get("plans", [])],
     }
@@ -257,6 +260,101 @@ class LogWindow(QDialog):
     def append(self, text: str):
         self._text.insertPlainText(text)
         self._text.ensureCursorVisible()
+
+
+# ── Progress dialog (shared for cloud loading and generation) ─────────────────
+
+class ProgressDialog(QDialog):
+    cancel_requested = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.WindowType.Dialog)
+        self.setWindowTitle("cloud2section")
+        self.setModal(True)
+        self.setFixedSize(420, 120)
+        self.setWindowFlags(
+            Qt.WindowType.Dialog |
+            Qt.WindowType.CustomizeWindowHint |
+            Qt.WindowType.WindowTitleHint
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 12)
+        layout.setSpacing(8)
+
+        self._label = QLabel("Initializing…")
+        self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self._label)
+
+        self._bar = QProgressBar()
+        self._bar.setRange(0, 100)
+        self._bar.setFixedHeight(16)
+        layout.addWidget(self._bar)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        self._cancel_btn = QPushButton("Cancel")
+        self._cancel_btn.setFixedWidth(80)
+        self._cancel_btn.clicked.connect(self._on_cancel)
+        btn_row.addWidget(self._cancel_btn)
+        layout.addLayout(btn_row)
+
+    def set_message(self, msg: str):
+        self._label.setText(msg)
+
+    def set_progress(self, pct: int):
+        self._bar.setRange(0, 100)
+        self._bar.setValue(pct)
+
+    def set_indeterminate(self):
+        self._bar.setRange(0, 0)
+
+    def _on_cancel(self):
+        reply = QMessageBox.question(
+            self, "Cancel",
+            "Cancel the current operation?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self.cancel_requested.emit()
+
+
+# ── About dialog ──────────────────────────────────────────────────────────────
+
+class AboutDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("About cloud2section")
+        self.setFixedSize(360, 200)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 16)
+        layout.setSpacing(6)
+
+        from cloud2section import __version__
+
+        title = QLabel("cloud2section")
+        f = title.font(); f.setPointSize(16); f.setBold(True); title.setFont(f)
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+
+        ver = QLabel(f"Version {__version__}")
+        ver.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(ver)
+
+        layout.addSpacing(8)
+
+        desc = QLabel(
+            "X-ray orthographic section generator\n"
+            "from LiDAR point clouds, for FreeCAD.\n\n"
+            "Coordinate system: metres, Z-up."
+        )
+        desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(desc)
+
+        layout.addStretch()
+
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+        layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignRight)
 
 
 # ── Properties widgets (no Delete button — handled by toolbar "-") ─────────────
@@ -432,7 +530,9 @@ class MainWindow(QMainWindow):
         self._block_prop_signals = False
         self._block_tree_signals = False
 
-        self._log_win = LogWindow(self)
+        self._log_win      = LogWindow(self)
+        self._progress_dlg = ProgressDialog(self)
+        self._about_dlg    = AboutDialog(self)
         self.setWindowTitle("cloud2section")
         self.resize(1400, 860)
         self._build_menu()
@@ -482,6 +582,10 @@ class MainWindow(QMainWindow):
         log_act.setShortcut(QKeySequence("Ctrl+L"))
         log_act.triggered.connect(self._show_log)
         wm.addAction(log_act)
+        wm.addSeparator()
+        about_act = QAction("About cloud2section", self)
+        about_act.triggered.connect(self._show_about)
+        wm.addAction(about_act)
 
     # ── UI ────────────────────────────────────────────────────────────────────
 
@@ -586,12 +690,6 @@ class MainWindow(QMainWindow):
         h_split.setSizes([1020, 340])
         root.addWidget(h_split, stretch=1)
 
-        # ── BOTTOM: progress bar only (log is in Window → Show Log) ───────────
-        self._progress = QProgressBar()
-        self._progress.setRange(0, 100); self._progress.setFixedHeight(14)
-        self._progress.setVisible(False)
-        root.addWidget(self._progress)
-
         self._proc: Optional[QProcess] = None
 
     # ── tab change ────────────────────────────────────────────────────────────
@@ -610,6 +708,9 @@ class MainWindow(QMainWindow):
         self._log_win.show()
         self._log_win.raise_()
         self._log_win.activateWindow()
+
+    def _show_about(self):
+        self._about_dlg.exec()
 
     # ── tree ──────────────────────────────────────────────────────────────────
 
@@ -996,8 +1097,6 @@ class MainWindow(QMainWindow):
             return
         self._cloud_lbl.setText(f"Loading {las_path.name}…")
         self._cloud_lbl.setStyleSheet("color: #aaa; font-style: italic;")
-        self._progress.setRange(0, 100)
-        self._progress.setVisible(True); self._progress.setValue(0)
         self._loader = CloudLoader(las_path)
         self._loader.progress.connect(self._on_load_progress)
         self._loader.ready.connect(lambda ti, tb, si, sb, _p=las_path:
@@ -1006,12 +1105,30 @@ class MainWindow(QMainWindow):
                                    self._on_load_error(msg, _p))
         self._loader.start()
 
+        try:
+            self._progress_dlg.cancel_requested.disconnect()
+        except Exception:
+            pass
+        self._progress_dlg.cancel_requested.connect(self._cancel_load)
+        self._progress_dlg.set_message(f"Loading {las_path.name}…")
+        self._progress_dlg.set_progress(0)
+        self._progress_dlg.show()
+
+    def _cancel_load(self):
+        if self._loader and self._loader.isRunning():
+            self._loader.terminate()
+            self._loader.wait()
+        self._progress_dlg.hide()
+        self._cloud_lbl.setText("Loading cancelled")
+        self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
+
     def _on_load_progress(self, pct: int, msg: str):
-        self._progress.setValue(pct)
+        self._progress_dlg.set_progress(pct)
+        self._progress_dlg.set_message(msg)
         self._status.showMessage(msg)
 
     def _on_load_ready(self, top_img, top_bounds, side_img, side_bounds, las_path: Path):
-        self._progress.setVisible(False)
+        self._progress_dlg.hide()
         xu_min, xu_max, xv_min, xv_max = top_bounds
         su_min, su_max, sv_min, sv_max = side_bounds
         top_tf  = WorldTransform(xu_min, xu_max, xv_min, xv_max, top_img.width,  top_img.height)
@@ -1024,7 +1141,7 @@ class MainWindow(QMainWindow):
         self._status.showMessage(f"Cloud loaded: {las_path.name}", 4000)
 
     def _on_load_error(self, msg: str, las_path: Path):
-        self._progress.setVisible(False)
+        self._progress_dlg.hide()
         self._cloud_lbl.setText(f"Error loading {las_path.name}")
         self._cloud_lbl.setStyleSheet("color: #e55; font-style: italic;")
         QMessageBox.critical(self, "Cloud load error", msg)
@@ -1065,7 +1182,6 @@ class MainWindow(QMainWindow):
             return
         self._save()
         self._log_win.append(f"\n▶ cloud2section run {self._toml_path.name} {' '.join(extra)}\n")
-        self._log_win.show(); self._log_win.raise_()
         self._proc = QProcess()
         self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self._proc.readyReadStandardOutput.connect(self._on_proc_output)
@@ -1073,8 +1189,23 @@ class MainWindow(QMainWindow):
         cli_bin = str(Path(sys.executable).parent / "cloud2section")
         self._proc.start(cli_bin, ["run", str(self._toml_path)] + extra)
         self._set_generating(True)
-        self._progress.setRange(0, 0)   # indeterminate bounce
-        self._progress.setVisible(True)
+
+        try:
+            self._progress_dlg.cancel_requested.disconnect()
+        except Exception:
+            pass
+        self._progress_dlg.cancel_requested.connect(self._cancel_generate)
+        label = extra[extra.index("--only") + 1] if "--only" in extra else "all sections"
+        self._progress_dlg.set_message(f"Generating {label}…")
+        self._progress_dlg.set_indeterminate()
+        self._progress_dlg.show()
+
+    def _cancel_generate(self):
+        if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
+            self._proc.kill()
+        self._progress_dlg.hide()
+        self._set_generating(False)
+        self._log_win.append("\n✗ Cancelled\n")
 
     def _on_proc_output(self):
         raw = bytes(self._proc.readAllStandardOutput()).decode("utf-8", errors="replace")
@@ -1083,8 +1214,7 @@ class MainWindow(QMainWindow):
     def _on_proc_done(self, code: int, _):
         self._log_win.append(f"\n{'✓ Done' if code == 0 else f'✗ Exited {code}'}\n")
         self._set_generating(False)
-        self._progress.setRange(0, 100)
-        self._progress.setVisible(False)
+        self._progress_dlg.hide()
 
     # ── save / open / new ─────────────────────────────────────────────────────
 

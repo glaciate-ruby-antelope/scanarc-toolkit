@@ -199,6 +199,52 @@ def _upsert_wp_proxy(name, cx_mm, cy_mm, cz_mm, alpha_deg,
     return obj
 
 
+def _upsert_wp_proxy_plan(name, cx_mm, cy_mm, cz_mm,
+                           xsize_mm, ysize_mm, display_size_mm=1000):
+    """Working plane proxy for a horizontal floor plan, looking straight down.
+    Double-click to set Draft working plane to XY at plan elevation + align camera top-down."""
+    placement = FreeCAD.Placement(
+        FreeCAD.Vector(cx_mm, cy_mm, cz_mm), FreeCAD.Rotation()
+    )
+    diagonal   = math.hypot(xsize_mm, ysize_mm)
+    cam_dist   = diagonal + 5000.0
+    cam_height = max(xsize_mm, ysize_mm) * 1.1
+    cam_pos    = (cx_mm, cy_mm, cz_mm + cam_dist)
+    # Top-down: Coin3D default orientation (looking in -Z, up is +Y) = identity quaternion
+    view_data  = [
+        cam_pos[0], cam_pos[1], cam_pos[2],
+        0.0, 0.0, 0.0, 1.0,
+        100.0, cam_dist * 2 + diagonal, 1.778, cam_dist, cam_height, 0.0,
+    ]
+    obj = doc.getObject(name)
+    if obj is not None and obj.TypeId == "Part::Feature":
+        doc.removeObject(name)
+        obj = None
+    if obj is None:
+        try:
+            from draftobjects.wpproxy import WorkingPlaneProxy as _WPClass
+            obj = doc.addObject("App::FeaturePython", name)
+            _WPClass(obj)
+            if FreeCAD.GuiUp:
+                from draftviewproviders.view_wpproxy import ViewProviderWorkingPlaneProxy as _WPVPClass
+                _WPVPClass(obj.ViewObject)
+            FreeCAD.Console.PrintMessage(f"[cloud2section] Created plan proxy: {name}\\n")
+        except Exception as e:
+            FreeCAD.Console.PrintError(f"[cloud2section] Plan proxy failed for '{name}': {e}\\n")
+            return None
+    else:
+        FreeCAD.Console.PrintMessage(f"[cloud2section] Updated plan proxy: {name}\\n")
+    obj.Placement = placement
+    try:
+        obj.ViewObject.DisplaySize  = display_size_mm
+        obj.ViewObject.ArrowSize    = display_size_mm * 0.05
+        obj.ViewObject.RestoreView  = True
+        obj.ViewObject.ViewData     = view_data
+    except Exception:
+        pass
+    return obj
+
+
 def _add_to_group(group, obj):
     if obj is not None and obj not in group.Group:
         group.addObject(obj)
@@ -219,15 +265,26 @@ except Exception:
     pass
 
 # Reset the Draft working plane to world XY so that polyline drawing works
-# correctly after running this macro. The proxy activations above may have
-# set it to a facade orientation, which causes offset/scaled mouse behaviour.
+# correctly after running this macro. Tries multiple APIs for compatibility
+# with FreeCAD 0.20, 0.21, and 1.x.
 try:
-    wp = getattr(FreeCAD, "DraftWorkingPlane", None)
-    if wp is not None:
-        if hasattr(wp, "reset"):
-            wp.reset()
-        elif hasattr(wp, "alignToPointAndAxis"):
-            wp.alignToPointAndAxis(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(0, 0, 1), 0)
+    import WorkingPlane as _WPMod
+    _wp = _WPMod.get_working_plane()
+    if hasattr(_wp, "reset"):
+        _wp.reset()
+    elif hasattr(_wp, "setFromPointAndAxis"):
+        _wp.setFromPointAndAxis(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(0, 0, 1), 0)
+    elif hasattr(_wp, "alignToPointAndAxis"):
+        _wp.alignToPointAndAxis(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(0, 0, 1), 0)
+except Exception:
+    pass
+try:
+    _wp = getattr(FreeCAD, "DraftWorkingPlane", None)
+    if _wp is not None:
+        if hasattr(_wp, "reset"):
+            _wp.reset()
+        elif hasattr(_wp, "alignToPointAndAxis"):
+            _wp.alignToPointAndAxis(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(0, 0, 1), 0)
 except Exception:
     pass
 '''
@@ -281,16 +338,24 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
             lines.append(f"    xsize_mm   = {item['xsize_mm']:.4f},")
             lines.append(f"    ysize_mm   = {item['ysize_mm']:.4f},")
             lines.append(f")")
-            lines.append(f"_add_to_group(_grp, _proxy)")
+        else:  # plan — horizontal working plane proxy, looking straight down
+            lines.append(f"_proxy = _upsert_wp_proxy_plan(")
+            lines.append(f"    name       = {repr(proxy)},")
+            lines.append(f"    cx_mm      = {c[0]:.4f},")
+            lines.append(f"    cy_mm      = {c[1]:.4f},")
+            lines.append(f"    cz_mm      = {c[2]:.4f},")
+            lines.append(f"    xsize_mm   = {item['xsize_mm']:.4f},")
+            lines.append(f"    ysize_mm   = {item['ysize_mm']:.4f},")
+            lines.append(f")")
+        lines.append(f"_add_to_group(_grp, _proxy)")
 
         lines.append("")
 
-    # Collect all groups and vertical-section proxy→group pairs for visibility setup
+    # Collect all groups and proxy→group pairs for visibility setup (all types)
     all_grps    = [item["fc_name"] + "_grp" for item in images]
     proxy_pairs = [
         (item["fc_name"] + "_wp", item["fc_name"] + "_grp")
         for item in images
-        if item["type"] in ("facade", "section")
     ]
 
     if proxy_pairs:
