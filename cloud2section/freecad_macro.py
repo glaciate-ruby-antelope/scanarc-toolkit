@@ -1,27 +1,34 @@
 """
 Generate a FreeCAD Python macro (.FCMacro) that imports all section images
-as Image::ImagePlane objects at their correct 3D positions, with
-Draft::WorkingPlaneProxy objects for one-click working-plane + camera alignment.
+as Image::ImagePlane objects in a flat 2D drafting layout at Z=-10cm.
 
-Re-running the macro after adding sections updates existing objects in place;
-existing traced geometry is not affected.
+All images are placed on the XY plane (top working plane) at Z=-100mm:
+  - Floor plans:        at their real-world XY centre, stacked (user toggles visibility)
+  - Facades/sections:   laid out in a row below the plans, bottom-aligned so
+                        that the Y coordinate in the flat layout corresponds to
+                        real-world height (Z); horizontal lines drawn at the same
+                        Y value are at the same elevation across all facades.
 
-Image plane orientation
------------------------
-- Vertical (facades/sections): rot_z(alpha) · rot_x(90°)
-  Local X = u_hat (along facade), local Y = world Z (up), local Z = outward normal.
-- Horizontal (plans): identity rotation. Local X = world X, local Y = world Y.
+Each element gets:
+  - Image::ImagePlane   (flat, no rotation)
+  - Two Part::Feature crosses (P1 and P2 reference marks):
+      Plans:           to the left and right of the image, vertically centred
+      Facades/sections: above the top edge of the image, at the left and right ends
 
-Working plane proxy
--------------------
-- Placement matches the image plane orientation so double-clicking sets the Draft
-  working plane to the facade / plan surface.
-- ViewData stores a pre-computed orthographic camera view so the viewport snaps
-  perpendicular to the section on double-click.
+Re-running the macro updates existing objects in place; new sections are added.
+Objects removed from TOML must be deleted manually.
 """
 
 import json
 from pathlib import Path
+
+
+# ── layout constants (mm) ────────────────────────────────────────────────────
+_Z_FLAT_MM         =  -100.0   # Z=-10cm for all flat images
+_CROSS_ARM_MM      =   150.0   # half-length of each cross arm
+_CROSS_OFFSET_MM   =   400.0   # gap from image edge to cross centre
+_GAP_BETWEEN_MM    =  1000.0   # gap between adjacent facade/section images
+_GAP_BELOW_PLAN_MM = 3000.0   # gap between plan bottom and facade top
 
 
 _MACRO_HEADER = '''\
@@ -30,20 +37,21 @@ _MACRO_HEADER = '''\
 # Generated automatically — do not edit.
 # Regenerate:  cloud2section run <project.toml>
 #
-# Workflow (Draft workbench):
-#   1. Double-click a proxy (c2s_<name>_wp) → sets Draft WP + snaps camera
-#   2. Double-click the group folder → activates it (shown bold)
-#   3. Draw — geometry lands in the group on the working plane
-#   4. Double-click the document root when done
+# Workflow:
+#   All images are flat on the XY plane at Z=-10cm.
+#   Work in Top view (numpad 2 or View > Standard Views > Top).
+#   Floor plans are at their real-world XY position; facades/sections are in a
+#   row below them. Heights align: the same Y position on any facade or section
+#   represents the same real-world elevation.
+#
+#   Reference crosses (P1/P2) mark the left and right ends of each facade.
+#   To align a facade back to its position on the floor plan, move the group
+#   so that its crosses match the corresponding wall on the plan image.
 
-import math
 import os
+import Part
 import FreeCAD
 import FreeCADGui
-try:
-    import Draft
-except Exception:
-    pass
 
 doc = FreeCAD.activeDocument()
 if doc is None:
@@ -58,8 +66,7 @@ def _upsert_group(name, label):
     return obj
 
 
-def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
-                  xsize_mm, ysize_mm, alpha_deg, is_vertical):
+def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm, xsize_mm, ysize_mm):
     if not os.path.isfile(filepath):
         FreeCAD.Console.PrintError(f"[cloud2section] Image not found: {filepath}\\n")
         return None
@@ -69,12 +76,8 @@ def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
     obj.ImageFile = filepath
     obj.XSize     = xsize_mm
     obj.YSize     = ysize_mm
-    if is_vertical:
-        rot = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), alpha_deg).multiply(
-              FreeCAD.Rotation(FreeCAD.Vector(1, 0, 0), 90))
-    else:
-        rot = FreeCAD.Rotation()
-    obj.Placement = FreeCAD.Placement(FreeCAD.Vector(cx_mm, cy_mm, cz_mm), rot)
+    obj.Placement = FreeCAD.Placement(
+        FreeCAD.Vector(cx_mm, cy_mm, cz_mm), FreeCAD.Rotation())
     try:
         obj.ViewObject.Transparency = 20
         obj.ViewObject.Selectable   = False
@@ -83,79 +86,27 @@ def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
     return obj
 
 
-def _upsert_wp_proxy(name, placement, view_data, display_size_mm=1000):
-    """Create or update a Draft::WorkingPlaneProxy.
-    Placement defines the working plane; ViewData is the saved camera view."""
+def _upsert_cross(name, cx_mm, cy_mm, cz_mm, arm_mm={arm}):
+    """Cross (+) marker at the given position."""
+    e1 = Part.makeLine(
+        FreeCAD.Vector(cx_mm - arm_mm, cy_mm, cz_mm),
+        FreeCAD.Vector(cx_mm + arm_mm, cy_mm, cz_mm))
+    e2 = Part.makeLine(
+        FreeCAD.Vector(cx_mm, cy_mm - arm_mm, cz_mm),
+        FreeCAD.Vector(cx_mm, cy_mm + arm_mm, cz_mm))
     obj = doc.getObject(name)
     if obj is None:
-        try:
-            from draftobjects.wpproxy import WorkingPlaneProxy as _WPC
-            obj = doc.addObject("App::FeaturePython", name)
-            _WPC(obj)
-            if FreeCAD.GuiUp:
-                from draftviewproviders.view_wpproxy import ViewProviderWorkingPlaneProxy as _VP
-                _VP(obj.ViewObject)
-            FreeCAD.Console.PrintMessage(f"[cloud2section] Created proxy: {name}\\n")
-        except Exception as e:
-            FreeCAD.Console.PrintError(f"[cloud2section] WP proxy '{name}': {e}\\n")
-            return None
-    else:
-        FreeCAD.Console.PrintMessage(f"[cloud2section] Updated proxy: {name}\\n")
-    obj.Label     = name
-    obj.Placement = placement
+        obj = doc.addObject("Part::Feature", name)
+    obj.Shape = Part.Compound([e1, e2])
+    obj.Label = name
     try:
-        obj.ViewObject.DisplaySize = display_size_mm
-        obj.ViewObject.ArrowSize   = display_size_mm * 0.05
-        obj.ViewObject.RestoreView = True
-        obj.ViewObject.ViewData    = view_data
+        obj.ViewObject.LineColor = (1.0, 0.55, 0.0)   # orange
+        obj.ViewObject.LineWidth = 2.0
+        obj.ViewObject.PointColor = (1.0, 0.55, 0.0)
+        obj.ViewObject.PointSize  = 4.0
     except Exception:
         pass
     return obj
-
-
-_PROXY_OFFSET_MM = 500.0   # working plane sits this far in front of the image
-
-def _wp_proxy_facade(name, cx_mm, cy_mm, cz_mm, alpha_deg, xsize_mm, ysize_mm):
-    """WP proxy in front of a vertical facade/section.
-    Camera faces the facade orthographically, centred on the image.
-
-    focalDistance is set to camera→proxy distance (not camera→image) so that
-    FreeCAD's getPoint() returns a point exactly on the working plane, avoiding
-    a parallax-magnified horizontal cursor offset that appears when focalDistance
-    points to a different depth than the working plane.
-    """
-    a       = math.radians(alpha_deg)
-    nx, ny  = math.sin(a), -math.cos(a)        # outward-normal XY unit vector
-    rot     = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), alpha_deg).multiply(
-              FreeCAD.Rotation(FreeCAD.Vector(1, 0, 0), 90))
-    placement = FreeCAD.Placement(
-        FreeCAD.Vector(cx_mm + _PROXY_OFFSET_MM*nx,
-                       cy_mm + _PROXY_OFFSET_MM*ny, cz_mm), rot)
-    # Coin3D ViewData: [px,py,pz, qx,qy,qz,qw, near,far,aspect,focal,height, 0=ortho]
-    diag         = math.hypot(xsize_mm, ysize_mm)
-    cam_d        = diag + 5000.0                    # camera to image-center distance
-    focal_d      = cam_d - _PROXY_OFFSET_MM         # camera to working-plane distance
-    a2, s = a / 2.0, math.sqrt(2.0) / 2.0
-    q = [math.cos(a2)*s, math.sin(a2)*s, math.sin(a2)*s, math.cos(a2)*s]
-    vd = [cx_mm + cam_d*nx, cy_mm + cam_d*ny, cz_mm,
-          q[0], q[1], q[2], q[3],
-          10.0, cam_d*2 + diag, 1.778, focal_d,
-          max(ysize_mm, xsize_mm / 1.778) * 1.1, 0.0]
-    return _upsert_wp_proxy(name, placement, vd)
-
-
-def _wp_proxy_plan(name, cx_mm, cy_mm, cz_mm, xsize_mm, ysize_mm):
-    """WP proxy for a horizontal plan. Camera looks straight down."""
-    placement = FreeCAD.Placement(
-        FreeCAD.Vector(cx_mm, cy_mm, cz_mm), FreeCAD.Rotation())
-    diag  = math.hypot(xsize_mm, ysize_mm)
-    cam_d = diag + 5000.0
-    # Identity quaternion = Coin3D top-down view (camera looks in -Z, up is +Y)
-    vd = [cx_mm, cy_mm, cz_mm + cam_d,
-          0.0, 0.0, 0.0, 1.0,
-          10.0, cam_d*2 + diag, 1.778, cam_d,
-          max(xsize_mm, ysize_mm) * 1.1, 0.0]
-    return _upsert_wp_proxy(name, placement, vd)
 
 
 def _add_to_group(group, *objs):
@@ -169,13 +120,14 @@ _MACRO_FOOTER = '''\
 
 doc.recompute()
 try:
-    FreeCADGui.activeDocument().activeView().viewIsometric()
+    FreeCADGui.activeDocument().activeView().viewTop()
     FreeCADGui.SendMsgToActiveView("ViewFit")
 except Exception:
     pass
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — {n} section(s) loaded.\\n"
-    "  Double-click any proxy (c2s_<name>_wp) to align working plane + camera.\\n"
+    "  All images are flat on the XY plane at Z=-10cm. Work in Top view.\\n"
+    "  Heights align: same Y position = same real-world elevation.\\n"
 )
 '''
 
@@ -186,85 +138,101 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         meta = json.load(f)
 
     images = meta["images"]
-    lines  = [_MACRO_HEADER]
+    plans    = [img for img in images if img["type"] == "plan"]
+    verticals = [img for img in images if img["type"] in ("facade", "section")]
+
+    # ── compute flat layout positions ────────────────────────────────────────
+
+    # Plans: keep real-world XY, move to Z_FLAT
+    plan_flat = {}   # name → (cx_mm, cy_mm)
+    for p in plans:
+        plan_flat[p["name"]] = (p["center_mm"][0], p["center_mm"][1])
+
+    # Y position of the bottom edge of all plan images (in plan real-world Y)
+    if plans:
+        y_plan_bottom = min(
+            p["center_mm"][1] - p["ysize_mm"] / 2 for p in plans
+        )
+        x_plan_center = sum(p["center_mm"][0] for p in plans) / len(plans)
+    else:
+        y_plan_bottom = 0.0
+        x_plan_center = 0.0
+
+    # Facades: Y from real-world Z (height), shifted below plans
+    # y_offset applied so top of tallest facade is GAP_BELOW_PLAN below plans
+    if verticals:
+        z_top_max = max(
+            v["center_mm"][2] + v["ysize_mm"] / 2 for v in verticals
+        )
+        y_offset = y_plan_bottom - _GAP_BELOW_PLAN_MM - z_top_max
+    else:
+        y_offset = 0.0
+
+    # Centre the facade row under the plan centroid
+    total_w = (
+        sum(v["xsize_mm"] for v in verticals)
+        + _GAP_BETWEEN_MM * max(0, len(verticals) - 1)
+    )
+    x_start = x_plan_center - total_w / 2
+
+    vertical_flat = {}   # name → (cx_mm, cy_mm)
+    x_cur = x_start
+    for v in verticals:
+        cx = x_cur + v["xsize_mm"] / 2
+        cy = v["center_mm"][2] + y_offset   # real Z → flat Y (height-aligned)
+        vertical_flat[v["name"]] = (cx, cy)
+        x_cur += v["xsize_mm"] + _GAP_BETWEEN_MM
+
+    # ── generate macro lines ─────────────────────────────────────────────────
+
+    # Bake the cross arm size into the helper definition
+    header = _MACRO_HEADER.replace("{arm}", f"{_CROSS_ARM_MM:.1f}")
+    lines = [header]
 
     for item in images:
-        is_vertical = item["type"] in ("facade", "section")
-        c     = item["center_mm"]
-        fc    = item["fc_name"]
-        label = f"{item['type'].capitalize()}: {item['name']}"
-        fp    = repr(str(Path(item["filepath"]).resolve()))
+        is_plan = item["type"] == "plan"
+        fc   = item["fc_name"]
+        name = item["name"]
+        fp   = repr(str(Path(item["filepath"]).resolve()))
+        xs   = item["xsize_mm"]
+        ys   = item["ysize_mm"]
+        label = f"{item['type'].capitalize()}: {name}"
 
-        lines.append(f"# ── {item['type'].upper()}: {item['name']}")
-
-        lines.append(f"_grp = _upsert_group({repr(fc + '_grp')}, {repr(label)})")
-
-        lines.append(f"_img = _upsert_plane(")
-        lines.append(f"    {repr(fc)}, {fp},")
-        lines.append(f"    {c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f},")
-        lines.append(f"    {item['xsize_mm']:.3f}, {item['ysize_mm']:.3f},")
-        lines.append(f"    {item['alpha_deg']:.4f}, {is_vertical},")
-        lines.append(f")")
-
-        if is_vertical:
-            lines.append(f"_proxy = _wp_proxy_facade(")
-            lines.append(f"    {repr(fc + '_wp')},")
-            lines.append(f"    {c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f},")
-            lines.append(f"    {item['alpha_deg']:.4f},")
-            lines.append(f"    {item['xsize_mm']:.3f}, {item['ysize_mm']:.3f},")
-            lines.append(f")")
+        if is_plan:
+            cx, cy = plan_flat[name]
         else:
-            lines.append(f"_proxy = _wp_proxy_plan(")
-            lines.append(f"    {repr(fc + '_wp')},")
-            lines.append(f"    {c[0]:.3f}, {c[1]:.3f}, {c[2]:.3f},")
-            lines.append(f"    {item['xsize_mm']:.3f}, {item['ysize_mm']:.3f},")
-            lines.append(f")")
+            cx, cy = vertical_flat[name]
+        cz = _Z_FLAT_MM
 
-        lines.append(f"_add_to_group(_grp, _img, _proxy)")
-        lines.append("")
+        lines.append(f"# ── {item['type'].upper()}: {name}")
+        lines.append(f"_grp = _upsert_group({repr(fc + '_grp')}, {repr(label)})")
+        lines.append(
+            f"_img = _upsert_plane("
+            f"{repr(fc)}, {fp}, "
+            f"{cx:.3f}, {cy:.3f}, {cz:.1f}, "
+            f"{xs:.3f}, {ys:.3f})"
+        )
 
-    # Visibility loop (matches original 02cecea style):
-    # For each facade/section proxy, save per-proxy visibility state so
-    # double-clicking a proxy shows only its group and hides the others.
-    # writeState() saves group visibility but may overwrite ViewData, so
-    # we restore ViewData immediately after.
-    all_grps = [item["fc_name"] + "_grp" for item in images]
-    proxy_pairs = [
-        (item["fc_name"] + "_wp", item["fc_name"] + "_grp")
-        for item in images
-        if item["type"] in ("facade", "section", "plan")
-    ]
-    if proxy_pairs:
-        lines.append("# ── save per-proxy visibility + camera state")
-        lines.append(f"_all_grp_names = {repr(all_grps)}")
-        lines.append(f"_proxy_grp_pairs = {repr(proxy_pairs)}")
-        lines.append("if FreeCAD.GuiUp:")
-        lines.append("    _all_grps = {n: doc.getObject(n) for n in _all_grp_names}")
-        lines.append("    for _wp_name, _own_grp in _proxy_grp_pairs:")
-        lines.append("        _wp = doc.getObject(_wp_name)")
-        lines.append("        if _wp is None:")
-        lines.append("            continue")
-        lines.append("        _saved_vd = None")
-        lines.append("        try:")
-        lines.append("            _saved_vd = list(_wp.ViewObject.ViewData)")
-        lines.append("        except Exception:")
-        lines.append("            pass")
-        lines.append("        for _n, _g in _all_grps.items():")
-        lines.append("            if _g and _g.ViewObject:")
-        lines.append("                _g.ViewObject.Visibility = (_n == _own_grp)")
-        lines.append("        try:")
-        lines.append("            _wp.ViewObject.Proxy.writeState()")
-        lines.append("        except Exception:")
-        lines.append("            pass")
-        lines.append("        if _saved_vd:")
-        lines.append("            try:")
-        lines.append("                _wp.ViewObject.ViewData    = _saved_vd")
-        lines.append("                _wp.ViewObject.RestoreView = True")
-        lines.append("            except Exception:")
-        lines.append("                pass")
-        lines.append("    for _g in _all_grps.values():")
-        lines.append("        if _g and _g.ViewObject:")
-        lines.append("            _g.ViewObject.Visibility = True")
+        if is_plan:
+            # Crosses to the left and right of the plan image, vertically centred
+            c1x = cx - xs / 2 - _CROSS_OFFSET_MM
+            c2x = cx + xs / 2 + _CROSS_OFFSET_MM
+            c1y = c2y = cy
+        else:
+            # Crosses above the top edge, at the left and right ends
+            c1x = cx - xs / 2
+            c2x = cx + xs / 2
+            c1y = c2y = cy + ys / 2 + _CROSS_OFFSET_MM
+
+        lines.append(
+            f"_c1 = _upsert_cross("
+            f"{repr(fc + '_p1')}, {c1x:.3f}, {c1y:.3f}, {cz:.1f})"
+        )
+        lines.append(
+            f"_c2 = _upsert_cross("
+            f"{repr(fc + '_p2')}, {c2x:.3f}, {c2y:.3f}, {cz:.1f})"
+        )
+        lines.append(f"_add_to_group(_grp, _img, _c1, _c2)")
         lines.append("")
 
     lines.append(_MACRO_FOOTER.format(n=len(images)))

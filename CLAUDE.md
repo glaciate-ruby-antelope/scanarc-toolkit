@@ -178,39 +178,63 @@ project folder requires re-running `cloud2section run` to regenerate the macro.
 
 ## FreeCAD macro — what it generates
 
+All images are imported **flat on the XY plane at Z = -10 cm** (Z = -100 mm).
+The macro finishes by calling `viewTop()` + ViewFit so FreeCAD opens in top view.
+
+**Layout in the flat plane:**
+- **Floor plans**: placed at their real-world XY centre (same footprint as the cloud
+  coordinate system). Multiple plans at different elevations are stacked (same XY,
+  toggle visibility to switch between floors).
+- **Facades and sections**: laid out in a row below the plans (lower Y). They are
+  bottom-aligned so that the Y coordinate in the flat layout corresponds directly to
+  real-world elevation (Z). A horizontal line drawn at the same Y on any facade or
+  section represents the same real-world height.
+
 Per section (facade, section cut, or plan):
 - `App::DocumentObjectGroup` (`c2s_<name>_grp`, label "Facade: nord" etc.)
   - `Image::ImagePlane` (`c2s_<name>`) — 20% transparent, non-selectable in viewport
-  - `Draft::WorkingPlaneProxy` (`c2s_<name>_wp`) — double-click to set working plane + camera:
-    - Facades/sections: proxy 500 mm in front of facade, camera faces facade orthographically
-    - Plans: proxy at plan elevation with identity rotation, camera looks straight down
+  - `Part::Feature` cross `c2s_<name>_p1` — orange + marker at the P1 end
+  - `Part::Feature` cross `c2s_<name>_p2` — orange + marker at the P2 end
+
+Cross positions:
+- **Plans**: to the left and right of the image, vertically centred (outside cloud bounds)
+- **Facades/sections**: above the top edge of the image, at the left and right ends
+  (between the facade image and the plan area above). Moving the facade group until
+  its crosses align with the wall on the plan image repositions it for reference.
 
 The macro is idempotent: re-running updates existing objects in place, adds new
 ones, never duplicates. Objects removed from TOML must be deleted manually.
 
 ### Macro structure (freecad_macro.py)
 
-Three helpers in the generated macro:
-- `_upsert_plane(name, filepath, cx, cy, cz, xsize, ysize, alpha, is_vertical)` — image plane
-- `_wp_proxy_facade(name, cx, cy, cz, alpha, xsize, ysize)` — vertical WP proxy + camera
-- `_wp_proxy_plan(name, cx, cy, cz, xsize, ysize)` — horizontal WP proxy + top-down camera
-- `_add_to_group(group, *objs)` — adds image + proxy to their group
+Helpers in the generated macro:
+- `_upsert_group(name, label)` — document object group
+- `_upsert_plane(name, filepath, cx, cy, cz, xsize, ysize)` — image plane (flat, no rotation)
+- `_upsert_cross(name, cx, cy, cz, arm_mm)` — Part::Feature compound of two perpendicular edges
+- `_add_to_group(group, *objs)` — adds objects to their group
 
-Both proxy helpers call `_upsert_wp_proxy(name, placement, view_data)` which handles the
-`App::FeaturePython` + `WorkingPlaneProxy` creation. ViewData is pre-computed:
-- Facade: quaternion from rot_z(alpha)·rot_x(90), camera on outward-normal axis
-- Plan: identity quaternion (Coin3D top-down = looking in -Z with +Y up)
+Layout constants in `freecad_macro.py` (generator side, not in generated code):
+- `_Z_FLAT_MM = -100.0` — Z elevation of all images
+- `_CROSS_ARM_MM = 150.0` — half-length of each cross arm
+- `_CROSS_OFFSET_MM = 400.0` — gap from image edge to cross centre
+- `_GAP_BETWEEN_MM = 1000.0` — horizontal gap between adjacent facade/section images
+- `_GAP_BELOW_PLAN_MM = 3000.0` — vertical gap between plan bottom and facade top
 
 ## FreeCAD drawing workflow
 
-1. **Double-click the working plane proxy** (`c2s_<name>_wp`) in model tree or
-   viewport → sets Draft working plane and camera perpendicular in one action
-2. **Double-click the group folder** in model tree (activates it — shown bold)
-3. Draw with Draft tools → objects go into the group, 500 mm in front of the image
-4. **Double-click document root** when done (deactivates group)
+1. **Run macro** — all images appear flat in top view at Z=-10cm
+2. **Work in Top view** (View → Standard Views → Top, or numpad 2)
+3. **Double-click the group folder** in model tree (activates it — shown bold)
+4. Draw with Draft tools → objects go into the group at Z=0 (or set WP manually)
+5. **Double-click document root** when done (deactivates group)
 
 The ImagePlane has `Selectable = False` — it is click-through in the viewport.
 Use the model tree to hide/show it (Space key).
+
+Heights align across all facades and sections: the Y coordinate in the flat layout
+equals real-world Z (plus a constant offset common to all elements). Draw a
+horizontal reference line at any window/slab height and it will cross all facades
+and sections at the correct elevation.
 
 ## `probe` command
 
@@ -273,27 +297,13 @@ Plans: u=world X, v=world Y, n=world Z.
 
 ### freecad_macro.py — generate_macro()
 
-- Resolves `macro_path` to absolute before computing relative image paths
-  (mac_dir = macro_path.resolve().parent) to avoid relative-vs-absolute mismatch
-- Image paths in macro: `os.path.normpath(os.path.join(_BASE, 'sections/EG.png'))`
-- Rotation for vertical planes: rot_z(alpha).multiply(rot_x(90))
-  — tilts local Y from world Y to world Z, then spins to face correct direction
-
-**`_PROXY_OFFSET_MM = 500.0`** — constant: working plane proxy is placed this far
-(500 mm) in front of the image centre. Used in `_wp_proxy_facade`.
-
-**`focalDistance` fix (v0.3.3)** — `_wp_proxy_facade` sets `focal_d = cam_d - _PROXY_OFFSET_MM`
-(camera-to-working-plane distance) rather than `cam_d` (camera-to-image distance).
-FreeCAD Draft's `getPoint()` returns the cursor position at `focalDistance` depth; if
-`focalDistance` points past the working plane the tiny quaternion imprecision is
-lever-arm magnified into a visible horizontal cursor offset. Setting it to the exact
-proxy depth eliminates this.
-
-**Visibility loop** — after all section items are created, the macro iterates every
-proxy, hides all other groups, calls `writeState()` to bake group visibility per proxy,
-then immediately restores `ViewData` (because `writeState()` may overwrite it). Finally
-all groups are made visible again. This lets double-clicking a proxy reveal only its
-own group.
+- Reads `sections.json` for image metadata (center_mm, xsize_mm, ysize_mm, p1_xy, p2_xy …)
+- Computes flat layout positions: plans keep real-world XY; facades/sections get
+  a sequential X position and use `center_mm[2]` (real-world Z, in mm) as their flat Y
+  (all shifted by a common `y_offset` that places them below the plan row)
+- All images placed with identity rotation (flat); no `alpha_deg` used by the macro
+- Image paths embedded as absolute paths (resolved at generation time); moving the
+  project folder requires re-running `cloud2section run` to regenerate the macro
 
 ## GUI architecture (gui.py + canvas.py)
 
@@ -386,17 +396,13 @@ error dialog if not found, starts `CloudLoader` automatically if file exists.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.3.3**
+Current: **0.3.4**
 
 ## Known issues / future work
 
-- **FreeCAD polyline horizontal cursor offset** (v0.3.3 fix, test needed): after
-  using a proxy to set the working plane, the Draft polyline cursor was offset
-  horizontally. Root cause: `focalDistance` in ViewData pointed to the image centre
-  rather than the working plane, causing a lever-arm magnification of quaternion
-  rounding errors. Fixed in v0.3.3 by setting `focalDistance = cam_d - _PROXY_OFFSET_MM`
-  (camera-to-proxy distance). If the offset persists, manually reset the WP via
-  Draft menu or double-click the world XY proxy before drawing.
+- **FreeCAD cursor offset (resolved by design)**: the WorkingPlaneProxy approach was
+  abandoned in v0.3.4. All images are now flat on the XY plane; the top working plane
+  is always active. No per-section proxy, no cursor offset issue.
 - `--only` flag re-loads the full cloud; a bounding-box pre-filter would speed
   this up for large clouds with many spatially separated sections
 - Intensity channel not yet used as alternative X-ray accumulation source
