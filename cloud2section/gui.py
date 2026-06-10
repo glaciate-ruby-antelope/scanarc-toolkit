@@ -1,194 +1,135 @@
 """
-cloud2section GUI — PyQt6 desktop project editor.
+cloud2section visual GUI.
 
-Launch with:  cloud2section ui
-          or: python -m cloud2section ui
+Layout:
+  Left/Center : QTabWidget (Facades & Sections | Plans), tabs at bottom.
+  Right panel : Parameters (props form) + Sections (tree) + add/delete buttons.
+  Bottom      : progress bar + log.
+
+Menus:
+  File    → New project / Open project / Save / Open Cloud / Quit
+  Process → Generate All (Ctrl+R) / Generate Selected (Ctrl+Shift+R)
 """
 
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QProcess, pyqtSignal
+from PyQt6.QtCore import Qt, QProcess, QThread, pyqtSignal
 from PyQt6.QtGui import QAction, QFont, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
-    QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
-    QSplitter, QStackedWidget, QStatusBar, QTextEdit, QToolButton,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+    QMessageBox, QProgressBar, QPushButton, QScrollArea,
+    QSpinBox, QSplitter, QStackedWidget, QStatusBar, QTabWidget,
+    QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+)
+
+from .canvas import (
+    FacadeItem, PlanBandItem, SideViewCanvas, TopViewCanvas, WorldTransform,
 )
 
 
-# ── constants ────────────────────────────────────────────────────────────────
-
-_RENDER_MODES = ["xray", "surface"]
-_SECTION_TYPES = ("facade", "section", "plan")
-
-# ── helpers ──────────────────────────────────────────────────────────────────
-
-def _parse_clipboard_coord(text: str) -> tuple[float, float] | None:
-    """Parse X, Y from a CloudCompare or plain coordinate string.
-
-    Accepted formats (Z is ignored):
-      Point #N added: (x, y, z)      ← CloudCompare console
-      (x, y, z)  or  (x, y)
-      x, y, z    or  x y z
-    """
-    # Strip label if present
-    text = re.sub(r"^Point\s+#\d+\s+added\s*:\s*", "", text.strip(), flags=re.I)
-    text = text.strip("() \t\n")
-    # Split on comma or whitespace
-    parts = re.split(r"[,\s]+", text)
-    parts = [p.strip() for p in parts if p.strip()]
-    if len(parts) < 2:
-        return None
-    try:
-        return float(parts[0]), float(parts[1])
-    except ValueError:
-        return None
-
-
-def _opt_float(widget: QDoubleSpinBox) -> Optional[float]:
-    """Return widget value, or None if it equals the sentinel 'blank' value."""
-    return None if widget.property("blank") else widget.value()
-
-
-def _opt_int(widget: QSpinBox) -> Optional[int]:
-    return None if widget.property("blank") else widget.value()
-
-
-def _opt_str(widget: QComboBox) -> Optional[str]:
-    t = widget.currentText()
-    return None if t == "" else t
-
-
-# ── TOML serialisation ───────────────────────────────────────────────────────
+# ── TOML I/O ──────────────────────────────────────────────────────────────────
 
 def _fmt_float(v: float, decimals: int = 4) -> str:
     return f"{v:.{decimals}f}"
 
 
 def _write_toml(state: dict, path: Path) -> None:
-    """Serialise project state dict to a clean TOML file."""
-    p = state["project"]
-    lines: list[str] = []
-
-    lines += [
+    p = state.get("project") or {}
+    lines: list[str] = [
         "[project]",
-        f'name           = {repr(p["name"])}',
-        f'las_file       = {repr(p["las_file"])}',
-        f'output_dir     = {repr(p["output_dir"])}',
-        f"cell_size      = {_fmt_float(p['cell_size'], 4)}",
-        f"slab_depth     = {_fmt_float(p['slab_depth'], 4)}",
-        f"n_voxel_layers = {p['n_voxel_layers']}",
-        f'render_mode    = {repr(p["render_mode"])}',
-        f"point_size     = {p['point_size']}",
+        f'name           = {repr(p.get("name", ""))}',
+        f'las_file       = {repr(p.get("las_file", ""))}',
+        f'output_dir     = {repr(p.get("output_dir", "sections"))}',
+        f"cell_size      = {_fmt_float(p.get('cell_size', 0.005), 4)}",
+        f"slab_depth     = {_fmt_float(p.get('slab_depth', 0.10), 4)}",
+        f"n_voxel_layers = {p.get('n_voxel_layers', 64)}",
+        f'render_mode    = {repr(p.get("render_mode", "xray"))}',
+        f"point_size     = {p.get('point_size', 1)}",
         "",
     ]
-
     for sec in state.get("facades", []):
-        lines += _section_toml_lines(sec, "facades")
-
+        lines += _sec_lines(sec, "facades")
     for sec in state.get("sections", []):
-        lines += _section_toml_lines(sec, "sections")
-
+        lines += _sec_lines(sec, "sections")
     for plan in state.get("plans", []):
         lines.append("[[plans]]")
         lines.append(f'name     = {repr(plan["name"])}')
         lines.append(f"z_bottom = {_fmt_float(plan['z_bottom'], 4)}")
         lines.append(f"z_top    = {_fmt_float(plan['z_top'], 4)}")
-        if plan.get("cell_size") is not None:
-            lines.append(f"cell_size      = {_fmt_float(plan['cell_size'], 4)}")
-        if plan.get("n_voxel_layers") is not None:
-            lines.append(f"n_voxel_layers = {plan['n_voxel_layers']}")
-        if plan.get("render_mode") is not None:
-            lines.append(f'render_mode    = {repr(plan["render_mode"])}')
-        if plan.get("point_size") is not None:
-            lines.append(f"point_size     = {plan['point_size']}")
+        for key in ("cell_size", "n_voxel_layers", "render_mode", "point_size"):
+            if plan.get(key) is not None:
+                v = plan[key]
+                lines.append(f"{key:14s} = {repr(v) if isinstance(v, str) else v}")
         lines.append("")
-
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def _section_toml_lines(sec: dict, table: str) -> list[str]:
+def _sec_lines(sec: dict, table: str) -> list[str]:
     lines = [f"[[{table}]]"]
     lines.append(f'name   = {repr(sec["name"])}')
-    p1 = sec["p1"]
-    p2 = sec["p2"]
+    p1, p2 = sec["p1"], sec["p2"]
     lines.append(
         f"points = [[{_fmt_float(p1[0])}, {_fmt_float(p1[1])}], "
         f"[{_fmt_float(p2[0])}, {_fmt_float(p2[1])}]]"
     )
-    # Optional overrides — only write if set
-    if sec.get("slab_depth") is not None:
-        lines.append(f"slab_depth  = {_fmt_float(sec['slab_depth'], 4)}")
-    if sec.get("w_front") is not None:
-        lines.append(f"w_front     = {_fmt_float(sec['w_front'], 4)}")
-    if sec.get("w_back") is not None:
-        lines.append(f"w_back      = {_fmt_float(sec['w_back'], 4)}")
-    if sec.get("cell_size") is not None:
-        lines.append(f"cell_size   = {_fmt_float(sec['cell_size'], 4)}")
-    if sec.get("n_voxel_layers") is not None:
-        lines.append(f"n_voxel_layers = {sec['n_voxel_layers']}")
-    if sec.get("render_mode") is not None:
-        lines.append(f'render_mode = {repr(sec["render_mode"])}')
-    if sec.get("point_size") is not None:
-        lines.append(f"point_size  = {sec['point_size']}")
+    for key, fmt_d in (("w_front", 4), ("w_back", 4), ("slab_depth", 4), ("cell_size", 4)):
+        if sec.get(key) is not None:
+            lines.append(f"{key:14s} = {_fmt_float(sec[key], fmt_d)}")
+    for key in ("n_voxel_layers", "render_mode", "point_size"):
+        if sec.get(key) is not None:
+            v = sec[key]
+            lines.append(f"{key:14s} = {repr(v) if isinstance(v, str) else v}")
     lines.append("")
     return lines
 
 
-# ── TOML loading (thin wrapper around our existing load_project) ─────────────
-
 def _load_state_from_toml(path: Path) -> dict:
-    """Load project TOML and return a plain dict suitable for the UI."""
     import tomllib
-
     with open(path, "rb") as f:
         data = tomllib.load(f)
-
     proj = data["project"]
 
     def _sec(s: dict) -> dict:
         pts = s["points"]
         return {
-            "name": s["name"],
-            "p1": [float(pts[0][0]), float(pts[0][1])],
-            "p2": [float(pts[1][0]), float(pts[1][1])],
-            "slab_depth": s.get("slab_depth"),
-            "w_front": s.get("w_front"),
-            "w_back": s.get("w_back"),
-            "cell_size": s.get("cell_size"),
+            "name":           s["name"],
+            "p1":             [float(pts[0][0]), float(pts[0][1])],
+            "p2":             [float(pts[1][0]), float(pts[1][1])],
+            "w_front":        s.get("w_front"),
+            "w_back":         s.get("w_back"),
+            "slab_depth":     s.get("slab_depth"),
+            "cell_size":      s.get("cell_size"),
             "n_voxel_layers": s.get("n_voxel_layers"),
-            "render_mode": s.get("render_mode"),
-            "point_size": s.get("point_size"),
+            "render_mode":    s.get("render_mode"),
+            "point_size":     s.get("point_size"),
         }
 
     def _plan(p: dict) -> dict:
         return {
-            "name": p["name"],
-            "z_bottom": float(p["z_bottom"]),
-            "z_top": float(p["z_top"]),
-            "cell_size": p.get("cell_size"),
+            "name":           p["name"],
+            "z_bottom":       float(p["z_bottom"]),
+            "z_top":          float(p["z_top"]),
+            "cell_size":      p.get("cell_size"),
             "n_voxel_layers": p.get("n_voxel_layers"),
-            "render_mode": p.get("render_mode"),
-            "point_size": p.get("point_size"),
+            "render_mode":    p.get("render_mode"),
+            "point_size":     p.get("point_size"),
         }
 
     return {
         "project": {
-            "name": proj.get("name", ""),
-            "las_file": proj.get("las_file", ""),
-            "output_dir": proj.get("output_dir", "sections"),
-            "cell_size": float(proj.get("cell_size", 0.005)),
-            "slab_depth": float(proj.get("slab_depth", 0.10)),
+            "name":           proj.get("name", ""),
+            "las_file":       proj.get("las_file", ""),
+            "output_dir":     proj.get("output_dir", "sections"),
+            "cell_size":      float(proj.get("cell_size", 0.005)),
+            "slab_depth":     float(proj.get("slab_depth", 0.10)),
             "n_voxel_layers": int(proj.get("n_voxel_layers", 64)),
-            "render_mode": proj.get("render_mode", "xray"),
-            "point_size": int(proj.get("point_size", 1)),
+            "render_mode":    proj.get("render_mode", "xray"),
+            "point_size":     int(proj.get("point_size", 1)),
         },
         "facades":  [_sec(s) for s in data.get("facades", [])],
         "sections": [_sec(s) for s in data.get("sections", [])],
@@ -196,208 +137,111 @@ def _load_state_from_toml(path: Path) -> dict:
     }
 
 
-# ── Form widgets ─────────────────────────────────────────────────────────────
+def _default_state() -> dict:
+    return {
+        "project": {
+            "name": "", "las_file": "", "output_dir": "sections",
+            "cell_size": 0.005, "slab_depth": 0.10, "n_voxel_layers": 64,
+            "render_mode": "xray", "point_size": 1,
+        },
+        "facades": [], "sections": [], "plans": [],
+    }
 
-class _BlankableSpin(QDoubleSpinBox):
-    """A QDoubleSpinBox that has a 'blank' (unset) state shown as empty text."""
 
-    def __init__(self, suffix: str = "", parent=None):
+# ── Cloud loader thread ────────────────────────────────────────────────────────
+
+class CloudLoader(QThread):
+    progress = pyqtSignal(int, str)
+    ready    = pyqtSignal(object, tuple, object, tuple)
+    error    = pyqtSignal(str)
+
+    def __init__(self, las_file: Path):
+        super().__init__()
+        self._las_file = las_file
+
+    def run(self):
+        try:
+            from .cli import _load_points
+            from .projection import render_top_view, render_side_view
+
+            self.progress.emit(5, f"Loading {self._las_file.name}…")
+            xyz, _rgb = _load_points(self._las_file)
+
+            self.progress.emit(40, "Rendering top view…")
+            top_img, xu_min, xu_max, xv_min, xv_max = render_top_view(
+                xyz, cell_size=0.02, n_voxel_layers=64
+            )
+            self.progress.emit(70, "Rendering side view…")
+            side_img, su_min, su_max, sv_min, sv_max = render_side_view(
+                xyz, cell_size=0.02, n_voxel_layers=64
+            )
+            self.progress.emit(100, "Done.")
+            self.ready.emit(
+                top_img,  (xu_min, xu_max, xv_min, xv_max),
+                side_img, (su_min, su_max, sv_min, sv_max),
+            )
+        except Exception as exc:
+            self.error.emit(str(exc))
+
+
+# ── Optional spin helpers ──────────────────────────────────────────────────────
+
+class _OptSpin(QDoubleSpinBox):
+    def __init__(self, suffix="", parent=None):
         super().__init__(parent)
-        self.setDecimals(4)
-        self.setRange(-99999, 99999)
-        self.setSingleStep(0.1)
+        self.setDecimals(4); self.setRange(-99999, 99999); self.setSingleStep(0.1)
         if suffix:
             self.setSuffix(f" {suffix}")
         self._blank = True
-        self.valueChanged.connect(self._on_change)
-
-    def _on_change(self, _):
-        self._blank = False
-        self.setProperty("blank", False)
-
-    def set_value_or_blank(self, v: Optional[float]):
-        if v is None:
-            self._blank = True
-            self.setProperty("blank", True)
-            self.setSpecialValueText(" ")
-            self.setValue(self.minimum())
-        else:
-            self._blank = False
-            self.setProperty("blank", False)
-            self.setSpecialValueText("")
-            self.setValue(v)
-
-    def get_optional(self) -> Optional[float]:
-        return None if self._blank else self.value()
-
-    def clear_to_blank(self):
-        self._blank = True
-        self.setProperty("blank", True)
-        self.setSpecialValueText(" ")
-        self.setValue(self.minimum())
-
-
-class _BlankableSpin_Int(QSpinBox):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setRange(1, 9999)
-        self._blank = True
-
-    def set_value_or_blank(self, v: Optional[int]):
-        if v is None:
-            self._blank = True
-            self.setSpecialValueText(" ")
-            self.setValue(self.minimum())
-        else:
-            self._blank = False
-            self.setSpecialValueText("")
-            self.setValue(v)
         self.valueChanged.connect(lambda _: setattr(self, "_blank", False))
 
-    def get_optional(self) -> Optional[int]:
+    def set_value_or_blank(self, v):
+        if v is None:
+            self._blank = True; self.setSpecialValueText(" "); self.setValue(self.minimum())
+        else:
+            self._blank = False; self.setSpecialValueText(""); self.setValue(float(v))
+
+    def get_optional(self):
+        return None if self._blank else self.value()
+
+
+class _OptSpinInt(QSpinBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setRange(1, 9999); self._blank = True
+        self.valueChanged.connect(lambda _: setattr(self, "_blank", False))
+
+    def set_value_or_blank(self, v):
+        if v is None:
+            self._blank = True; self.setSpecialValueText(" "); self.setValue(self.minimum())
+        else:
+            self._blank = False; self.setSpecialValueText(""); self.setValue(int(v))
+
+    def get_optional(self):
         return None if self._blank else self.value()
 
 
 class _OptCombo(QComboBox):
-    """QComboBox with a blank/unset first option."""
-
-    def __init__(self, choices: list[str], parent=None):
+    def __init__(self, choices, parent=None):
         super().__init__(parent)
-        self.addItem("")  # blank = use project default
+        self.addItem("")
         for c in choices:
             self.addItem(c)
 
-    def set_value_or_blank(self, v: Optional[str]):
-        if v is None:
-            self.setCurrentIndex(0)
-        else:
-            idx = self.findText(v)
-            self.setCurrentIndex(idx if idx >= 0 else 0)
+    def set_value_or_blank(self, v):
+        self.setCurrentIndex(0 if v is None else max(0, self.findText(v)))
 
-    def get_optional(self) -> Optional[str]:
+    def get_optional(self):
         t = self.currentText()
         return None if t == "" else t
 
 
-class ProjectSettingsForm(QWidget):
-    changed = pyqtSignal()
-
-    def __init__(self, toml_dir: Path, parent=None):
-        super().__init__(parent)
-        self._toml_dir = toml_dir
-        form = QFormLayout(self)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-
-        self.name_edit = QLineEdit()
-        form.addRow("Project name:", self.name_edit)
-
-        # LAS file row
-        las_row = QWidget()
-        las_lay = QHBoxLayout(las_row)
-        las_lay.setContentsMargins(0, 0, 0, 0)
-        self.las_edit = QLineEdit()
-        las_btn = QPushButton("Browse…")
-        las_btn.setFixedWidth(80)
-        las_btn.clicked.connect(self._browse_las)
-        las_lay.addWidget(self.las_edit)
-        las_lay.addWidget(las_btn)
-        form.addRow("Point cloud:", las_row)
-
-        # Output dir row
-        out_row = QWidget()
-        out_lay = QHBoxLayout(out_row)
-        out_lay.setContentsMargins(0, 0, 0, 0)
-        self.output_edit = QLineEdit()
-        out_btn = QPushButton("Browse…")
-        out_btn.setFixedWidth(80)
-        out_btn.clicked.connect(self._browse_output)
-        out_lay.addWidget(self.output_edit)
-        out_lay.addWidget(out_btn)
-        form.addRow("Output dir:", out_row)
-
-        self.cell_spin = QDoubleSpinBox()
-        self.cell_spin.setRange(0.001, 1.0)
-        self.cell_spin.setDecimals(3)
-        self.cell_spin.setSingleStep(0.001)
-        self.cell_spin.setSuffix(" m")
-        form.addRow("Cell size:", self.cell_spin)
-
-        self.slab_spin = QDoubleSpinBox()
-        self.slab_spin.setRange(0.01, 100.0)
-        self.slab_spin.setDecimals(3)
-        self.slab_spin.setSingleStep(0.05)
-        self.slab_spin.setSuffix(" m")
-        form.addRow("Section slab depth:", self.slab_spin)
-
-        self.layers_spin = QSpinBox()
-        self.layers_spin.setRange(8, 512)
-        form.addRow("Voxel layers:", self.layers_spin)
-
-        self.render_combo = QComboBox()
-        for m in _RENDER_MODES:
-            self.render_combo.addItem(m)
-        form.addRow("Render mode:", self.render_combo)
-
-        self.psize_spin = QSpinBox()
-        self.psize_spin.setRange(1, 10)
-        self.psize_spin.setSuffix(" px")
-        form.addRow("Point size:", self.psize_spin)
-
-        for w in (self.name_edit, self.las_edit, self.output_edit):
-            w.textChanged.connect(self.changed)
-        for w in (self.cell_spin, self.slab_spin):
-            w.valueChanged.connect(self.changed)
-        for w in (self.layers_spin, self.psize_spin):
-            w.valueChanged.connect(self.changed)
-        self.render_combo.currentIndexChanged.connect(self.changed)
-
-    def _browse_las(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Select point cloud", str(self._toml_dir),
-            "Point clouds (*.laz *.las *.e57);;All files (*)"
-        )
-        if path:
-            try:
-                self.las_edit.setText(str(Path(path).relative_to(self._toml_dir)))
-            except ValueError:
-                self.las_edit.setText(path)
-
-    def _browse_output(self):
-        path = QFileDialog.getExistingDirectory(
-            self, "Select output directory", str(self._toml_dir)
-        )
-        if path:
-            try:
-                self.output_edit.setText(str(Path(path).relative_to(self._toml_dir)))
-            except ValueError:
-                self.output_edit.setText(path)
-
-    def load(self, d: dict):
-        self.name_edit.setText(d.get("name", ""))
-        self.las_edit.setText(d.get("las_file", ""))
-        self.output_edit.setText(d.get("output_dir", "sections"))
-        self.cell_spin.setValue(d.get("cell_size", 0.005))
-        self.slab_spin.setValue(d.get("slab_depth", 0.10))
-        self.layers_spin.setValue(d.get("n_voxel_layers", 64))
-        idx = self.render_combo.findText(d.get("render_mode", "xray"))
-        self.render_combo.setCurrentIndex(max(0, idx))
-        self.psize_spin.setValue(d.get("point_size", 1))
-
-    def get_state(self) -> dict:
-        return {
-            "name": self.name_edit.text(),
-            "las_file": self.las_edit.text(),
-            "output_dir": self.output_edit.text(),
-            "cell_size": self.cell_spin.value(),
-            "slab_depth": self.slab_spin.value(),
-            "n_voxel_layers": self.layers_spin.value(),
-            "render_mode": self.render_combo.currentText(),
-            "point_size": self.psize_spin.value(),
-        }
+_RENDER_MODES = ["xray", "surface"]
 
 
-class FacadeSectionForm(QWidget):
-    """Form for both facades and cut sections (sec_type distinguishes label text)."""
+# ── Properties widgets (no Delete button — handled by toolbar "-") ─────────────
+
+class FacadePropsWidget(QWidget):
     changed = pyqtSignal()
 
     def __init__(self, sec_type: str, parent=None):
@@ -405,180 +249,118 @@ class FacadeSectionForm(QWidget):
         self._sec_type = sec_type
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        layout.setContentsMargins(4, 4, 4, 4)
 
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-
         self.name_edit = QLineEdit()
         form.addRow("Name:", self.name_edit)
-        layout.addLayout(form)
 
-        # P1 / P2 pick rows
-        for attr, label in (("_p1", "P1"), ("_p2", "P2")):
-            row = QWidget()
-            row_lay = QHBoxLayout(row)
-            row_lay.setContentsMargins(0, 0, 0, 0)
-            x = QDoubleSpinBox()
-            x.setRange(-99999, 99999)
-            x.setDecimals(4)
-            x.setSingleStep(0.1)
-            x.setPrefix("X ")
-            y = QDoubleSpinBox()
-            y.setRange(-99999, 99999)
-            y.setDecimals(4)
-            y.setSingleStep(0.1)
-            y.setPrefix("Y ")
-            btn = QPushButton(f"Paste {label}")
-            btn.setFixedWidth(85)
-            btn.clicked.connect(lambda _, _x=x, _y=y, _lbl=label: self._paste(_x, _y, _lbl))
-            row_lay.addWidget(x)
-            row_lay.addWidget(y)
-            row_lay.addWidget(btn)
-            form2 = QFormLayout()
-            form2.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-            form2.addRow(f"{label} (X, Y):", row)
-            layout.addLayout(form2)
-            setattr(self, attr + "_x", x)
-            setattr(self, attr + "_y", y)
+        for attr, prefix in (("p1_x","X"), ("p1_y","Y"), ("p2_x","X"), ("p2_y","Y")):
+            w = QDoubleSpinBox(); w.setRange(-99999, 99999); w.setDecimals(4); w.setPrefix(f"{prefix} ")
+            setattr(self, attr, w)
 
-        # Overrides group
+        p1_row = QWidget(); hl = QHBoxLayout(p1_row); hl.setContentsMargins(0,0,0,0)
+        hl.addWidget(self.p1_x); hl.addWidget(self.p1_y)
+        p2_row = QWidget(); hl2 = QHBoxLayout(p2_row); hl2.setContentsMargins(0,0,0,0)
+        hl2.addWidget(self.p2_x); hl2.addWidget(self.p2_y)
+        form.addRow("P1:", p1_row)
+        form.addRow("P2:", p2_row)
+
         grp = QGroupBox("Overrides (blank = project default)")
-        grp_form = QFormLayout(grp)
-        grp_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        gf = QFormLayout(grp)
+        gf.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        self.w_front_spin = _OptSpin("m")
+        self.w_back_spin  = _OptSpin("m")
+        self.slab_spin    = _OptSpin("m")
+        self.cell_spin    = _OptSpin("m"); self.cell_spin.setRange(0.001, 1.0)
+        self.layers_spin  = _OptSpinInt()
+        self.render_combo = _OptCombo(_RENDER_MODES)
+        self.psize_spin   = _OptSpinInt()
 
         if sec_type == "facade":
-            self.w_front_spin = _BlankableSpin("m")
-            self.w_front_spin.setToolTip("Distance in front of plane toward camera (default: 1.0 m)")
-            grp_form.addRow("w_front:", self.w_front_spin)
-            self.w_back_spin = _BlankableSpin("m")
-            self.w_back_spin.setToolTip("Distance behind plane into building (default: ∞)")
-            grp_form.addRow("w_back:", self.w_back_spin)
-            self.slab_spin = None
+            gf.addRow("w_front:", self.w_front_spin)
+            gf.addRow("w_back:",  self.w_back_spin)
         else:
-            self.slab_spin = _BlankableSpin("m")
-            self.slab_spin.setToolTip("Slab depth behind cut plane (default: project slab_depth)")
-            grp_form.addRow("slab_depth:", self.slab_spin)
-            self.w_front_spin = _BlankableSpin("m")
-            self.w_front_spin.setToolTip("Thin layer in front of cut (default: 0)")
-            grp_form.addRow("w_front:", self.w_front_spin)
-            self.w_back_spin = None
+            gf.addRow("slab_depth:", self.slab_spin)
+            gf.addRow("w_front:",    self.w_front_spin)
+        gf.addRow("cell_size:",      self.cell_spin)
+        gf.addRow("n_voxel_layers:", self.layers_spin)
+        gf.addRow("render_mode:",    self.render_combo)
+        gf.addRow("point_size:",     self.psize_spin)
 
-        self.cell_spin = _BlankableSpin("m")
-        self.cell_spin.setRange(0.001, 1.0)
-        grp_form.addRow("cell_size:", self.cell_spin)
-
-        self.layers_spin = _BlankableSpin_Int()
-        grp_form.addRow("n_voxel_layers:", self.layers_spin)
-
-        self.render_combo = _OptCombo(_RENDER_MODES)
-        grp_form.addRow("render_mode:", self.render_combo)
-
-        self.psize_spin = _BlankableSpin_Int()
-        grp_form.addRow("point_size:", self.psize_spin)
-
+        layout.addLayout(form)
         layout.addWidget(grp)
 
-        # Connect change signals
         self.name_edit.textChanged.connect(self.changed)
-        for spin in (self._p1_x, self._p1_y, self._p2_x, self._p2_y):
-            spin.valueChanged.connect(self.changed)
-
-    def _paste(self, x_spin: QDoubleSpinBox, y_spin: QDoubleSpinBox, label: str):
-        text = QApplication.clipboard().text()
-        result = _parse_clipboard_coord(text)
-        if result is None:
-            QApplication.instance().statusBar_ref.showMessage(
-                f"Could not parse coordinates from clipboard: {text[:60]}", 4000
-            )
-            return
-        x_spin.setValue(result[0])
-        y_spin.setValue(result[1])
-        QApplication.instance().statusBar_ref.showMessage(
-            f"{label} set: X={result[0]:.4f}, Y={result[1]:.4f}", 3000
-        )
-        self.changed.emit()
+        for w in (self.p1_x, self.p1_y, self.p2_x, self.p2_y,
+                  self.w_front_spin, self.w_back_spin, self.slab_spin, self.cell_spin):
+            w.valueChanged.connect(self.changed)
+        self.render_combo.currentIndexChanged.connect(self.changed)
 
     def load(self, d: dict):
+        self.name_edit.blockSignals(True)
         self.name_edit.setText(d.get("name", ""))
-        p1 = d.get("p1", [0.0, 0.0])
-        p2 = d.get("p2", [0.0, 0.0])
-        self._p1_x.setValue(p1[0])
-        self._p1_y.setValue(p1[1])
-        self._p2_x.setValue(p2[0])
-        self._p2_y.setValue(p2[1])
-        if self.slab_spin:
-            self.slab_spin.set_value_or_blank(d.get("slab_depth"))
-        if self.w_front_spin:
-            self.w_front_spin.set_value_or_blank(d.get("w_front"))
-        if self.w_back_spin:
-            self.w_back_spin.set_value_or_blank(d.get("w_back"))
+        self.name_edit.blockSignals(False)
+        p1 = d.get("p1", [0.0, 0.0]); p2 = d.get("p2", [0.0, 0.0])
+        self.p1_x.setValue(p1[0]); self.p1_y.setValue(p1[1])
+        self.p2_x.setValue(p2[0]); self.p2_y.setValue(p2[1])
+        self.w_front_spin.set_value_or_blank(d.get("w_front"))
+        self.w_back_spin.set_value_or_blank(d.get("w_back"))
+        self.slab_spin.set_value_or_blank(d.get("slab_depth"))
         self.cell_spin.set_value_or_blank(d.get("cell_size"))
         self.layers_spin.set_value_or_blank(d.get("n_voxel_layers"))
         self.render_combo.set_value_or_blank(d.get("render_mode"))
         self.psize_spin.set_value_or_blank(d.get("point_size"))
 
     def get_state(self) -> dict:
-        d: dict = {
-            "name": self.name_edit.text(),
-            "p1": [self._p1_x.value(), self._p1_y.value()],
-            "p2": [self._p2_x.value(), self._p2_y.value()],
-            "slab_depth": self.slab_spin.get_optional() if self.slab_spin else None,
-            "w_front": self.w_front_spin.get_optional() if self.w_front_spin else None,
-            "w_back": self.w_back_spin.get_optional() if self.w_back_spin else None,
-            "cell_size": self.cell_spin.get_optional(),
+        return {
+            "name":           self.name_edit.text(),
+            "p1":             [self.p1_x.value(), self.p1_y.value()],
+            "p2":             [self.p2_x.value(), self.p2_y.value()],
+            "w_front":        self.w_front_spin.get_optional(),
+            "w_back":         self.w_back_spin.get_optional(),
+            "slab_depth":     self.slab_spin.get_optional(),
+            "cell_size":      self.cell_spin.get_optional(),
             "n_voxel_layers": self.layers_spin.get_optional(),
-            "render_mode": self.render_combo.get_optional(),
-            "point_size": self.psize_spin.get_optional(),
+            "render_mode":    self.render_combo.get_optional(),
+            "point_size":     self.psize_spin.get_optional(),
         }
-        return d
 
 
-class PlanForm(QWidget):
+class PlanPropsWidget(QWidget):
     changed = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        layout.setContentsMargins(4, 4, 4, 4)
+
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-
         self.name_edit = QLineEdit()
         form.addRow("Name:", self.name_edit)
-
         self.z_bottom = QDoubleSpinBox()
-        self.z_bottom.setRange(-999, 999)
-        self.z_bottom.setDecimals(3)
-        self.z_bottom.setSingleStep(0.1)
-        self.z_bottom.setSuffix(" m")
+        self.z_bottom.setRange(-999, 999); self.z_bottom.setDecimals(3); self.z_bottom.setSuffix(" m")
+        self.z_top    = QDoubleSpinBox()
+        self.z_top.setRange(-999, 999);    self.z_top.setDecimals(3);    self.z_top.setSuffix(" m")
         form.addRow("z_bottom:", self.z_bottom)
-
-        self.z_top = QDoubleSpinBox()
-        self.z_top.setRange(-999, 999)
-        self.z_top.setDecimals(3)
-        self.z_top.setSingleStep(0.1)
-        self.z_top.setSuffix(" m")
-        form.addRow("z_top:", self.z_top)
-
-        layout.addLayout(form)
+        form.addRow("z_top:",    self.z_top)
 
         grp = QGroupBox("Overrides (blank = project default)")
-        grp_form = QFormLayout(grp)
-        grp_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-
-        self.cell_spin = _BlankableSpin("m")
-        self.cell_spin.setRange(0.001, 1.0)
-        grp_form.addRow("cell_size:", self.cell_spin)
-
-        self.layers_spin = _BlankableSpin_Int()
-        grp_form.addRow("n_voxel_layers:", self.layers_spin)
-
+        gf = QFormLayout(grp)
+        gf.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        self.cell_spin    = _OptSpin("m"); self.cell_spin.setRange(0.001, 1.0)
+        self.layers_spin  = _OptSpinInt()
         self.render_combo = _OptCombo(_RENDER_MODES)
-        grp_form.addRow("render_mode:", self.render_combo)
+        self.psize_spin   = _OptSpinInt()
+        gf.addRow("cell_size:",      self.cell_spin)
+        gf.addRow("n_voxel_layers:", self.layers_spin)
+        gf.addRow("render_mode:",    self.render_combo)
+        gf.addRow("point_size:",     self.psize_spin)
 
-        self.psize_spin = _BlankableSpin_Int()
-        grp_form.addRow("point_size:", self.psize_spin)
-
+        layout.addLayout(form)
         layout.addWidget(grp)
 
         self.name_edit.textChanged.connect(self.changed)
@@ -586,7 +368,9 @@ class PlanForm(QWidget):
         self.z_top.valueChanged.connect(self.changed)
 
     def load(self, d: dict):
+        self.name_edit.blockSignals(True)
         self.name_edit.setText(d.get("name", ""))
+        self.name_edit.blockSignals(False)
         self.z_bottom.setValue(d.get("z_bottom", 0.0))
         self.z_top.setValue(d.get("z_top", 1.0))
         self.cell_spin.set_value_or_blank(d.get("cell_size"))
@@ -596,461 +380,685 @@ class PlanForm(QWidget):
 
     def get_state(self) -> dict:
         return {
-            "name": self.name_edit.text(),
-            "z_bottom": self.z_bottom.value(),
-            "z_top": self.z_top.value(),
-            "cell_size": self.cell_spin.get_optional(),
+            "name":           self.name_edit.text(),
+            "z_bottom":       self.z_bottom.value(),
+            "z_top":          self.z_top.value(),
+            "cell_size":      self.cell_spin.get_optional(),
             "n_voxel_layers": self.layers_spin.get_optional(),
-            "render_mode": self.render_combo.get_optional(),
-            "point_size": self.psize_spin.get_optional(),
+            "render_mode":    self.render_combo.get_optional(),
+            "point_size":     self.psize_spin.get_optional(),
         }
 
 
-# ── Tree panel ────────────────────────────────────────────────────────────────
+# ── Main window ────────────────────────────────────────────────────────────────
 
-_ROOT_KEYS = {"project": "Project settings", "facade": "Facades", "section": "Sections", "plan": "Plans"}
+def _section_title(text: str) -> QLabel:
+    lbl = QLabel(text)
+    f = lbl.font(); f.setBold(True); f.setPointSize(f.pointSize() + 1)
+    lbl.setFont(f)
+    lbl.setContentsMargins(0, 4, 0, 2)
+    return lbl
 
-class ProjectTree(QTreeWidget):
-    item_selected = pyqtSignal(str, int)   # (sec_type, index) or ("project", -1)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setHeaderHidden(True)
-        self.setMinimumWidth(160)
-        self.setMaximumWidth(240)
-        self._roots: dict[str, QTreeWidgetItem] = {}
-        self._build_roots()
-        self.currentItemChanged.connect(self._on_change)
-
-    def _build_roots(self):
-        self.clear()
-        self._roots = {}
-        proj_item = QTreeWidgetItem(self, ["Project settings"])
-        proj_item.setData(0, Qt.ItemDataRole.UserRole, ("project", -1))
-        f = proj_item.font(0)
-        f.setBold(True)
-        proj_item.setFont(0, f)
-
-        for key, label in (("facade", "Facades"), ("section", "Sections"), ("plan", "Plans")):
-            item = QTreeWidgetItem(self, [label])
-            item.setData(0, Qt.ItemDataRole.UserRole, (key + "_root", -1))
-            item.setExpanded(True)
-            self._roots[key] = item
-
-    def populate(self, state: dict):
-        self._build_roots()
-        for i, sec in enumerate(state.get("facades", [])):
-            child = QTreeWidgetItem(self._roots["facade"], [sec["name"] or f"facade_{i+1}"])
-            child.setData(0, Qt.ItemDataRole.UserRole, ("facade", i))
-        for i, sec in enumerate(state.get("sections", [])):
-            child = QTreeWidgetItem(self._roots["section"], [sec["name"] or f"section_{i+1}"])
-            child.setData(0, Qt.ItemDataRole.UserRole, ("section", i))
-        for i, plan in enumerate(state.get("plans", [])):
-            child = QTreeWidgetItem(self._roots["plan"], [plan["name"] or f"plan_{i+1}"])
-            child.setData(0, Qt.ItemDataRole.UserRole, ("plan", i))
-        self._update_counts(state)
-        self.expandAll()
-
-    def _update_counts(self, state: dict):
-        self._roots["facade"].setText(0, f"Facades ({len(state.get('facades', []))})")
-        self._roots["section"].setText(0, f"Sections ({len(state.get('sections', []))})")
-        self._roots["plan"].setText(0, f"Plans ({len(state.get('plans', []))})")
-
-    def update_item_name(self, sec_type: str, index: int, name: str):
-        if sec_type in self._roots:
-            root = self._roots[sec_type]
-            if 0 <= index < root.childCount():
-                root.child(index).setText(0, name or f"{sec_type}_{index+1}")
-
-    def _on_change(self, current, _previous):
-        if current is None:
-            return
-        data = current.data(0, Qt.ItemDataRole.UserRole)
-        if data and not data[0].endswith("_root"):
-            self.item_selected.emit(data[0], data[1])
-
-    def selected_leaf(self) -> tuple[str, int] | None:
-        item = self.currentItem()
-        if item is None:
-            return None
-        data = item.data(0, Qt.ItemDataRole.UserRole)
-        if data and not data[0].endswith("_root"):
-            return data
-        return None
-
-
-# ── Run panel ─────────────────────────────────────────────────────────────────
-
-class RunPanel(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._proc: QProcess | None = None
-        self._toml_path: Path | None = None
-        self._selected: tuple[str, int] | None = None
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(4, 4, 4, 4)
-
-        btn_row = QHBoxLayout()
-        self.run_all_btn = QPushButton("Run All")
-        self.run_all_btn.setFixedHeight(28)
-        self.run_all_btn.clicked.connect(self._run_all)
-        btn_row.addWidget(self.run_all_btn)
-
-        self.run_sel_btn = QPushButton("Run Selected")
-        self.run_sel_btn.setFixedHeight(28)
-        self.run_sel_btn.setEnabled(False)
-        self.run_sel_btn.clicked.connect(self._run_selected)
-        btn_row.addWidget(self.run_sel_btn)
-
-        self.stop_btn = QPushButton("Stop")
-        self.stop_btn.setFixedHeight(28)
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self._stop)
-        btn_row.addWidget(self.stop_btn)
-
-        btn_row.addStretch()
-        outer.addLayout(btn_row)
-
-        self.log = QTextEdit()
-        self.log.setReadOnly(True)
-        mono = QFont("Monospace")
-        mono.setStyleHint(QFont.StyleHint.TypeWriter)
-        mono.setPointSize(9)
-        self.log.setFont(mono)
-        self.log.setMinimumHeight(120)
-        outer.addWidget(self.log)
-
-    def set_toml_path(self, path: Path):
-        self._toml_path = path
-
-    def set_selection(self, sec_type: str, index: int, name: str):
-        self._selected = (sec_type, index, name)
-        label = f"Run  {name}" if name else "Run Selected"
-        self.run_sel_btn.setText(label)
-        self.run_sel_btn.setEnabled(True)
-
-    def clear_selection(self):
-        self._selected = None
-        self.run_sel_btn.setText("Run Selected")
-        self.run_sel_btn.setEnabled(False)
-
-    def _run_all(self):
-        self._launch([])
-
-    def _run_selected(self):
-        if self._selected:
-            self._launch(["--only", self._selected[2]])
-
-    def _launch(self, extra_args: list[str]):
-        if self._toml_path is None:
-            return
-        if self._proc is not None and self._proc.state() != QProcess.ProcessState.NotRunning:
-            return
-        self.log.append(f"\n▶ cloud2section run {self._toml_path.name} {' '.join(extra_args)}")
-        self._proc = QProcess()
-        self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        self._proc.readyReadStandardOutput.connect(self._on_output)
-        self._proc.finished.connect(self._on_finished)
-        args = ["-m", "cloud2section", "run", str(self._toml_path)] + extra_args
-        self._proc.start(sys.executable, args)
-        self.run_all_btn.setEnabled(False)
-        self.run_sel_btn.setEnabled(False)
-        self.stop_btn.setEnabled(True)
-
-    def _on_output(self):
-        raw = bytes(self._proc.readAllStandardOutput()).decode("utf-8", errors="replace")
-        self.log.insertPlainText(raw)
-        self.log.ensureCursorVisible()
-
-    def _on_finished(self, exit_code: int, _status):
-        self.log.append(f"\n{'✓ Done' if exit_code == 0 else f'✗ Exited with code {exit_code}'}\n")
-        self.run_all_btn.setEnabled(True)
-        if self._selected:
-            self.run_sel_btn.setEnabled(True)
-        self.stop_btn.setEnabled(False)
-
-    def _stop(self):
-        if self._proc:
-            self._proc.kill()
-
-
-# ── Main window ───────────────────────────────────────────────────────────────
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self._toml_path: Path | None = None
-        self._state: dict = {}
+        self._toml_path: Optional[Path] = None
+        self._state: dict = _default_state()
         self._dirty = False
+        self._loader: Optional[CloudLoader] = None
+        self._canvas_items: dict[tuple, object] = {}
+        self._selected_key: Optional[tuple] = None
+        self._block_prop_signals = False
+        self._block_tree_signals = False
 
         self.setWindowTitle("cloud2section")
-        self.resize(900, 680)
-
+        self.resize(1400, 860)
         self._build_menu()
         self._build_ui()
         self._status = QStatusBar()
         self.setStatusBar(self._status)
-        QApplication.instance().statusBar_ref = self._status
 
     # ── menu ──────────────────────────────────────────────────────────────────
 
     def _build_menu(self):
         mb = self.menuBar()
-        file_menu = mb.addMenu("File")
 
-        act_new = QAction("New project…", self)
-        act_new.setShortcut(QKeySequence.StandardKey.New)
-        act_new.triggered.connect(self._new_project)
-        file_menu.addAction(act_new)
+        # File
+        fm = mb.addMenu("File")
+        for label, shortcut, slot in (
+            ("New project…",  QKeySequence.StandardKey.New,  self._new_project),
+            ("Open project…", QKeySequence.StandardKey.Open, self._open_project),
+            ("Save",          QKeySequence.StandardKey.Save, self._save),
+        ):
+            act = QAction(label, self); act.setShortcut(shortcut)
+            act.triggered.connect(slot); fm.addAction(act)
+        fm.addSeparator()
+        cloud_act = QAction("Open Cloud…", self)
+        cloud_act.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        cloud_act.triggered.connect(self._open_cloud_file)
+        fm.addAction(cloud_act)
+        fm.addSeparator()
+        qa = QAction("Quit", self); qa.setShortcut(QKeySequence.StandardKey.Quit)
+        qa.triggered.connect(self.close); fm.addAction(qa)
 
-        act_open = QAction("Open project…", self)
-        act_open.setShortcut(QKeySequence.StandardKey.Open)
-        act_open.triggered.connect(self._open_project)
-        file_menu.addAction(act_open)
+        # Process
+        pm = mb.addMenu("Process")
+        self._gen_all_act = QAction("Generate All", self)
+        self._gen_all_act.setShortcut(QKeySequence("Ctrl+R"))
+        self._gen_all_act.triggered.connect(self._generate_all)
+        pm.addAction(self._gen_all_act)
 
-        act_save = QAction("Save", self)
-        act_save.setShortcut(QKeySequence.StandardKey.Save)
-        act_save.triggered.connect(self._save)
-        file_menu.addAction(act_save)
+        self._gen_sel_act = QAction("Generate Selected", self)
+        self._gen_sel_act.setShortcut(QKeySequence("Ctrl+Shift+R"))
+        self._gen_sel_act.setEnabled(False)
+        self._gen_sel_act.triggered.connect(self._generate_selected)
+        pm.addAction(self._gen_sel_act)
 
-        file_menu.addSeparator()
-        act_quit = QAction("Quit", self)
-        act_quit.setShortcut(QKeySequence.StandardKey.Quit)
-        act_quit.triggered.connect(self.close)
-        file_menu.addAction(act_quit)
-
-    # ── UI layout ─────────────────────────────────────────────────────────────
+    # ── UI ────────────────────────────────────────────────────────────────────
 
     def _build_ui(self):
         central = QWidget()
         self.setCentralWidget(central)
-        main_layout = QVBoxLayout(central)
-        main_layout.setContentsMargins(4, 4, 4, 4)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(4, 4, 4, 4)
+        root.setSpacing(4)
 
-        # Top splitter: tree | form
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        h_split = QSplitter(Qt.Orientation.Horizontal)
 
-        # --- Left: tree + add/del buttons ---
-        left = QWidget()
-        left_lay = QVBoxLayout(left)
-        left_lay.setContentsMargins(0, 0, 0, 0)
-        self._tree = ProjectTree()
-        self._tree.item_selected.connect(self._on_tree_select)
-        left_lay.addWidget(self._tree)
+        # ── CENTRE: tab widget with canvases (tabs at bottom) ──────────────────
+        self._tabs = QTabWidget()
+        self._tabs.setTabPosition(QTabWidget.TabPosition.South)
+        self._top_canvas  = TopViewCanvas()
+        self._side_canvas = SideViewCanvas()
+        self._tabs.addTab(self._top_canvas,  "Facades && Sections")
+        self._tabs.addTab(self._side_canvas, "Plans")
+        self._tabs.currentChanged.connect(self._on_tab_changed)
+        h_split.addWidget(self._tabs)
 
-        btn_row = QHBoxLayout()
-        self._add_btn = QToolButton()
-        self._add_btn.setText("+ Add")
-        self._add_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        add_menu = QMenu(self._add_btn)
-        add_menu.addAction("Add Facade",  lambda: self._add_item("facade"))
-        add_menu.addAction("Add Section", lambda: self._add_item("section"))
-        add_menu.addAction("Add Plan",    lambda: self._add_item("plan"))
-        self._add_btn.setMenu(add_menu)
-        btn_row.addWidget(self._add_btn)
+        self._top_canvas.item_selected.connect(self._on_canvas_select)
+        self._side_canvas.item_selected.connect(self._on_canvas_select)
+        self._top_canvas.facade_draw_requested.connect(self._on_facade_drawn)
+        self._side_canvas.plan_draw_requested.connect(self._on_plan_drawn)
 
-        self._del_btn = QPushButton("− Delete")
-        self._del_btn.setEnabled(False)
-        self._del_btn.clicked.connect(self._delete_item)
-        btn_row.addWidget(self._del_btn)
-        left_lay.addLayout(btn_row)
+        # ── RIGHT panel ────────────────────────────────────────────────────────
+        right = QWidget()
+        right.setMinimumWidth(320)
+        right_lay = QVBoxLayout(right)
+        right_lay.setContentsMargins(4, 4, 4, 4)
+        right_lay.setSpacing(4)
 
-        splitter.addWidget(left)
+        # Cloud source label
+        self._cloud_lbl = QLabel("No cloud loaded")
+        self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
+        self._cloud_lbl.setWordWrap(True)
+        right_lay.addWidget(self._cloud_lbl)
 
-        # --- Right: stacked form ---
-        right_scroll = QScrollArea()
-        right_scroll.setWidgetResizable(True)
-        right_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-
-        self._stack = QStackedWidget()
-        right_scroll.setWidget(self._stack)
-
-        # Page 0: placeholder
-        placeholder = QLabel("Open a project or create a new one.\n\nFile → Open project…")
+        # ── Parameters section
+        right_lay.addWidget(_section_title("Parameters"))
+        self._props_stack = QStackedWidget()
+        placeholder = QLabel("Select a section\nor draw one on the canvas.")
         placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         placeholder.setStyleSheet("color: grey;")
-        self._stack.addWidget(placeholder)                             # index 0
+        self._props_stack.addWidget(placeholder)            # 0
+        self._facade_props  = FacadePropsWidget("facade")  # 1
+        self._section_props = FacadePropsWidget("section") # 2
+        self._plan_props    = PlanPropsWidget()             # 3
+        for w in (self._facade_props, self._section_props, self._plan_props):
+            self._props_stack.addWidget(w)
 
-        # Page 1: project settings
-        self._proj_form = ProjectSettingsForm(Path("."))
-        self._proj_form.changed.connect(self._mark_dirty)
-        scroll_proj = QScrollArea()
-        scroll_proj.setWidgetResizable(True)
-        scroll_proj.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll_proj.setWidget(self._proj_form)
-        self._stack.addWidget(scroll_proj)                             # index 1
+        self._facade_props.changed.connect(lambda: self._on_props_changed("facade"))
+        self._section_props.changed.connect(lambda: self._on_props_changed("section"))
+        self._plan_props.changed.connect(lambda: self._on_props_changed("plan"))
 
-        # Pages 2, 3, 4: facade / section / plan forms (created once, reused)
-        self._facade_form = FacadeSectionForm("facade")
-        self._facade_form.changed.connect(self._on_form_change)
-        scroll_fac = QScrollArea()
-        scroll_fac.setWidgetResizable(True)
-        scroll_fac.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll_fac.setWidget(self._facade_form)
-        self._stack.addWidget(scroll_fac)                              # index 2
+        params_scroll = QScrollArea()
+        params_scroll.setWidgetResizable(True)
+        params_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        params_scroll.setWidget(self._props_stack)
+        right_lay.addWidget(params_scroll, stretch=2)
 
-        self._section_form = FacadeSectionForm("section")
-        self._section_form.changed.connect(self._on_form_change)
-        scroll_sec = QScrollArea()
-        scroll_sec.setWidgetResizable(True)
-        scroll_sec.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll_sec.setWidget(self._section_form)
-        self._stack.addWidget(scroll_sec)                              # index 3
+        # ── Sections section
+        right_lay.addWidget(_section_title("Sections"))
+        self._tree = QTreeWidget()
+        self._tree.setHeaderHidden(True)
+        self._tree.currentItemChanged.connect(self._on_tree_select)
+        self._tree.itemDoubleClicked.connect(self._on_tree_double_click)
+        right_lay.addWidget(self._tree, stretch=3)
+        self._tree_roots: dict[str, QTreeWidgetItem] = {}
+        self._build_tree_roots()
 
-        self._plan_form = PlanForm()
-        self._plan_form.changed.connect(self._on_form_change)
-        scroll_pln = QScrollArea()
-        scroll_pln.setWidgetResizable(True)
-        scroll_pln.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll_pln.setWidget(self._plan_form)
-        self._stack.addWidget(scroll_pln)                              # index 4
+        # ── Context add/delete buttons (toggle on tab change)
+        self._btn_facade_grp = QWidget()
+        fg = QHBoxLayout(self._btn_facade_grp); fg.setContentsMargins(0,0,0,0); fg.setSpacing(3)
+        self._btn_add_facade  = QPushButton("+ Facade");  self._btn_add_facade.setFixedHeight(26)
+        self._btn_add_section = QPushButton("+ Section"); self._btn_add_section.setFixedHeight(26)
+        self._btn_del_fs      = QPushButton("-");         self._btn_del_fs.setFixedSize(28, 26)
+        fg.addWidget(self._btn_add_facade); fg.addWidget(self._btn_add_section)
+        fg.addStretch(); fg.addWidget(self._btn_del_fs)
+        self._btn_add_facade.clicked.connect(lambda: self._start_draw("facade"))
+        self._btn_add_section.clicked.connect(lambda: self._start_draw("section"))
+        self._btn_del_fs.clicked.connect(self._delete_selected_item)
 
-        splitter.addWidget(right_scroll)
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([200, 680])
+        self._btn_plan_grp = QWidget()
+        pg = QHBoxLayout(self._btn_plan_grp); pg.setContentsMargins(0,0,0,0); pg.setSpacing(3)
+        self._btn_add_plan = QPushButton("+ Plan"); self._btn_add_plan.setFixedHeight(26)
+        self._btn_del_plan = QPushButton("-");      self._btn_del_plan.setFixedSize(28, 26)
+        pg.addWidget(self._btn_add_plan)
+        pg.addStretch(); pg.addWidget(self._btn_del_plan)
+        self._btn_add_plan.clicked.connect(lambda: self._start_draw("plan"))
+        self._btn_del_plan.clicked.connect(self._delete_selected_item)
+        self._btn_plan_grp.setVisible(False)
 
-        main_layout.addWidget(splitter, stretch=1)
+        right_lay.addWidget(self._btn_facade_grp)
+        right_lay.addWidget(self._btn_plan_grp)
 
-        # Bottom: run panel
-        self._run_panel = RunPanel()
-        main_layout.addWidget(self._run_panel)
+        h_split.addWidget(right)
+        h_split.setStretchFactor(0, 1)
+        h_split.setStretchFactor(1, 0)
+        h_split.setSizes([1020, 340])
+        root.addWidget(h_split, stretch=1)
 
-        self._current_sel: tuple[str, int] | None = None
+        # ── BOTTOM: progress + log ─────────────────────────────────────────────
+        bottom = QWidget()
+        bl = QVBoxLayout(bottom)
+        bl.setContentsMargins(4, 0, 4, 4)
+        bl.setSpacing(3)
 
-    # ── tree interaction ──────────────────────────────────────────────────────
+        self._progress = QProgressBar()
+        self._progress.setRange(0, 100); self._progress.setFixedHeight(14)
+        self._progress.setVisible(False)
+        bl.addWidget(self._progress)
 
-    def _on_tree_select(self, sec_type: str, index: int):
-        # Flush current form data before switching
-        self._flush_form()
-        self._current_sel = (sec_type, index)
+        self._log = QTextEdit(); self._log.setReadOnly(True)
+        mono = QFont("Monospace"); mono.setStyleHint(QFont.StyleHint.TypeWriter); mono.setPointSize(9)
+        self._log.setFont(mono); self._log.setMaximumHeight(100)
+        bl.addWidget(self._log)
 
-        if sec_type == "project":
-            self._proj_form.load(self._state.get("project", {}))
-            self._stack.setCurrentIndex(1)
-            self._del_btn.setEnabled(False)
-            self._run_panel.clear_selection()
-            return
+        root.addWidget(bottom)
+        self._proc: Optional[QProcess] = None
 
-        self._del_btn.setEnabled(True)
-        if sec_type == "facade":
-            items = self._state.get("facades", [])
-            if 0 <= index < len(items):
-                self._facade_form.load(items[index])
-            self._stack.setCurrentIndex(2)
-            name = items[index]["name"] if 0 <= index < len(items) else ""
-            self._run_panel.set_selection(sec_type, index, name)
-        elif sec_type == "section":
-            items = self._state.get("sections", [])
-            if 0 <= index < len(items):
-                self._section_form.load(items[index])
-            self._stack.setCurrentIndex(3)
-            name = items[index]["name"] if 0 <= index < len(items) else ""
-            self._run_panel.set_selection(sec_type, index, name)
-        elif sec_type == "plan":
-            items = self._state.get("plans", [])
-            if 0 <= index < len(items):
-                self._plan_form.load(items[index])
-            self._stack.setCurrentIndex(4)
-            name = items[index]["name"] if 0 <= index < len(items) else ""
-            self._run_panel.set_selection(sec_type, index, name)
+    # ── tab change ────────────────────────────────────────────────────────────
 
-    def _flush_form(self):
-        """Write current form state back into _state before switching."""
-        if self._current_sel is None:
-            # Flush project form
-            if self._state.get("project") is not None:
-                self._state["project"] = self._proj_form.get_state()
-            return
-        sec_type, index = self._current_sel
-        if sec_type == "project":
-            self._state["project"] = self._proj_form.get_state()
-        elif sec_type == "facade":
-            items = self._state.setdefault("facades", [])
-            if 0 <= index < len(items):
-                items[index] = self._facade_form.get_state()
-        elif sec_type == "section":
-            items = self._state.setdefault("sections", [])
-            if 0 <= index < len(items):
-                items[index] = self._section_form.get_state()
-        elif sec_type == "plan":
-            items = self._state.setdefault("plans", [])
-            if 0 <= index < len(items):
-                items[index] = self._plan_form.get_state()
-
-    def _on_form_change(self):
-        """Called when any field in the active form changes."""
-        self._mark_dirty()
-        # Live-update tree item label if name changed
-        if self._current_sel is None:
-            return
-        sec_type, index = self._current_sel
-        if sec_type == "facade":
-            name = self._facade_form.name_edit.text()
-        elif sec_type == "section":
-            name = self._section_form.name_edit.text()
-        elif sec_type == "plan":
-            name = self._plan_form.name_edit.text()
+    def _on_tab_changed(self, index: int):
+        self._btn_facade_grp.setVisible(index == 0)
+        self._btn_plan_grp.setVisible(index == 1)
+        if index == 0:
+            self._top_canvas.fit_view()
         else:
+            self._side_canvas.fit_view()
+
+    # ── tree ──────────────────────────────────────────────────────────────────
+
+    def _build_tree_roots(self):
+        self._block_tree_signals = True
+        self._tree.clear()
+        self._tree_roots = {}
+        for key, label in (("facade","Facades"),("section","Sections"),("plan","Plans")):
+            item = QTreeWidgetItem(self._tree, [label])
+            item.setData(0, Qt.ItemDataRole.UserRole, (key + "_root", -1))
+            item.setExpanded(True)
+            f = item.font(0); f.setBold(True); item.setFont(0, f)
+            self._tree_roots[key] = item
+        self._block_tree_signals = False
+
+    def _populate_tree(self):
+        self._block_tree_signals = True
+        self._build_tree_roots()
+        for i, sec in enumerate(self._state.get("facades", [])):
+            ch = QTreeWidgetItem(self._tree_roots["facade"], [sec["name"] or f"facade_{i+1}"])
+            ch.setData(0, Qt.ItemDataRole.UserRole, ("facade", i))
+        for i, sec in enumerate(self._state.get("sections", [])):
+            ch = QTreeWidgetItem(self._tree_roots["section"], [sec["name"] or f"section_{i+1}"])
+            ch.setData(0, Qt.ItemDataRole.UserRole, ("section", i))
+        for i, plan in enumerate(self._state.get("plans", [])):
+            ch = QTreeWidgetItem(self._tree_roots["plan"], [plan["name"] or f"plan_{i+1}"])
+            ch.setData(0, Qt.ItemDataRole.UserRole, ("plan", i))
+        for key in ("facade","section","plan"):
+            n = len(self._state.get(key+"s", []))
+            lbl = {"facade":"Facades","section":"Sections","plan":"Plans"}[key]
+            self._tree_roots[key].setText(0, f"{lbl} ({n})")
+        self._tree.expandAll()
+        self._block_tree_signals = False
+
+    def _tree_select_item(self, sec_type: str, index: int):
+        root = self._tree_roots.get(sec_type)
+        if root and 0 <= index < root.childCount():
+            self._block_tree_signals = True
+            self._tree.setCurrentItem(root.child(index))
+            self._block_tree_signals = False
+
+    def _on_tree_select(self, current, _prev):
+        if self._block_tree_signals or current is None:
             return
-        self._tree.update_item_name(sec_type, index, name)
+        data = current.data(0, Qt.ItemDataRole.UserRole)
+        if not data or str(data[0]).endswith("_root"):
+            return
+        sec_type, index = data
+        self._select_item(sec_type, index, from_tree=True)
 
-    # ── add / delete ──────────────────────────────────────────────────────────
+    def _on_tree_double_click(self, item: QTreeWidgetItem, _col: int):
+        if self._block_tree_signals:
+            return
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not data or str(data[0]).endswith("_root"):
+            return
+        sec_type, index = data
+        items = self._state.get(sec_type + "s", [])
+        if not (0 <= index < len(items)):
+            return
+        current_name = items[index].get("name", "")
+        new_name, ok = QInputDialog.getText(
+            self, "Rename", f"Rename '{current_name}':", text=current_name
+        )
+        if ok and new_name.strip():
+            self._rename_item(sec_type, index, new_name.strip())
 
-    def _add_item(self, sec_type: str):
-        self._flush_form()
+    def _rename_item(self, sec_type: str, index: int, new_name: str):
+        items = self._state.get(sec_type + "s", [])
+        if not (0 <= index < len(items)):
+            return
+        items[index]["name"] = new_name
+        ci = self._canvas_items.get((sec_type, index))
+        if ci:
+            ci.set_name(new_name)
+        self._update_tree_label(sec_type, index, new_name)
+        if self._selected_key == (sec_type, index):
+            self._block_prop_signals = True
+            if sec_type == "facade":    self._facade_props.load(items[index])
+            elif sec_type == "section": self._section_props.load(items[index])
+            elif sec_type == "plan":    self._plan_props.load(items[index])
+            self._block_prop_signals = False
+        self._mark_dirty()
+
+    # ── canvas item management ────────────────────────────────────────────────
+
+    def _rebuild_canvas_items(self):
+        self._top_canvas.clear_items()
+        self._side_canvas.clear_items()
+        self._canvas_items.clear()
+        for i, sec in enumerate(self._state.get("facades", [])):
+            self._add_facade_canvas_item("facade", i, sec)
+        for i, sec in enumerate(self._state.get("sections", [])):
+            self._add_facade_canvas_item("section", i, sec)
+        for i, plan in enumerate(self._state.get("plans", [])):
+            self._add_plan_canvas_item(i, plan)
+
+    def _add_facade_canvas_item(self, sec_type: str, index: int, sec: dict):
+        w_front = sec.get("w_front") or (1.0 if sec_type == "facade" else 0.0)
+        w_back  = sec.get("w_back") or sec.get("slab_depth") or \
+                  self._state.get("project", {}).get("slab_depth", 0.10)
+        key = (sec_type, index)
+        item = self._top_canvas.add_facade_item(
+            p1=sec["p1"], p2=sec["p2"],
+            w_front=w_front, w_back=w_back,
+            name=sec["name"], sec_type=sec_type,
+            on_geometry_changed=lambda p1,p2,wf,wb,_k=key: self._canvas_geom_changed(_k,p1,p2,wf,wb),
+            on_selected=lambda _item,_k=key: self._select_item(_k[0],_k[1],from_canvas=True),
+            on_reverse=lambda _k=key: self._reverse_facade_direction(_k),
+        )
+        self._canvas_items[key] = item
+
+    def _add_plan_canvas_item(self, index: int, plan: dict):
+        key = ("plan", index)
+        item = self._side_canvas.add_plan_item(
+            z_bottom=plan["z_bottom"], z_top=plan["z_top"],
+            name=plan["name"],
+            on_geometry_changed=lambda zb,zt,_k=key: self._canvas_plan_changed(_k,zb,zt),
+            on_selected=lambda _item,_k=key: self._select_item(_k[0],_k[1],from_canvas=True),
+        )
+        self._canvas_items[key] = item
+
+    # ── selection ─────────────────────────────────────────────────────────────
+
+    def _select_item(self, sec_type: str, index: int,
+                     from_tree=False, from_canvas=False):
+        self._selected_key = (sec_type, index)
+
+        target_tab = 0 if sec_type in ("facade", "section") else 1
+        if self._tabs.currentIndex() != target_tab:
+            self._tabs.setCurrentIndex(target_tab)
+
+        for item in self._canvas_items.values():
+            item.set_selected(False)
+        ci = self._canvas_items.get((sec_type, index))
+        if ci:
+            ci.set_selected(True)
+
+        if not from_tree:
+            self._tree_select_item(sec_type, index)
+
+        self._block_prop_signals = True
+        key_s = sec_type + "s"
+        items = self._state.get(key_s, [])
+        name = items[index].get("name", "") if 0 <= index < len(items) else ""
+        if sec_type == "facade":
+            if 0 <= index < len(items): self._facade_props.load(items[index])
+            self._props_stack.setCurrentIndex(1)
+        elif sec_type == "section":
+            if 0 <= index < len(items): self._section_props.load(items[index])
+            self._props_stack.setCurrentIndex(2)
+        elif sec_type == "plan":
+            if 0 <= index < len(items): self._plan_props.load(items[index])
+            self._props_stack.setCurrentIndex(3)
+        self._block_prop_signals = False
+
+        self._gen_sel_act.setText(f"Generate {name}" if name else "Generate Selected")
+        self._gen_sel_act.setEnabled(True)
+
+    def _on_canvas_select(self, item):
+        for (sec_type, index), ci in self._canvas_items.items():
+            if ci is item:
+                self._select_item(sec_type, index, from_canvas=True)
+                return
+
+    # ── direction reverse ─────────────────────────────────────────────────────
+
+    def _reverse_facade_direction(self, key: tuple):
+        sec_type, index = key
+        items = self._state.get(sec_type + "s", [])
+        if not (0 <= index < len(items)):
+            return
+        sec = items[index]
+        sec["p1"], sec["p2"] = sec["p2"], sec["p1"]
+        ci = self._canvas_items.get(key)
+        if ci:
+            ci.set_geometry(sec["p1"], sec["p2"], ci.w_front, ci.w_back)
+        self._select_item(sec_type, index)
+        self._mark_dirty()
+
+    # ── canvas geometry callbacks ─────────────────────────────────────────────
+
+    def _canvas_geom_changed(self, key, p1, p2, w_front, w_back):
+        sec_type, index = key
+        items = self._state.get(sec_type + "s", [])
+        if not (0 <= index < len(items)):
+            return
+        items[index]["p1"] = list(p1)
+        items[index]["p2"] = list(p2)
+        items[index]["w_front"] = w_front
+        items[index]["w_back"]  = w_back
+        if self._selected_key == key:
+            self._block_prop_signals = True
+            form = self._facade_props if sec_type == "facade" else self._section_props
+            form.load(items[index])
+            self._block_prop_signals = False
+        self._mark_dirty()
+
+    def _canvas_plan_changed(self, key, z_bottom, z_top):
+        _, index = key
+        plans = self._state.get("plans", [])
+        if not (0 <= index < len(plans)):
+            return
+        plans[index]["z_bottom"] = z_bottom
+        plans[index]["z_top"]    = z_top
+        if self._selected_key == key:
+            self._block_prop_signals = True
+            self._plan_props.load(plans[index])
+            self._block_prop_signals = False
+        self._mark_dirty()
+
+    # ── properties callbacks ──────────────────────────────────────────────────
+
+    def _on_props_changed(self, sec_type: str):
+        if self._block_prop_signals or self._selected_key is None:
+            return
+        sel_type, index = self._selected_key
+        if sel_type != sec_type:
+            return
         if sec_type in ("facade", "section"):
-            new_item = {
-                "name": f"new_{sec_type}",
-                "p1": [0.0, 0.0], "p2": [1.0, 0.0],
-                "slab_depth": None, "w_front": None, "w_back": None,
-                "cell_size": None, "n_voxel_layers": None,
-                "render_mode": None, "point_size": None,
-            }
-            key = sec_type + "s"
-            self._state.setdefault(key, []).append(new_item)
-            index = len(self._state[key]) - 1
-        else:
-            new_item = {
-                "name": "new_plan", "z_bottom": 0.0, "z_top": 1.0,
-                "cell_size": None, "n_voxel_layers": None,
-                "render_mode": None, "point_size": None,
-            }
-            self._state.setdefault("plans", []).append(new_item)
-            index = len(self._state["plans"]) - 1
-
-        self._tree.populate(self._state)
+            items = self._state.get(sec_type + "s", [])
+            if not (0 <= index < len(items)):
+                return
+            form = self._facade_props if sec_type == "facade" else self._section_props
+            d = form.get_state()
+            items[index].update(d)
+            ci = self._canvas_items.get((sec_type, index))
+            if ci:
+                wf = d.get("w_front") or (1.0 if sec_type == "facade" else 0.0)
+                wb = d.get("w_back") or d.get("slab_depth") or \
+                     self._state.get("project", {}).get("slab_depth", 0.10)
+                ci.set_geometry(d["p1"], d["p2"], wf, wb)
+                ci.set_name(d["name"])
+                self._update_tree_label(sec_type, index, d["name"])
+        elif sec_type == "plan":
+            plans = self._state.get("plans", [])
+            if not (0 <= index < len(plans)):
+                return
+            d = self._plan_props.get_state()
+            plans[index].update(d)
+            ci = self._canvas_items.get(("plan", index))
+            if ci:
+                ci.set_geometry(d["z_bottom"], d["z_top"])
+                ci.set_name(d["name"])
+                self._update_tree_label("plan", index, d["name"])
         self._mark_dirty()
 
-        # Select the new item
-        root = self._tree._roots[sec_type]
-        child = root.child(index)
-        self._tree.setCurrentItem(child)
+    def _update_tree_label(self, sec_type: str, index: int, name: str):
+        root = self._tree_roots.get(sec_type)
+        if root and 0 <= index < root.childCount():
+            self._block_tree_signals = True
+            root.child(index).setText(0, name or f"{sec_type}_{index+1}")
+            self._block_tree_signals = False
 
-    def _delete_item(self):
-        sel = self._tree.selected_leaf()
-        if sel is None:
+    # ── delete ────────────────────────────────────────────────────────────────
+
+    def _delete_selected_item(self):
+        if self._selected_key is None:
             return
-        sec_type, index = sel
-        key = sec_type + "s"
-        items = self._state.get(key, [])
-        if 0 <= index < len(items):
-            name = items[index].get("name", "item")
-            reply = QMessageBox.question(
-                self, "Delete", f"Delete '{name}'?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-            )
-            if reply == QMessageBox.StandardButton.Yes:
-                items.pop(index)
-                self._current_sel = None
-                self._stack.setCurrentIndex(0)
-                self._del_btn.setEnabled(False)
-                self._run_panel.clear_selection()
-                self._tree.populate(self._state)
-                self._mark_dirty()
+        sec_type, index = self._selected_key
+        key_s = sec_type + "s"
+        items = self._state.get(key_s, [])
+        if not (0 <= index < len(items)):
+            return
+        name = items[index].get("name", "item")
+        if QMessageBox.question(
+            self, "Delete", f"Delete '{name}'?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        items.pop(index)
 
-    # ── dirty / save ──────────────────────────────────────────────────────────
+        canvas = self._top_canvas if sec_type != "plan" else self._side_canvas
+        ci = self._canvas_items.pop((sec_type, index), None)
+        if ci:
+            canvas.remove_item(ci)
+
+        new_items: dict = {}
+        for (st, idx), item in self._canvas_items.items():
+            if st == sec_type and idx > index:
+                new_items[(st, idx - 1)] = item
+            else:
+                new_items[(st, idx)] = item
+        self._canvas_items = new_items
+
+        self._selected_key = None
+        self._props_stack.setCurrentIndex(0)
+        self._gen_sel_act.setEnabled(False)
+        self._populate_tree()
+        self._mark_dirty()
+
+    # ── draw mode ─────────────────────────────────────────────────────────────
+
+    def _start_draw(self, mode: str):
+        if mode == "plan":
+            self._tabs.setCurrentIndex(1)
+            self._side_canvas.start_draw("plan")
+            self._status.showMessage("Drag in side view to define a plan band.", 4000)
+        else:
+            self._tabs.setCurrentIndex(0)
+            self._top_canvas.start_draw(mode)
+            self._status.showMessage(f"Drag in top view to draw a new {mode}.", 4000)
+
+    def _on_facade_drawn(self, mode: str, p1: list, p2: list):
+        sec_type = mode
+        # Defaults: facades use surface render, sections use xray
+        default_render = "surface" if sec_type == "facade" else "xray"
+        new_item = {
+            "name":           f"new_{sec_type}",
+            "p1":             p1, "p2": p2,
+            "w_front":        1.0 if sec_type == "facade" else 0.0,
+            "w_back":         None, "slab_depth": None, "cell_size": None,
+            "n_voxel_layers": None,
+            "render_mode":    default_render,
+            "point_size":     None,
+        }
+        self._state.setdefault(sec_type + "s", []).append(new_item)
+        index = len(self._state[sec_type + "s"]) - 1
+        self._add_facade_canvas_item(sec_type, index, new_item)
+        self._populate_tree()
+        self._mark_dirty()
+        self._select_item(sec_type, index)
+
+    def _on_plan_drawn(self, z_bottom: float, z_top: float):
+        new_plan = {
+            "name": "new_plan", "z_bottom": z_bottom, "z_top": z_top,
+            "cell_size": None, "n_voxel_layers": None,
+            "render_mode": "xray", "point_size": None,
+        }
+        self._state.setdefault("plans", []).append(new_plan)
+        index = len(self._state["plans"]) - 1
+        self._add_plan_canvas_item(index, new_plan)
+        self._populate_tree()
+        self._mark_dirty()
+        self._select_item("plan", index)
+
+    # ── cloud loading ──────────────────────────────────────────────────────────
+
+    def _open_cloud_file(self):
+        start_dir = str(self._toml_path.parent) if self._toml_path else str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open point cloud", start_dir,
+            "Point clouds (*.laz *.las *.e57);;All files (*)",
+        )
+        if not path:
+            return
+        las_path = Path(path)
+
+        # Warn if this differs from the cloud already stored in the project
+        proj = self._state.setdefault("project", _default_state()["project"])
+        current_las = proj.get("las_file", "")
+        if current_las:
+            try:
+                cur_abs = Path(current_las) if Path(current_las).is_absolute() else \
+                          (self._toml_path.parent / current_las if self._toml_path else Path(current_las))
+                if cur_abs.resolve() != las_path.resolve():
+                    reply = QMessageBox.warning(
+                        self, "Different cloud",
+                        f"Project is linked to:\n  {current_las}\n\n"
+                        f"You are loading:\n  {las_path.name}\n\n"
+                        "Continue and update the link?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    )
+                    if reply != QMessageBox.StandardButton.Yes:
+                        return
+            except Exception:
+                pass
+
+        try:
+            rel = las_path.relative_to(self._toml_path.parent)
+            proj["las_file"] = str(rel)
+        except (ValueError, AttributeError):
+            proj["las_file"] = str(las_path)
+        self._mark_dirty()
+        self._start_cloud_load(las_path)
+
+    def _start_cloud_load(self, las_path: Path):
+        if not las_path.exists():
+            QMessageBox.warning(self, "File not found", str(las_path))
+            return
+        self._cloud_lbl.setText(f"Loading {las_path.name}…")
+        self._cloud_lbl.setStyleSheet("color: #aaa; font-style: italic;")
+        self._progress.setRange(0, 100)
+        self._progress.setVisible(True); self._progress.setValue(0)
+        self._loader = CloudLoader(las_path)
+        self._loader.progress.connect(self._on_load_progress)
+        self._loader.ready.connect(lambda ti, tb, si, sb, _p=las_path:
+                                   self._on_load_ready(ti, tb, si, sb, _p))
+        self._loader.error.connect(lambda msg, _p=las_path:
+                                   self._on_load_error(msg, _p))
+        self._loader.start()
+
+    def _on_load_progress(self, pct: int, msg: str):
+        self._progress.setValue(pct)
+        self._status.showMessage(msg)
+
+    def _on_load_ready(self, top_img, top_bounds, side_img, side_bounds, las_path: Path):
+        self._progress.setVisible(False)
+        xu_min, xu_max, xv_min, xv_max = top_bounds
+        su_min, su_max, sv_min, sv_max = side_bounds
+        top_tf  = WorldTransform(xu_min, xu_max, xv_min, xv_max, top_img.width,  top_img.height)
+        side_tf = WorldTransform(su_min, su_max, sv_min, sv_max, side_img.width, side_img.height)
+        self._top_canvas.set_image(top_img,  top_tf)
+        self._side_canvas.set_image(side_img, side_tf)
+        self._rebuild_canvas_items()
+        self._cloud_lbl.setText(las_path.name)
+        self._cloud_lbl.setStyleSheet("color: #ccc; font-weight: bold;")
+        self._status.showMessage(f"Cloud loaded: {las_path.name}", 4000)
+
+    def _on_load_error(self, msg: str, las_path: Path):
+        self._progress.setVisible(False)
+        self._cloud_lbl.setText(f"Error loading {las_path.name}")
+        self._cloud_lbl.setStyleSheet("color: #e55; font-style: italic;")
+        QMessageBox.critical(self, "Cloud load error", msg)
+
+    # ── generate ──────────────────────────────────────────────────────────────
+
+    def _set_generating(self, generating: bool):
+        """Freeze/unfreeze the interface during generate."""
+        self._tabs.setEnabled(not generating)
+        self._props_stack.setEnabled(not generating)
+        self._tree.setEnabled(not generating)
+        self._btn_facade_grp.setEnabled(not generating)
+        self._btn_plan_grp.setEnabled(not generating)
+        self._gen_all_act.setEnabled(not generating)
+        self._gen_sel_act.setEnabled(not generating and self._selected_key is not None)
+
+    def _generate_all(self):
+        self._run_generate([])
+
+    def _generate_selected(self):
+        if self._selected_key is None:
+            return
+        st, idx = self._selected_key
+        items = self._state.get(st + "s", [])
+        if 0 <= idx < len(items):
+            name = items[idx].get("name", "")
+            if name:
+                self._run_generate(["--only", name])
+
+    def _run_generate(self, extra: list[str]):
+        if self._toml_path is None:
+            QMessageBox.warning(self, "No project", "Save the project first.")
+            return
+        if self._loader and self._loader.isRunning():
+            QMessageBox.warning(self, "Loading", "Wait for the cloud to finish loading.")
+            return
+        if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        self._save()
+        self._log.append(f"\n▶ cloud2section run {self._toml_path.name} {' '.join(extra)}")
+        self._proc = QProcess()
+        self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self._proc.readyReadStandardOutput.connect(self._on_proc_output)
+        self._proc.finished.connect(self._on_proc_done)
+        cli_bin = str(Path(sys.executable).parent / "cloud2section")
+        self._proc.start(cli_bin, ["run", str(self._toml_path)] + extra)
+        self._set_generating(True)
+        self._progress.setRange(0, 0)   # indeterminate bounce
+        self._progress.setVisible(True)
+
+    def _on_proc_output(self):
+        raw = bytes(self._proc.readAllStandardOutput()).decode("utf-8", errors="replace")
+        self._log.insertPlainText(raw)
+        self._log.ensureCursorVisible()
+
+    def _on_proc_done(self, code: int, _):
+        self._log.append(f"\n{'✓ Done' if code == 0 else f'✗ Exited {code}'}\n")
+        self._set_generating(False)
+        self._progress.setRange(0, 100)
+        self._progress.setVisible(False)
+
+    # ── save / open / new ─────────────────────────────────────────────────────
 
     def _mark_dirty(self):
         if not self._dirty:
@@ -1058,13 +1066,11 @@ class MainWindow(QMainWindow):
             self._update_title()
 
     def _update_title(self):
-        name = self._state.get("project", {}).get("name", "Untitled")
-        path = f" — {self._toml_path}" if self._toml_path else ""
-        dirty = " *" if self._dirty else ""
-        self.setWindowTitle(f"cloud2section — {name}{path}{dirty}")
+        name = self._state.get("project", {}).get("name", "") or "Untitled"
+        path_s = f" — {self._toml_path}" if self._toml_path else ""
+        self.setWindowTitle(f"cloud2section — {name}{path_s}{' *' if self._dirty else ''}")
 
     def _save(self):
-        self._flush_form()
         if self._toml_path is None:
             path, _ = QFileDialog.getSaveFileName(
                 self, "Save project", str(Path.home()), "TOML files (*.toml)"
@@ -1072,27 +1078,26 @@ class MainWindow(QMainWindow):
             if not path:
                 return
             self._toml_path = Path(path)
+        # Ensure project name is set so the FCMacro gets a proper filename
+        proj = self._state.setdefault("project", _default_state()["project"])
+        if not proj.get("name"):
+            proj["name"] = self._toml_path.stem
         _write_toml(self._state, self._toml_path)
-        self._run_panel.set_toml_path(self._toml_path)
         self._dirty = False
         self._update_title()
         self._status.showMessage(f"Saved {self._toml_path.name}", 3000)
 
-    # ── open / new project ────────────────────────────────────────────────────
-
     def _open_project(self):
         if self._dirty:
             r = QMessageBox.question(
-                self, "Unsaved changes", "Save before opening another project?",
-                QMessageBox.StandardButton.Save |
-                QMessageBox.StandardButton.Discard |
+                self, "Unsaved changes", "Save before opening?",
+                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard |
                 QMessageBox.StandardButton.Cancel,
             )
             if r == QMessageBox.StandardButton.Save:
                 self._save()
             elif r == QMessageBox.StandardButton.Cancel:
                 return
-
         path, _ = QFileDialog.getOpenFileName(
             self, "Open project", str(Path.home()), "TOML files (*.toml);;All files (*)"
         )
@@ -1108,23 +1113,34 @@ class MainWindow(QMainWindow):
         self._toml_path = path
         self._state = state
         self._dirty = False
-        self._current_sel = None
-
-        # Update proj form's toml_dir for relative path resolution
-        self._proj_form._toml_dir = path.parent
-
-        self._tree.populate(state)
-        self._stack.setCurrentIndex(0)
-        self._run_panel.set_toml_path(path)
+        self._selected_key = None
+        self._canvas_items.clear()
+        self._top_canvas.clear_items()
+        self._side_canvas.clear_items()
+        self._props_stack.setCurrentIndex(0)
+        self._gen_sel_act.setEnabled(False)
+        self._populate_tree()
         self._update_title()
-        self._status.showMessage(f"Opened {path.name}", 3000)
 
-        # Select project settings automatically
-        proj_item = self._tree.topLevelItem(0)
-        if proj_item:
-            self._tree.setCurrentItem(proj_item)
-            self._proj_form.load(self._state.get("project", {}))
-            self._stack.setCurrentIndex(1)
+        # Auto-load linked cloud
+        las_file = state["project"].get("las_file", "")
+        if las_file:
+            las_path = Path(las_file) if Path(las_file).is_absolute() else path.parent / las_file
+            if las_path.exists():
+                self._cloud_lbl.setText(f"{las_path.name}  (loading…)")
+                self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
+                self._start_cloud_load(las_path)
+            else:
+                self._cloud_lbl.setText(f"{Path(las_file).name}  (not found)")
+                self._cloud_lbl.setStyleSheet("color: #e55; font-style: italic;")
+                QMessageBox.warning(
+                    self, "Cloud not found",
+                    f"The point cloud linked to this project was not found:\n  {las_file}\n\n"
+                    "Use File → Open Cloud… to locate it."
+                )
+        else:
+            self._cloud_lbl.setText("No cloud loaded")
+            self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
 
     def _new_project(self):
         path, _ = QFileDialog.getSaveFileName(
@@ -1132,50 +1148,29 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        toml_path = Path(path)
-        self._toml_path = toml_path
-        self._state = {
-            "project": {
-                "name": toml_path.stem,
-                "las_file": "cloud/scan.e57",
-                "output_dir": "sections",
-                "cell_size": 0.005,
-                "slab_depth": 0.10,
-                "n_voxel_layers": 64,
-                "render_mode": "xray",
-                "point_size": 1,
-            },
-            "facades": [],
-            "sections": [],
-            "plans": [],
-        }
+        self._toml_path = Path(path)
+        self._state = _default_state()
+        self._state["project"]["name"] = self._toml_path.stem
         self._dirty = True
-        self._current_sel = None
-        self._proj_form._toml_dir = toml_path.parent
-        self._tree.populate(self._state)
-        self._stack.setCurrentIndex(0)
-        self._run_panel.set_toml_path(toml_path)
+        self._selected_key = None
+        self._canvas_items.clear()
+        self._top_canvas.clear_items()
+        self._side_canvas.clear_items()
+        self._props_stack.setCurrentIndex(0)
+        self._cloud_lbl.setText("No cloud loaded")
+        self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
+        self._populate_tree()
         self._update_title()
-
-        proj_item = self._tree.topLevelItem(0)
-        if proj_item:
-            self._tree.setCurrentItem(proj_item)
-            self._proj_form.load(self._state["project"])
-            self._stack.setCurrentIndex(1)
-
-    # ── close event ───────────────────────────────────────────────────────────
 
     def closeEvent(self, event):
         if self._dirty:
             r = QMessageBox.question(
                 self, "Unsaved changes", "Save before closing?",
-                QMessageBox.StandardButton.Save |
-                QMessageBox.StandardButton.Discard |
+                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard |
                 QMessageBox.StandardButton.Cancel,
             )
             if r == QMessageBox.StandardButton.Save:
-                self._save()
-                event.accept()
+                self._save(); event.accept()
             elif r == QMessageBox.StandardButton.Discard:
                 event.accept()
             else:
@@ -1184,22 +1179,17 @@ class MainWindow(QMainWindow):
             event.accept()
 
 
-# ── entry point ───────────────────────────────────────────────────────────────
+# ── entry point ────────────────────────────────────────────────────────────────
 
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("cloud2section")
-    app.statusBar_ref = None  # will be set by MainWindow
-
     win = MainWindow()
     win.show()
-
-    # If a TOML path was passed on the command line, open it
     if len(sys.argv) > 1:
         p = Path(sys.argv[1])
         if p.exists() and p.suffix == ".toml":
             win._load_file(p)
-
     sys.exit(app.exec())
 
 

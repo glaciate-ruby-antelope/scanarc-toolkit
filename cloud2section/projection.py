@@ -143,6 +143,42 @@ def generate_xray(
     return img, u_min, u_max, v_min, v_max
 
 
+def render_top_view(
+    points: np.ndarray,
+    cell_size: float = 0.02,
+    n_voxel_layers: int = 64,
+) -> tuple["Image.Image", float, float, float, float]:
+    """X-ray looking straight down (n_hat=Z). Returns (img, x_min, x_max, y_min, y_max)."""
+    origin = np.zeros(3)
+    u_hat  = np.array([1.0, 0.0, 0.0])
+    v_hat  = np.array([0.0, 1.0, 0.0])
+    n_hat  = np.array([0.0, 0.0, 1.0])
+    z_min  = float(points[:, 2].min())
+    z_max  = float(points[:, 2].max())
+    img, u_min, u_max, v_min, v_max = generate_xray(
+        points, origin, u_hat, v_hat, n_hat, cell_size, z_min, z_max, n_voxel_layers
+    )
+    return img, u_min, u_max, v_min, v_max
+
+
+def render_side_view(
+    points: np.ndarray,
+    cell_size: float = 0.02,
+    n_voxel_layers: int = 64,
+) -> tuple["Image.Image", float, float, float, float]:
+    """X-ray looking along +Y (n_hat=Y). Returns (img, x_min, x_max, z_min, z_max)."""
+    origin = np.zeros(3)
+    u_hat  = np.array([1.0, 0.0, 0.0])
+    v_hat  = np.array([0.0, 0.0, 1.0])
+    n_hat  = np.array([0.0, 1.0, 0.0])
+    y_min  = float(points[:, 1].min())
+    y_max  = float(points[:, 1].max())
+    img, u_min, u_max, v_min, v_max = generate_xray(
+        points, origin, u_hat, v_hat, n_hat, cell_size, y_min, y_max, n_voxel_layers
+    )
+    return img, u_min, u_max, v_min, v_max
+
+
 def generate_surface(
     points: np.ndarray,
     colors: np.ndarray | None,

@@ -10,7 +10,6 @@ Commands
 
 import json
 import math
-import shutil
 import sys
 from pathlib import Path
 
@@ -688,49 +687,3 @@ def ui(project_file: Path | None):
     gui_main()
 
 
-@main.command("install-cc-plugin")
-def install_cc_plugin():
-    """
-    Install the CloudCompare plugin to the correct location.
-
-    \b
-    Works with the Flatpak version of CloudCompare (org.cloudcompare.CloudCompare).
-    After installing, restart CloudCompare.
-    The plugin appears under: Plugins → Python → cloud2section
-    """
-    src = Path(__file__).parent / "cc_plugin"
-    if not src.exists():
-        click.echo(f"Plugin source not found: {src}", err=True)
-        raise SystemExit(1)
-
-    # Flatpak data dir; CC reads plugins-python from here
-    flatpak_data = (
-        Path.home()
-        / ".var/app/org.cloudcompare.CloudCompare/data"
-    )
-    dst = flatpak_data / "CC" / "cloudcompare" / "plugins-python" / "cloud2section"
-
-    # Also try the non-CC-prefixed path as fallback
-    dst_alt = flatpak_data / "cloudcompare" / "plugins-python" / "cloud2section"
-
-    try:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(str(src), str(dst), dirs_exist_ok=True)
-        click.echo(f"Installed to: {dst}")
-    except Exception as e:
-        click.echo(f"Primary path failed ({e}), trying alternative…")
-        try:
-            dst_alt.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(str(src), str(dst_alt), dirs_exist_ok=True)
-            click.echo(f"Installed to: {dst_alt}")
-        except Exception as e2:
-            click.echo(f"Installation failed: {e2}", err=True)
-            raise SystemExit(1)
-
-    click.echo()
-    click.echo("Restart CloudCompare, then:")
-    click.echo("  Plugins → Python → cloud2section")
-    click.echo()
-    click.echo("First run: expand Settings at the bottom of the panel and")
-    click.echo("  set the path to your cloud2section executable, e.g.:")
-    click.echo(f"  {sys.executable.replace('python', 'cloud2section')}")

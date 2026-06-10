@@ -32,9 +32,11 @@ cloud2section/          ← repo root (also used as a project here for testing)
 ├── cloud2section/      ← Python package
 │   ├── cli.py           entry point: cloud loading, section dispatch, probe/init/run/info
 │   ├── geometry.py      vertical plane from 2 XY picks, projection math
-│   ├── projection.py    vectorised voxel X-ray accumulation (numpy only)
+│   ├── projection.py    vectorised voxel X-ray + surface render (numpy only)
 │   ├── project.py       TOML loader + dataclasses (Project, SectionDef, PlanDef)
-│   └── freecad_macro.py .FCMacro generator (groups, image planes, alignment faces)
+│   ├── freecad_macro.py .FCMacro generator (groups, image planes, alignment faces)
+│   ├── gui.py           PyQt6 main window, TOML I/O, cloud loader thread
+│   └── canvas.py        QGraphicsView canvases + interactive items
 ├── example/
 │   └── example_project.toml
 └── TestProject/        ← live test project (not committed)
@@ -259,6 +261,75 @@ Plans: u=world X, v=world Y, n=world Z.
 - Image paths in macro: `os.path.normpath(os.path.join(_BASE, 'sections/EG.png'))`
 - Rotation for vertical planes: rot_z(alpha).multiply(rot_x(90))
   — tilts local Y from world Y to world Z, then spins to face correct direction
+
+## GUI architecture (gui.py + canvas.py)
+
+### Layout
+
+```
+MainWindow:
+  MenuBar: File | Process
+  QSplitter(Horizontal):
+    Left: QTabWidget (tabs at bottom, South position)
+      Tab 0 "Facades & Sections": TopViewCanvas (XY top-down X-ray)
+      Tab 1 "Plans":              SideViewCanvas (XZ elevation X-ray)
+    Right panel (min 320 px):
+      cloud name label
+      "Parameters" title + QScrollArea(QStackedWidget — props forms)
+      "Sections" title + QTreeWidget
+      Context buttons: [+Facade][+Section][-]  or  [+Plan][-]
+  Bottom: QProgressBar + QTextEdit log
+  StatusBar
+```
+
+### Menus
+
+- **File**: New project / Open project / Save / Open Cloud (Ctrl+Shift+O) / Quit
+- **Process**: Generate All (Ctrl+R) / Generate Selected (Ctrl+Shift+R)
+
+### Canvas items
+
+**`FacadeItem`** (in `TopViewCanvas`):
+- `sec_type="facade"`: line only (thick) + direction triangle + P1/P2 handles
+- `sec_type="section"`: rectangle with fill + all 4 handles (P1, P2, front, back)
+- Body drag (click+drag on item body, NOT a handle) translates P1+P2 together
+- Direction triangle (orange, z=12): click reverses P1/P2 → flips n_hat
+- On `set_selected(True)`: `setZValue(20)` to bring selected item on top of stack
+- Default render_mode: "surface" for facades, "xray" for sections
+
+**`PlanBandItem`** (in `SideViewCanvas`):
+- Horizontal band spanning full canvas width
+- Top/bottom handles; `set_selected` bumps to z=20
+
+**`DirectionTriangle`** (_SIZE=22 px):
+- Child of FacadeItem at z=12 (above handles at z=10)
+- Always clickable even when handles overlap it
+
+### Middle-mouse pan
+
+`_CloudCanvas` manually tracks `_pan_last: QPoint`. On middle-press/move/release,
+adjusts scroll bars directly. Does NOT use Qt's `ScrollHandDrag` mode (which only
+works with left button).
+
+### Freeze during generate
+
+`_set_generating(True/False)` disables tabs, props form, tree, and add buttons.
+Indeterminate progress bar (`setRange(0, 0)`) shown while subprocess runs.
+
+### Generate fix
+
+Uses `Path(sys.executable).parent / "cloud2section"` (the venv entry-point script),
+NOT `-m cloud2section` (no `__main__.py` exists).
+
+### FCMacro naming fix
+
+`_save()` sets `project["name"] = toml_path.stem` if name is empty, preventing the
+macro from being written as `.FCMacro` (hidden file).
+
+### Auto-load cloud on project open
+
+`_load_file()` resolves `las_file` relative to the TOML, checks existence, shows an
+error dialog if not found, starts `CloudLoader` automatically if file exists.
 
 ## Known issues / future work
 

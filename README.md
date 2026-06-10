@@ -256,43 +256,10 @@ right place.
 
 ---
 
-## CloudCompare plugin
-
-A docked panel lives inside CloudCompare — no separate window, no copy-pasting.
-
-### Install
-
-```bash
-cloud2section install-cc-plugin
-```
-
-Copies the plugin to the CloudCompare Flatpak data folder. Restart
-CloudCompare, then: **Plugins → Python → cloud2section**.
-
-First run: expand **Settings** at the bottom of the panel and set the path to
-your cloud2section executable (e.g. `/path/to/.venv/bin/cloud2section`).
-
-### What the panel does
-
-- **Browse / Load** — open a project TOML
-- **Section tree** — lists all Facades, Sections, Plans
-- **Pick P1/P2 in 3D view** — click to activate, then click two points in the
-  CloudCompare viewport; coordinates fill automatically (no console copy-paste)
-- **Save** — writes the updated coordinates back to the TOML
-- **Run All / Run Selected / Stop** — runs `cloud2section run` with real-time
-  log output
-
-### Requirements
-
-- CloudCompare installed as a Flatpak (`org.cloudcompare.CloudCompare`)
-- The PythonRuntime plugin must be present (it is in the standard Flatpak build)
-
----
-
 ## Standalone GUI
 
-A PyQt6 desktop editor is also available for full project management (creating
-new projects, editing all settings, adding/removing sections):
+A PyQt6 visual editor renders the cloud as interactive X-ray views where you
+draw and adjust section lines directly on the point cloud image.
 
 ```bash
 cloud2section ui [project.toml]
@@ -303,6 +270,45 @@ Install the optional dependency first:
 ```bash
 pip install 'cloud2section[gui]'
 ```
+
+### GUI layout
+
+```
+┌─────────────────────────────────────┬──────────────────────────────┐
+│  Top-down X-ray (Facades & Sections)│  Parameters                  │
+│  or XZ elevation (Plans)            │  (props form for selection)   │
+│                                     │                               │
+│  Draw section lines here,           │  Sections                     │
+│  drag to reposition                 │  (tree: Facades/Sections/     │
+│                                     │   Plans)                      │
+│                                     │  [+Facade][+Section][-]       │
+├─────────────────────────────────────┴──────────────────────────────┤
+│  ████████████████ progress    log output                            │
+└─────────────────────────────────────────────────────────────────────┘
+  [Facades & Sections] [Plans]   ← tabs at bottom
+```
+
+### Workflow
+
+1. **File → Open project** — opens a TOML; the linked cloud loads automatically.
+2. **File → Open Cloud** — load a different or new point cloud.
+3. **+ Facade / + Section / + Plan** — drag in the canvas to define.
+4. Click to select → adjust handles or edit parameters on the right.
+5. **Middle-mouse drag** to pan; **scroll wheel** to zoom.
+6. **Process → Generate All** (Ctrl+R) — saves TOML and runs the CLI.
+7. The FCMacro is written to the project folder; run it in FreeCAD.
+
+### Key interactions
+
+| Action | Effect |
+|--------|--------|
+| Click item | Select (brings to front, shows handles) |
+| Drag body | Move item (translate P1+P2) |
+| Drag handle | Move individual endpoint or depth edge |
+| Click orange triangle | Reverse facade direction (flip n_hat) |
+| Double-click tree item | Rename |
+| Middle-mouse drag | Pan viewport |
+| Scroll wheel | Zoom |
 
 ---
 
@@ -315,7 +321,6 @@ cloud2section run   <project.toml> --only <name> Process a single section
 cloud2section probe <project.toml> <name>        Diagnose a failing section
 cloud2section info  <project.toml>               Print project summary
 cloud2section ui    [project.toml]               Open standalone GUI editor
-cloud2section install-cc-plugin                  Install CloudCompare plugin
 ```
 
 ---
@@ -341,9 +346,6 @@ CloudCompare first (Edit > Crop).
 | PyQt6        | Standalone GUI (optional)   |
 
 No GDAL, no rasterio, no heavy system dependencies.
-
-The CloudCompare plugin uses PyQt5 and pycc, which are bundled inside the
-CloudCompare Flatpak — no additional install required.
 
 ---
 
