@@ -4,22 +4,20 @@ as Image::ImagePlane objects in a flat 2D drafting layout at Z=-10cm.
 
 All images are placed on the XY plane (top working plane) at Z=-100mm.
 
-Floor plans: at their real-world XY centre (same footprint as the cloud
-  coordinate system). Multiple plans are stacked (same XY, toggle visibility).
+Floor plans: at their real-world XY centre, stacked (toggle visibility).
 
-Facades and sections: laid out in a row below the plans. The V axis (height)
-  maps to Y so heights align across all verticals. Any orientation of the
-  original section plane is supported.
+Facades / sections — initial "unfolded" position:
+  Each facade/section is placed adjacent to its wall on the floor plan, as if
+  the vertical plane was "folded down" outward (in the n_hat direction) around
+  the floor-level pick line (P1–P2).  The image is correctly rotated to match
+  the wall angle for any section orientation.
 
-Each element group contains:
-  - Image::ImagePlane (flat, no rotation)
-  - Two orange Part::Feature crosses:
-      Plans:            BL and TR corners of the image extent (outside image)
-      Facades/sections: P1 and P2 crosses above the top edge at the pick
-                        positions — snap these to the P1/P2 positions on the
-                        floor plan to fold the element back into position.
+  Reference crosses P1/P2 sit at the world P1/P2 positions (on the wall line
+  at floor level Z=0) so the user can move a facade group to a staging row and
+  later fold it back by snapping the crosses to those same positions on the plan.
 
-A Z=0 reference line spans the full facade/section row.
+  A floor-level line (Z=0) is added to each facade/section group, tracing the
+  wall segment in the plan.
 """
 
 import json
@@ -27,12 +25,9 @@ import math
 from pathlib import Path
 
 
-# ── layout constants (mm) ────────────────────────────────────────────────────
-_Z_FLAT_MM         =  -100.0   # Z=-10cm for all flat images
-_CROSS_ARM_MM      =  1000.0   # half-length of each cross arm (100cm)
-_CROSS_OFFSET_MM   =   800.0   # gap from image edge to cross centre
-_GAP_BETWEEN_MM    =  1000.0   # gap between adjacent facade/section images
-_GAP_BELOW_PLAN_MM = 3000.0   # gap between plan bottom edge and facade top edge
+_Z_FLAT_MM       =  -100.0   # Z=-10 cm for all flat images
+_CROSS_ARM_MM    =  1000.0   # half-length of each cross arm (100 cm)
+_CROSS_OFFSET_MM =   800.0   # extra gap from plan image edge to plan-group cross
 
 
 _MACRO_HEADER = '''\
@@ -42,16 +37,15 @@ _MACRO_HEADER = '''\
 # Regenerate:  cloud2section run <project.toml>
 #
 # Workflow:
-#   All images are flat on the XY plane at Z=-10cm.
-#   Work in Top view (View > Standard Views > Top).
+#   All images are flat on the XY plane at Z=-10 cm.  Work in Top view.
 #
-#   Floor plans are at their real-world XY.
-#   Facades and sections are in a row below: same Y = same real-world elevation.
+#   Facades and sections start in their "unfolded" position — adjacent to
+#   their wall on the floor plan, rotated at the correct angle.
+#   P1/P2 orange crosses sit on the wall line at floor level.
 #
-#   Reference crosses P1/P2 (orange) mark the original pick positions.
-#   To fold a facade/section back to its wall position on the floor plan:
-#     snap P1 cross → P1 world position, P2 cross → P2 world position.
-#   The image will rotate and translate into the correct position.
+#   To move a facade to a staging row:  select the group and translate it.
+#   To fold it back:  snap its P1 cross to the P1 position on the plan and
+#     its P2 cross to P2 — FreeCAD will rotate and translate into place.
 
 import os
 import Part
@@ -71,7 +65,8 @@ def _upsert_group(name, label):
     return obj
 
 
-def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm, xsize_mm, ysize_mm):
+def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
+                  xsize_mm, ysize_mm, alpha_deg=0.0):
     if not os.path.isfile(filepath):
         FreeCAD.Console.PrintError(f"[cloud2section] Image not found: {filepath}\\n")
         return None
@@ -81,8 +76,8 @@ def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm, xsize_mm, ysize_mm):
     obj.ImageFile = filepath
     obj.XSize     = xsize_mm
     obj.YSize     = ysize_mm
-    obj.Placement = FreeCAD.Placement(
-        FreeCAD.Vector(cx_mm, cy_mm, cz_mm), FreeCAD.Rotation())
+    rot = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), alpha_deg)
+    obj.Placement = FreeCAD.Placement(FreeCAD.Vector(cx_mm, cy_mm, cz_mm), rot)
     try:
         obj.ViewObject.Transparency = 20
         obj.ViewObject.Selectable   = False
@@ -92,7 +87,7 @@ def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm, xsize_mm, ysize_mm):
 
 
 def _upsert_cross(name, cx_mm, cy_mm, cz_mm, arm_mm={arm}):
-    """Orange cross (+) marker at the given position."""
+    """Orange cross (+) marker."""
     e1 = Part.makeLine(
         FreeCAD.Vector(cx_mm - arm_mm, cy_mm, cz_mm),
         FreeCAD.Vector(cx_mm + arm_mm, cy_mm, cz_mm))
@@ -114,8 +109,8 @@ def _upsert_cross(name, cx_mm, cy_mm, cz_mm, arm_mm={arm}):
     return obj
 
 
-def _upsert_line(name, x1, y1, x2, y2, cz_mm, color=(0.2, 0.2, 0.8)):
-    """Thin coloured horizontal line between two XY positions."""
+def _upsert_line(name, x1, y1, x2, y2, cz_mm, color=(0.2, 0.4, 0.8), width=1.5):
+    """Coloured line between two XY positions."""
     obj = doc.getObject(name)
     if obj is None:
         obj = doc.addObject("Part::Feature", name)
@@ -125,7 +120,7 @@ def _upsert_line(name, x1, y1, x2, y2, cz_mm, color=(0.2, 0.2, 0.8)):
     obj.Label = name
     try:
         obj.ViewObject.LineColor = color
-        obj.ViewObject.LineWidth = 1.0
+        obj.ViewObject.LineWidth = width
     except Exception:
         pass
     return obj
@@ -148,8 +143,8 @@ except Exception:
     pass
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — {n} section(s) loaded.\\n"
-    "  All images flat on XY plane at Z=-10cm. Work in Top view.\\n"
-    "  Snap P1/P2 crosses to plan positions to fold elements back into place.\\n"
+    "  Facades/sections are in their initial unfolded position.\\n"
+    "  Snap P1/P2 crosses to plan positions to fold elements back.\\n"
 )
 '''
 
@@ -159,45 +154,11 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
     with open(metadata_path) as f:
         meta = json.load(f)
 
-    images    = meta["images"]
-    plans     = [img for img in images if img["type"] == "plan"]
-    verticals = [img for img in images if img["type"] in ("facade", "section")]
+    images = meta["images"]
+    plans  = [img for img in images if img["type"] == "plan"]
 
-    # ── flat layout positions ────────────────────────────────────────────────
-
-    # Plans: keep real-world XY, all at Z_FLAT
-    plan_flat = {p["name"]: (p["center_mm"][0], p["center_mm"][1]) for p in plans}
-
-    if plans:
-        y_plan_bottom = min(p["center_mm"][1] - p["ysize_mm"] / 2 for p in plans)
-        x_plan_center = sum(p["center_mm"][0] for p in plans) / len(plans)
-    else:
-        y_plan_bottom = 0.0
-        x_plan_center = 0.0
-
-    # Verticals: Y from real-world Z (mm), shifted below plans
-    if verticals:
-        z_top_max = max(v["center_mm"][2] + v["ysize_mm"] / 2 for v in verticals)
-        y_offset = y_plan_bottom - _GAP_BELOW_PLAN_MM - z_top_max
-    else:
-        y_offset = 0.0
-
-    # Centre the row under the plan centroid
-    total_w = (
-        sum(v["xsize_mm"] for v in verticals)
-        + _GAP_BETWEEN_MM * max(0, len(verticals) - 1)
-    )
-    x_start = x_plan_center - total_w / 2
-
-    vertical_flat = {}   # name → (cx_mm, cy_mm)
-    x_cur = x_start
-    for v in verticals:
-        cx = x_cur + v["xsize_mm"] / 2
-        cy = v["center_mm"][2] + y_offset   # real Z → flat Y (height-aligned)
-        vertical_flat[v["name"]] = (cx, cy)
-        x_cur += v["xsize_mm"] + _GAP_BETWEEN_MM
-
-    # Combined bounding box for all plans → shared cross positions so they overlap
+    # Combined bounding box for plan crosses → all plan groups share the same
+    # cross positions so they overlap perfectly when stacked
     if plans:
         all_px_min = min(p["center_mm"][0] - p["xsize_mm"] / 2 for p in plans)
         all_px_max = max(p["center_mm"][0] + p["xsize_mm"] / 2 for p in plans)
@@ -208,71 +169,113 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
     else:
         plan_bl = plan_tr = (0.0, 0.0)
 
-    # ── generate macro body ──────────────────────────────────────────────────
-
     header = _MACRO_HEADER.replace("{arm}", f"{_CROSS_ARM_MM:.1f}")
     lines  = [header]
 
     for item in images:
         is_plan = item["type"] == "plan"
-        fc   = item["fc_name"]
-        name = item["name"]
-        fp   = repr(str(Path(item["filepath"]).resolve()))
-        xs   = item["xsize_mm"]
-        ys   = item["ysize_mm"]
+        fc    = item["fc_name"]
+        name  = item["name"]
+        fp    = repr(str(Path(item["filepath"]).resolve()))
+        xs    = item["xsize_mm"]
+        ys    = item["ysize_mm"]
         label = f"{item['type'].capitalize()}: {name}"
-
-        if is_plan:
-            cx, cy = plan_flat[name]
-        else:
-            cx, cy = vertical_flat[name]
-        cz = _Z_FLAT_MM
 
         lines.append(f"# ── {item['type'].upper()}: {name}")
         lines.append(f"_grp = _upsert_group({repr(fc + '_grp')}, {repr(label)})")
-        lines.append(
-            f"_img = _upsert_plane({repr(fc)}, {fp}, "
-            f"{cx:.3f}, {cy:.3f}, {cz:.1f}, {xs:.3f}, {ys:.3f})"
-        )
 
         if is_plan:
-            # All plans share the same combined BL/TR → crosses overlap when stacked
+            # Plans: real-world XY centre, identity rotation
+            cx    = item["center_mm"][0]
+            cy    = item["center_mm"][1]
+            alpha = 0.0
+            lines.append(
+                f"_img = _upsert_plane({repr(fc)}, {fp}, "
+                f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
+                f"{xs:.3f}, {ys:.3f})"
+            )
+            # Crosses: combined BL and TR → identical for all plans
             c1x, c1y = plan_bl
             c2x, c2y = plan_tr
-        else:
-            # P1 and P2 crosses above the top edge at the actual pick positions.
-            # flat_x = cx + (u_world - center_u) * 1000
-            # P1 is at u=0 (origin = P1), P2 is at u=facade_length.
-            center_u_m = (item["u_min_m"] + item["u_max_m"]) / 2
-            p1, p2 = item["p1_xy"], item["p2_xy"]
-            facade_length_m = math.sqrt(
-                (p2[0] - p1[0]) ** 2 + (p2[1] - p1[1]) ** 2
+            lines.append(
+                f"_c1 = _upsert_cross({repr(fc + '_p1')}, "
+                f"{c1x:.3f}, {c1y:.3f}, {_Z_FLAT_MM:.1f})"
             )
-            c1x = cx + (0 - center_u_m) * 1000           # P1 end
-            c2x = cx + (facade_length_m - center_u_m) * 1000  # P2 end
-            c1y = c2y = cy + ys / 2 + _CROSS_OFFSET_MM   # above top edge
+            lines.append(
+                f"_c2 = _upsert_cross({repr(fc + '_p2')}, "
+                f"{c2x:.3f}, {c2y:.3f}, {_Z_FLAT_MM:.1f})"
+            )
+            lines.append(f"_add_to_group(_grp, _img, _c1, _c2)")
 
-        lines.append(
-            f"_c1 = _upsert_cross({repr(fc + '_p1')}, "
-            f"{c1x:.3f}, {c1y:.3f}, {cz:.1f})"
-        )
-        lines.append(
-            f"_c2 = _upsert_cross({repr(fc + '_p2')}, "
-            f"{c2x:.3f}, {c2y:.3f}, {cz:.1f})"
-        )
-        lines.append(f"_add_to_group(_grp, _img, _c1, _c2)")
-        lines.append("")
+        else:
+            # Facades/sections: "unfolded from roof" initial position
+            #
+            # Rotation by alpha_deg maps:  local +X → u_hat,  local +Y → −n_hat.
+            # So the image TOP (z_max rows = roof) ends up on the −n_hat side = the
+            # building wall side, adjacent to the floor plan.
+            # The image BOTTOM (z_min rows) extends outward in the n_hat direction.
+            #
+            # Center = p1 + u_center * u_hat + (ys_m/2) * n_hat
+            #   • image top  (−n_hat side): p1 + u_center * u_hat + 0      ← at wall
+            #   • image bottom (+n_hat side): p1 + u_center * u_hat + ys_m  ← outward
+            #
+            # P1/P2 orange crosses: at world P1/P2 positions = on the wall boundary
+            # in the floor plan, matching the hinge line.  Snap these back to fold
+            # the facade group into its correct position.
+            #
+            # Z=0 reference line: horizontal line at floor level (v=0).
+            # Distance from hinge = v_max_m (in the n_hat direction), so the line
+            # appears between the image top (roof hinge) and image bottom (scan min).
+            #
+            p1   = item["p1_xy"]      # [x1, y1] world metres
+            p2   = item["p2_xy"]
+            dx   = p2[0] - p1[0]
+            dy   = p2[1] - p1[1]
+            L    = math.sqrt(dx * dx + dy * dy)
+            ux, uy = dx / L, dy / L            # u_hat (along wall, P1→P2)
+            nx, ny = uy, -ux                   # n_hat = cross(u_hat, Z) (outward)
 
-    # Z=0 reference line across the full facade/section row
-    if verticals:
-        z0_y   = y_offset   # flat Y that corresponds to real-world Z=0
-        line_x1 = x_start - _GAP_BETWEEN_MM
-        line_x2 = x_start + total_w + _GAP_BETWEEN_MM
-        lines.append("# ── Z=0 reference line")
-        lines.append(
-            f"_upsert_line('c2s_z0_line', {line_x1:.3f}, {z0_y:.3f}, "
-            f"{line_x2:.3f}, {z0_y:.3f}, {_Z_FLAT_MM:.1f})"
-        )
+            p1xmm = p1[0] * 1000
+            p1ymm = p1[1] * 1000
+
+            # Image centre: (ys_m/2) outward from the roof-level hinge
+            ys_m = item["ysize_mm"] / 1000.0
+            cx   = item["center_mm"][0] + (ys_m / 2) * 1000 * nx
+            cy   = item["center_mm"][1] + (ys_m / 2) * 1000 * ny
+
+            alpha = item["alpha_deg"]
+
+            lines.append(
+                f"_img = _upsert_plane({repr(fc)}, {fp}, "
+                f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
+                f"{xs:.3f}, {ys:.3f}, {alpha:.4f})"
+            )
+
+            # P1 and P2 crosses at world P1/P2 positions (on wall / hinge line)
+            c1x, c1y = p1xmm, p1ymm
+            c2x, c2y = p2[0] * 1000, p2[1] * 1000
+            lines.append(
+                f"_c1 = _upsert_cross({repr(fc + '_p1')}, "
+                f"{c1x:.3f}, {c1y:.3f}, {_Z_FLAT_MM:.1f})"
+            )
+            lines.append(
+                f"_c2 = _upsert_cross({repr(fc + '_p2')}, "
+                f"{c2x:.3f}, {c2y:.3f}, {_Z_FLAT_MM:.1f})"
+            )
+
+            # Z=0 line at floor level (v=0): distance v_max_m outward from hinge
+            v_max_m = item["v_max_m"]
+            z0x1 = p1xmm + item["u_min_m"] * 1000 * ux + v_max_m * 1000 * nx
+            z0y1 = p1ymm + item["u_min_m"] * 1000 * uy + v_max_m * 1000 * ny
+            z0x2 = p1xmm + item["u_max_m"] * 1000 * ux + v_max_m * 1000 * nx
+            z0y2 = p1ymm + item["u_max_m"] * 1000 * uy + v_max_m * 1000 * ny
+            lines.append(
+                f"_z0 = _upsert_line({repr(fc + '_z0')}, "
+                f"{z0x1:.3f}, {z0y1:.3f}, {z0x2:.3f}, {z0y2:.3f}, "
+                f"{_Z_FLAT_MM:.1f})"
+            )
+            lines.append(f"_add_to_group(_grp, _img, _c1, _c2, _z0)")
+
         lines.append("")
 
     lines.append(_MACRO_FOOTER.format(n=len(images)))
