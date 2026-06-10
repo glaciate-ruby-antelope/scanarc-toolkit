@@ -26,7 +26,6 @@ column, not raw point count) + sqrt tone mapping. Matches PointCab output.
 
 ```
 cloud2section/          ← repo root (also used as a project here for testing)
-├── pyproject.toml
 ├── README.md
 ├── CLAUDE.md
 ├── cloud2section/      ← Python package
@@ -280,6 +279,22 @@ Plans: u=world X, v=world Y, n=world Z.
 - Rotation for vertical planes: rot_z(alpha).multiply(rot_x(90))
   — tilts local Y from world Y to world Z, then spins to face correct direction
 
+**`_PROXY_OFFSET_MM = 500.0`** — constant: working plane proxy is placed this far
+(500 mm) in front of the image centre. Used in `_wp_proxy_facade`.
+
+**`focalDistance` fix (v0.3.3)** — `_wp_proxy_facade` sets `focal_d = cam_d - _PROXY_OFFSET_MM`
+(camera-to-working-plane distance) rather than `cam_d` (camera-to-image distance).
+FreeCAD Draft's `getPoint()` returns the cursor position at `focalDistance` depth; if
+`focalDistance` points past the working plane the tiny quaternion imprecision is
+lever-arm magnified into a visible horizontal cursor offset. Setting it to the exact
+proxy depth eliminates this.
+
+**Visibility loop** — after all section items are created, the macro iterates every
+proxy, hides all other groups, calls `writeState()` to bake group visibility per proxy,
+then immediately restores `ViewData` (because `writeState()` may overwrite it). Finally
+all groups are made visible again. This lets double-clicking a proxy reveal only its
+own group.
+
 ## GUI architecture (gui.py + canvas.py)
 
 ### Layout
@@ -314,6 +329,17 @@ MainWindow:
 - Direction triangle (orange, z=12): click reverses P1/P2 → flips n_hat
 - On `set_selected(True)`: `setZValue(20)` to bring selected item on top of stack
 - Default render_mode: "surface" for facades, "xray" for sections
+- New sections default to `w_back=1.0` m so the back handle is immediately reachable
+
+**Shift+snap** (draw mode, `TopViewCanvas`):
+- Hold **Shift** while drawing a facade or section to constrain the line to horizontal
+  or vertical axis. Snaps to horizontal if `|dx| ≥ |dy|`, vertical otherwise.
+- Implemented in `_snap_end()` module-level helper (called from both `_finish_draw`
+  and `_update_draw_preview`); uses `QApplication.keyboardModifiers()`.
+
+**Delete key** (`MainWindow.keyPressEvent`):
+- Pressing **Delete** with a section selected calls `_delete_selected_item()` (same as
+  the "−" button), which shows a confirmation dialog before removing the item.
 
 **`PlanBandItem`** (in `SideViewCanvas`):
 - Horizontal band spanning full canvas width
@@ -359,18 +385,18 @@ error dialog if not found, starts `CloudLoader` automatically if file exists.
 
 ## Versioning
 
-`__version__` is set in `cloud2section/__init__.py` and `pyproject.toml`.
-Current: **0.3.0**
+`__version__` is set in `cloud2section/__init__.py`.
+Current: **0.3.3**
 
 ## Known issues / future work
 
-- **FreeCAD polyline offset bug** (unresolved): after running the macro, the
-  Draft polyline tool draws lines offset from the mouse cursor. Root cause is
-  unknown — suspected working plane state not fully reset. The macro now tries
-  both `WorkingPlane.get_working_plane().reset()` (FreeCAD 1.x) and
-  `FreeCAD.DraftWorkingPlane.reset()` (FreeCAD 0.20) at the end. If the bug
-  persists, manually reset the WP via Draft menu or double-click the world XY
-  proxy before drawing.
+- **FreeCAD polyline horizontal cursor offset** (v0.3.3 fix, test needed): after
+  using a proxy to set the working plane, the Draft polyline cursor was offset
+  horizontally. Root cause: `focalDistance` in ViewData pointed to the image centre
+  rather than the working plane, causing a lever-arm magnification of quaternion
+  rounding errors. Fixed in v0.3.3 by setting `focalDistance = cam_d - _PROXY_OFFSET_MM`
+  (camera-to-proxy distance). If the offset persists, manually reset the WP via
+  Draft menu or double-click the world XY proxy before drawing.
 - `--only` flag re-loads the full cloud; a bounding-box pre-filter would speed
   this up for large clouds with many spatially separated sections
 - Intensity channel not yet used as alternative X-ray accumulation source
