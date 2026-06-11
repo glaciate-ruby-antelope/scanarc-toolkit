@@ -67,8 +67,9 @@ MyProject/
     └── sections.json
 ```
 
-Move the whole folder and nothing breaks — the macro uses paths relative to
-its own location.
+The macro embeds **absolute image paths** resolved at generation time.
+Moving the project folder requires re-running `cloud2section run` to
+regenerate the macro with updated paths.
 
 ---
 
@@ -113,28 +114,44 @@ Output:
 
 1. Open FreeCAD (any document, or let the macro create one).
 2. **Macro > Macros... > My_House.FCMacro > Execute**.
-3. Image planes appear at their correct 3D positions, organised in folders.
-4. Use the **Draft workbench** to trace over the images.
+3. All images appear **flat on the XY plane at Z=−10 cm** in a 2D drafting layout:
+   - **Floor plans** at their real-world XY centre (stacked — toggle visibility).
+   - **Facades and sections** in a horizontal row below the plans, placed upright
+     (width along X, height along Y), all Z=0-aligned.
+4. A **blue horizontal line** marks Z=0 (world floor level) across the row.
+5. Use the **Draft workbench** to trace over the images.
 
-### 5. Draw over a facade or plan in FreeCAD
+### 5. Draw over a facade or section in FreeCAD
 
-Every section (facade, cut, and plan) gets a **working plane proxy** (`c2s_<name>_wp`):
-
-- **Facades / cut sections**: proxy is 500 mm in front of the facade. Double-click
-  to align the working plane and camera perpendicular to the facade.
-- **Plans**: proxy is at the plan elevation. Double-click for a top-down orthographic
-  view looking straight down.
-
-Drawing workflow:
-1. **Double-click the proxy** in the model tree or viewport.
-2. **Double-click the group folder** — activates it (shown bold).
-3. **Draw** — lines land inside the group, on the working plane.
+1. **Switch to Top view** — View > Standard Views > Top (or Numpad 2).
+2. **Double-click the group folder** in the model tree — activates it (shown bold).
+3. **Draw** with Draft tools — lines land inside the group at Z=0.
 4. **Double-click the document root** when done to deactivate the group.
 
-The image plane is click-through in the viewport (`Selectable = False`).
+The image plane is click-through (`Selectable = False`).
 Toggle visibility with Space after selecting it in the model tree.
 
-### 6. Adding a section later
+Heights align across all facades and sections: the Y coordinate in the flat
+layout equals real-world Z (plus a constant offset). A horizontal line at any
+window or slab height crosses all elements at the correct elevation.
+
+### 6. Folding a facade back to its plan position
+
+Each facade/section group contains two extra crosses for plan comparison:
+
+- **`fp1` / `fp2`** (orange, inside group) — the P1/P2 pick positions within
+  the row image, at floor level. These move with the group.
+- **`sp1` / `sp2`** (orange, standalone) — fixed markers at the real-world
+  P1/P2 XY positions, sitting on the building outline in the floor plan.
+
+To check alignment between a facade and the plan:
+1. Select the facade group.
+2. **Draft Move** — pick `fp1` as reference, pick `sp1` as destination.
+3. The group translates: the image moves near its wall on the plan (upright).
+4. Optionally rotate the group by `alpha_deg` around `sp1` for exact unfolded
+   alignment.
+
+### 7. Adding a section later
 
 1. Add an entry to the TOML.
 2. Re-run `cloud2section run My_House.toml`.
@@ -236,17 +253,29 @@ Use `point_size = 2` or `3` to fill pixel gaps in sparse scans.
 
 ## FreeCAD macro — what it creates
 
-For each section the macro creates an **App::DocumentObjectGroup** (folder) in
-the model tree containing:
+All images are placed **flat on the XY plane at Z=−10 cm**. Work in Top view.
 
-- **ImagePlane** (`c2s_<name>`) — the X-ray image at its correct 3D position,
-  20% transparent and non-selectable in the viewport (click-through).
-- **WorkingPlaneProxy** (`c2s_<name>_wp`) — a small Draft proxy positioned
-  500 mm in front of the facade. Double-click it to set the Draft working plane
-  and snap the camera perpendicular in one action. Drawn lines land at this
-  offset and are always visible in front of the image.
+**Floor plans** — at their real-world XY centre, stacked on top of each other.
+Each plan group contains:
+- **ImagePlane** (`c2s_<name>`) — 20% transparent, click-through.
+- **Cross p1** (`c2s_<name>_p1`) — orange cross at the plan bbox bottom-left.
+- **Cross p2** (`c2s_<name>_p2`) — orange cross at the plan bbox top-right.
 
-Plans get a folder and image plane only (top view with Numpad 2 is sufficient).
+**Facades and sections** — in a row below the plans, placed upright.
+Each group contains:
+- **ImagePlane** (`c2s_<name>`) — 20% transparent, click-through.
+- **Cross p1 / p2** — shared registration marks at the plan bounding-box corners
+  (identical across all plans and facades — global reference).
+- **Cross fp1 / fp2** — pick positions within the row image at floor level (Z=0).
+  Move with the group; use as fold-back handles (see workflow above).
+
+**Standalone (not in any group):**
+- **Cross sp1 / sp2** (`c2s_<name>_sp1/sp2`) — fixed markers at the real-world
+  P1/P2 XY positions for each facade/section, visible on the floor plan.
+- **Blue line** (`c2s__z0`) — horizontal reference at Z=0 across the full row.
+
+The macro is idempotent: re-running updates existing objects in place, adds new
+ones, never duplicates. Objects removed from the TOML must be deleted manually.
 
 ---
 
