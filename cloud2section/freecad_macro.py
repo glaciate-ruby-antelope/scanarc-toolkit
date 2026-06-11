@@ -31,6 +31,7 @@ the plan's crosses and the element snaps to the correct reference position.
 """
 
 import json
+import math
 from pathlib import Path
 
 
@@ -156,7 +157,10 @@ except Exception:
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — {n} section(s) loaded.\\n"
     "  Blue line = Z=0 (world floor level).\\n"
-    "  P1/P2 orange crosses are at the plan bounding-box corners (shared).\\n"
+    "  p1/p2  (in each group)  = plan bbox corners — global registration.\\n"
+    "  fp1/fp2 (in each group)  = pick positions within the row image.\\n"
+    "  sp1/sp2 (standalone)     = fixed world pick positions on the plan.\\n"
+    "  Fold-back: Draft Move, ref=fp1, dest=sp1 → image snaps to wall area.\\n"
 )
 '''
 
@@ -271,21 +275,44 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
             )
 
-            # Facade-specific P1′/P2′ at the real-world XY pick positions.
-            # These sit on the building outline in the floor plan (same XY as the
-            # CloudCompare picks).  Moving the facade group until fp1/fp2 realign
-            # with those plan positions folds the element back to its wall location.
-            p1_xy = item["p1_xy"]
-            p2_xy = item["p2_xy"]
+            # fp1/fp2: facade pick positions WITHIN the row image (move with group).
+            # In the row layout the image is upright (alpha=0): u maps to world X,
+            # v=0 (floor level) maps to y_zero.
+            # P1 is at u=0 → x = image_left + (0 − u_min_m) × 1000
+            # P2 is at u=L → x = image_left + (L − u_min_m) × 1000
+            # Both are at y_zero (Z=0 floor datum).
+            # These handles move with the group so snapping fp1→sp1 (see below)
+            # is a pure translation that repositions the element near its wall.
+            p1_xy   = item["p1_xy"]
+            p2_xy   = item["p2_xy"]
+            pick_L  = math.sqrt((p2_xy[0]-p1_xy[0])**2 + (p2_xy[1]-p1_xy[1])**2)
+            u_min_m = item["u_min_m"]
+            x_left  = cx - xs / 2
+            fp1_x   = x_left + (-u_min_m)          * 1000
+            fp2_x   = x_left + (pick_L - u_min_m)  * 1000
             lines.append(
                 f"_fp1 = _upsert_cross({repr(fc + '_fp1')}, "
-                f"{p1_xy[0]*1000:.3f}, {p1_xy[1]*1000:.3f}, {_Z_FLAT_MM:.1f})"
+                f"{fp1_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(
                 f"_fp2 = _upsert_cross({repr(fc + '_fp2')}, "
-                f"{p2_xy[0]*1000:.3f}, {p2_xy[1]*1000:.3f}, {_Z_FLAT_MM:.1f})"
+                f"{fp2_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(f"_add_to_group(_grp, _img, _c1, _c2, _fp1, _fp2)")
+
+            # sp1/sp2: STATIC world pick positions — NOT in the group, they stay
+            # fixed on the plan as snap targets.
+            # Workflow: select group → Draft Move → reference = fp1, target = sp1
+            #           → group translates; image appears near its wall (upright).
+            #           Then optionally Draft Rotate by alpha_deg for exact alignment.
+            lines.append(
+                f"_upsert_cross({repr(fc + '_sp1')}, "
+                f"{p1_xy[0]*1000:.3f}, {p1_xy[1]*1000:.3f}, {_Z_FLAT_MM:.1f})"
+            )
+            lines.append(
+                f"_upsert_cross({repr(fc + '_sp2')}, "
+                f"{p2_xy[0]*1000:.3f}, {p2_xy[1]*1000:.3f}, {_Z_FLAT_MM:.1f})"
+            )
 
         lines.append("")
 
