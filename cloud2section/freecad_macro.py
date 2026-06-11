@@ -237,26 +237,63 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         if is_plan:
             cx = item["center_mm"][0]
             cy = item["center_mm"][1]
+            lines.append(
+                f"_img = _upsert_plane({repr(fc)}, {fp}, "
+                f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
+                f"{xs:.3f}, {ys:.3f})"
+            )
+            # Shared P1 / P2 only — no facade-specific picks for plans
+            lines.append(
+                f"_c1 = _upsert_cross({repr(fc + '_p1')}, "
+                f"{p1x:.3f}, {p1y:.3f}, {_Z_FLAT_MM:.1f})"
+            )
+            lines.append(
+                f"_c2 = _upsert_cross({repr(fc + '_p2')}, "
+                f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
+            )
+            lines.append(f"_add_to_group(_grp, _img, _c1, _c2)")
+
         else:
             cx, cy = next(vert_iter)  # consume next row position
+            lines.append(
+                f"_img = _upsert_plane({repr(fc)}, {fp}, "
+                f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
+                f"{xs:.3f}, {ys:.3f})"
+                # alpha_deg=0 → width along world X, height along world Y (upright)
+            )
 
-        lines.append(
-            f"_img = _upsert_plane({repr(fc)}, {fp}, "
-            f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
-            f"{xs:.3f}, {ys:.3f})"
-            # alpha_deg=0 (default) → width along world X, height along world Y
-        )
+            # Shared P1 / P2 (plan bbox corners) — same as every other element
+            lines.append(
+                f"_c1 = _upsert_cross({repr(fc + '_p1')}, "
+                f"{p1x:.3f}, {p1y:.3f}, {_Z_FLAT_MM:.1f})"
+            )
+            lines.append(
+                f"_c2 = _upsert_cross({repr(fc + '_p2')}, "
+                f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
+            )
 
-        # Shared P1 (bottom-left) and P2 (top-right) for every group
-        lines.append(
-            f"_c1 = _upsert_cross({repr(fc + '_p1')}, "
-            f"{p1x:.3f}, {p1y:.3f}, {_Z_FLAT_MM:.1f})"
-        )
-        lines.append(
-            f"_c2 = _upsert_cross({repr(fc + '_p2')}, "
-            f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
-        )
-        lines.append(f"_add_to_group(_grp, _img, _c1, _c2)")
+            # Facade-specific P1′/P2′ at the actual pick positions in the row frame.
+            # In the facade local frame: P1 is at u=0, P2 is at u=L, both at v=0 (Z=0).
+            # After "rotating upright" into the row:
+            #   x = image_left_edge + (u − u_min_m) × 1000
+            #   y = y_zero   (Z=0 floor level)
+            p1_xy   = item["p1_xy"]
+            p2_xy   = item["p2_xy"]
+            pick_L  = math.sqrt((p2_xy[0]-p1_xy[0])**2 + (p2_xy[1]-p1_xy[1])**2)
+            u_min_m = item["u_min_m"]
+            x_left  = cx - xs / 2           # world X of image left edge
+            fp1_x   = x_left + (-u_min_m)       * 1000   # u=0
+            fp2_x   = x_left + (pick_L - u_min_m) * 1000  # u=L
+            lines.append(
+                f"_fp1 = _upsert_cross({repr(fc + '_fp1')}, "
+                f"{fp1_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
+            )
+            lines.append(
+                f"_fp2 = _upsert_cross({repr(fc + '_fp2')}, "
+                f"{fp2_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
+            )
+            lines.append(f"_add_to_group(_grp, _img, _c1, _c2, _fp1, _fp2)")
+
         lines.append("")
 
     # Global Z=0 reference line (not in any group — stays fixed as global datum)
