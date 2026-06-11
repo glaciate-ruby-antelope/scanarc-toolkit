@@ -31,7 +31,6 @@ the plan's crosses and the element snaps to the correct reference position.
 """
 
 import json
-import math
 from pathlib import Path
 
 
@@ -272,25 +271,19 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
             )
 
-            # Facade-specific P1′/P2′ at the actual pick positions in the row frame.
-            # In the facade local frame: P1 is at u=0, P2 is at u=L, both at v=0 (Z=0).
-            # After "rotating upright" into the row:
-            #   x = image_left_edge + (u − u_min_m) × 1000
-            #   y = y_zero   (Z=0 floor level)
-            p1_xy   = item["p1_xy"]
-            p2_xy   = item["p2_xy"]
-            pick_L  = math.sqrt((p2_xy[0]-p1_xy[0])**2 + (p2_xy[1]-p1_xy[1])**2)
-            u_min_m = item["u_min_m"]
-            x_left  = cx - xs / 2           # world X of image left edge
-            fp1_x   = x_left + (-u_min_m)       * 1000   # u=0
-            fp2_x   = x_left + (pick_L - u_min_m) * 1000  # u=L
+            # Facade-specific P1′/P2′ at the real-world XY pick positions.
+            # These sit on the building outline in the floor plan (same XY as the
+            # CloudCompare picks).  Moving the facade group until fp1/fp2 realign
+            # with those plan positions folds the element back to its wall location.
+            p1_xy = item["p1_xy"]
+            p2_xy = item["p2_xy"]
             lines.append(
                 f"_fp1 = _upsert_cross({repr(fc + '_fp1')}, "
-                f"{fp1_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
+                f"{p1_xy[0]*1000:.3f}, {p1_xy[1]*1000:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(
                 f"_fp2 = _upsert_cross({repr(fc + '_fp2')}, "
-                f"{fp2_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
+                f"{p2_xy[0]*1000:.3f}, {p2_xy[1]*1000:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(f"_add_to_group(_grp, _img, _c1, _c2, _fp1, _fp2)")
 
