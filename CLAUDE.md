@@ -182,25 +182,30 @@ All images are imported **flat on the XY plane at Z = -10 cm** (Z = -100 mm).
 The macro finishes by calling `viewTop()` + ViewFit so FreeCAD opens in top view.
 
 **Layout in the flat plane:**
-- **Floor plans**: placed at their real-world XY centre (same footprint as the cloud
-  coordinate system). Multiple plans at different elevations are stacked (same XY,
-  toggle visibility to switch between floors).
-- **Facades and sections**: laid out in a row below the plans (lower Y). They are
-  bottom-aligned so that the Y coordinate in the flat layout corresponds directly to
-  real-world elevation (Z). A horizontal line drawn at the same Y on any facade or
-  section represents the same real-world height.
+- **Floor plans**: placed at their real-world XY centre. Multiple floors stacked (toggle visibility).
+- **Facades and sections**: row ABOVE the plans. Floor (Z=0) at the bottom, ceiling at the top.
+  Same Y coordinate = same real-world elevation across every image.
+  A blue reference line marks y_zero (Z=0) across the full row.
 
 Per section (facade, section cut, or plan):
-- `App::DocumentObjectGroup` (`c2s_<name>_grp`, label "Facade: nord" etc.)
-  - `Image::ImagePlane` (`c2s_<name>`) — 20% transparent, non-selectable in viewport
-  - `Part::Feature` cross `c2s_<name>_p1` — orange + marker at the P1 end
-  - `Part::Feature` cross `c2s_<name>_p2` — orange + marker at the P2 end
+- `App::DocumentObjectGroup` (`c2s_<name>_grp`)
+  - `Image::ImagePlane` (`c2s_<name>`) — fully opaque, non-selectable in viewport
+  - `Part::Feature` cross `c2s_<name>_p1` — black + at plan bbox bottom-left (shared registration)
+  - `Part::Feature` cross `c2s_<name>_p2` — black + at plan bbox top-right (shared registration)
 
-Cross positions:
-- **Plans**: to the left and right of the image, vertically centred (outside cloud bounds)
-- **Facades/sections**: above the top edge of the image, at the left and right ends
-  (between the facade image and the plan area above). Moving the facade group until
-  its crosses align with the wall on the plan image repositions it for reference.
+**Datum-pair system** — group `c2s_datums_grp` (toggle on/off):
+- Sub-group `c2s_plan_dat_grp`: for each facade/section, two datums on the floor plan at the
+  section-line endpoints (P1/P2 world XY). Orange "+" = A (P1 side), blue "×" = B (P2 side).
+- Sub-group `c2s_tgt_dat_grp`: matching datums above each facade/section image, at the row X
+  projection of P1/P2 lifted by `_DATUM_CLEARANCE_MM` above the image top.
+- Both sides use the same transform T — the same X calculation as the image placement.
+- Centre of each datum is a snappable FreeCAD vertex.
+
+**Workflow — align plan to a facade:**
+1. Copy the plan group (Ctrl+D → Duplicate).
+2. Draft Move: snap plan-copy datum-A onto the facade's target datum-A.
+3. Draft Rotate around A: snap plan-copy datum-B onto the facade's target datum-B.
+4. The plan lands correctly oriented next to the facade.
 
 The macro is idempotent: re-running updates existing objects in place, adds new
 ones, never duplicates. Objects removed from TOML must be deleted manually.
@@ -210,15 +215,20 @@ ones, never duplicates. Objects removed from TOML must be deleted manually.
 Helpers in the generated macro:
 - `_upsert_group(name, label)` — document object group
 - `_upsert_plane(name, filepath, cx, cy, cz, xsize, ysize)` — image plane (flat, no rotation)
-- `_upsert_cross(name, cx, cy, cz, arm_mm)` — Part::Feature compound of two perpendicular edges
+- `_upsert_cross(name, cx, cy, cz, arm_mm)` — black + cross (shared bbox registration)
+- `_upsert_datum_a(name, label, cx, cy, cz, arm_mm)` — orange + datum (snappable centre vertex)
+- `_upsert_datum_b(name, label, cx, cy, cz, arm_mm)` — blue × datum (snappable centre vertex)
+- `_upsert_line(name, x1, y1, x2, y2, cz, color, width)` — coloured line (Z=0 reference)
 - `_add_to_group(group, *objs)` — adds objects to their group
 
 Layout constants in `freecad_macro.py` (generator side, not in generated code):
 - `_Z_FLAT_MM = -100.0` — Z elevation of all images
-- `_CROSS_ARM_MM = 150.0` — half-length of each cross arm
-- `_CROSS_OFFSET_MM = 400.0` — gap from image edge to cross centre
+- `_CROSS_ARM_MM = 1000.0` — half-length of bbox registration crosses
+- `_CROSS_OFFSET_MM = 800.0` — gap from plan bbox to cross centre
 - `_GAP_BETWEEN_MM = 1000.0` — horizontal gap between adjacent facade/section images
-- `_GAP_BELOW_PLAN_MM = 3000.0` — vertical gap between plan bottom and facade top
+- `_GAP_PLAN_MM = 3000.0` — vertical gap: plan top → bottom of facade row
+- `_DATUM_ARM_MM = 500.0` — half-arm of datum markers
+- `_DATUM_CLEARANCE_MM = 800.0` — gap above image top to target datum centre
 
 ## FreeCAD drawing workflow
 
