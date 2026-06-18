@@ -19,30 +19,24 @@ A blue reference line marks y_zero (floor level) across the full row.
 
 Datum-pair system
 -----------------
-For each facade/section a datum pair is generated using a single transform T:
+Every image group contains exactly two datum objects:
 
-  source points  → P1 and P2 (the section-line endpoints in plan space)
-  plan-side A/B  → T⁻¹: placed at P1/P2 world XY on the floor plan
-  target A/B     → T: placed at the row X projection of P1/P2,
-                   lifted by _DATUM_CLEARANCE_MM above the image top
+  datum A  — black "+"  with a snappable centre vertex
+  datum B  — black "×"  with a snappable centre vertex
 
-Both sides of every pair use the same transform — never separate logic.
+For facade/section groups:
+  A and B are placed above the image top (+ _DATUM_CLEARANCE_MM), at the
+  row X positions of the section-line endpoints P1 and P2.
 
-Markers:
-  datum-A (P1 side): orange "+"  with a snappable centre vertex
-  datum-B (P2 side): blue   "×"  with a snappable centre vertex
+For plan groups:
+  A and B are placed at the section-line endpoints P1 and P2 in world XY
+  (one datum pair per facade/section inside the plan group).
 
-All datums live in group  c2s_datums_grp  ("Datums [toggle]").
-  Sub-group c2s_plan_dat_grp  holds all plan-side datums.
-  Sub-group c2s_tgt_dat_grp   holds all target datums.
-
-Workflow — align a plan copy to a facade/section:
+Workflow — align a plan copy to a facade/section (e.g. "nord"):
   1. Select the plan group → Duplicate (Ctrl+D in FreeCAD).
-  2. Expand c2s_datums_grp → find the sub-pair for that view
-     (e.g. "Plan→nord A" and "Plan→nord B").
-  3. Draft Move: snap plan-copy A onto target A.
-  4. Draft Rotate around A: snap plan-copy B onto target B.
-  5. The plan copy is now correctly oriented — the view's wall side is parallel.
+  2. Draft Move: snap plan-copy datum "nord A" onto the nord group's datum A.
+  3. Draft Rotate around that point: snap plan-copy datum "nord B" onto nord B.
+  4. The plan copy is correctly oriented next to the facade.
 """
 
 import json
@@ -66,17 +60,18 @@ _MACRO_HEADER = '''\
 # Regenerate:  cloud2section run <project.toml>
 #
 # Layout:
-#   Plans: stacked at real-world XY, P1=bottom-left, P2=top-right.
-#   Facades/sections: row above plans; floor (Z=0) is at the bottom of the row.
-#   p1/p2 = plan bbox corners (shared by all groups).
-#   Datums group: plan-side A/B (world XY on plan) + target A/B (above each image).
+#   Plans: stacked at real-world XY.
+#   Facades/sections: row above plans; floor (Z=0) at bottom, ceiling at top.
+#   p1/p2 = shared plan-bbox registration crosses (all groups).
+#   Each group has two black datums: A (+) and B (×), snappable centre vertex.
+#     Plan groups: one A+B pair per facade/section, at section-line world XY.
+#     Facade/section groups: A+B above the image at the section-line row X.
 #
-# Workflow:
-#   1. All images are flat on the XY plane at Z=-10 cm.  Work in Top view.
-#   2. Double-click a group to activate it, then trace with Draft tools.
-#   3. Blue line = Z=0 floor datum across the row.
-#   4. Align plan to a facade: copy plan group, Move snap A onto target-A,
-#      then Rotate snap B onto target-B.  Plan lands next to the facade.
+# Workflow — align plan copy to a facade:
+#   1. Copy the plan group (Ctrl+D).
+#   2. Draft Move: snap plan "FW A" onto FW group's datum A.
+#   3. Draft Rotate: snap plan "FW B" onto FW group's datum B.
+#   4. Plan copy is correctly oriented next to the facade.
 
 import os
 import Part
@@ -158,7 +153,7 @@ def _upsert_line(name, x1, y1, x2, y2, cz_mm, color=(0.2, 0.4, 0.8), width=2.0):
 
 
 def _upsert_datum_a(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_arm}):
-    """Orange '+' datum — centre IS a vertex (snappable). P1/A side."""
+    """Black '+' datum — centre IS a vertex (snappable). Point A."""
     c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
     edges = [
         Part.makeLine(FreeCAD.Vector(cx_mm - arm_mm, cy_mm, cz_mm), c),
@@ -172,7 +167,7 @@ def _upsert_datum_a(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_arm}):
     obj.Shape = Part.Compound(edges)
     obj.Label = label
     try:
-        obj.ViewObject.LineColor = (1.0, 0.45, 0.0)
+        obj.ViewObject.LineColor = (0.0, 0.0, 0.0)
         obj.ViewObject.LineWidth = 3.0
     except Exception:
         pass
@@ -180,7 +175,7 @@ def _upsert_datum_a(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_arm}):
 
 
 def _upsert_datum_b(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_arm}):
-    """Blue '×' datum — centre IS a vertex (snappable). P2/B side."""
+    """Black '×' datum — centre IS a vertex (snappable). Point B."""
     a = arm_mm * 0.7071
     c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
     edges = [
@@ -195,7 +190,7 @@ def _upsert_datum_b(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_arm}):
     obj.Shape = Part.Compound(edges)
     obj.Label = label
     try:
-        obj.ViewObject.LineColor = (0.0, 0.3, 0.8)
+        obj.ViewObject.LineColor = (0.0, 0.0, 0.0)
         obj.ViewObject.LineWidth = 3.0
     except Exception:
         pass
@@ -219,12 +214,11 @@ except Exception:
     pass
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — {n} section(s) loaded.\\n"
-    "  Blue line  = Z=0 floor datum across the elevation/section row.\\n"
-    "  p1/p2      = plan bbox corners in every group (shared registration).\\n"
-    "  Datums group:\\n"
-    "    Plan-side A (orange +) and B (blue x) at P1/P2 on the floor plan.\\n"
-    "    Target    A (orange +) and B (blue x) above each facade/section.\\n"
-    "  Align plan to facade: copy plan group, Move A→A, then Rotate B→B.\\n"
+    "  Blue line = Z=0 floor level across the elevation/section row.\\n"
+    "  Datums (black + and ×, snappable centre):\\n"
+    "    Plan groups:          one A+B pair per facade, at section-line world XY.\\n"
+    "    Facade/section groups: A+B above image at section-line row position.\\n"
+    "  Align: copy plan group → Move A→A → Rotate B→B.\\n"
 )
 '''
 
@@ -316,7 +310,6 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
                 f"{xs:.3f}, {ys:.3f})"
             )
-            # Shared P1 / P2 only — no facade-specific picks for plans
             lines.append(
                 f"_c1 = _upsert_cross({repr(fc + '_p1')}, "
                 f"{p1x:.3f}, {p1y:.3f}, {_Z_FLAT_MM:.1f})"
@@ -326,6 +319,24 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(f"_add_to_group(_grp, _img, _c1, _c2)")
+            # One datum pair per facade/section — at section-line world XY.
+            # Copy this plan group; snap "FW A/B" to the FW facade's A/B.
+            for v in verticals:
+                vfc   = v["fc_name"]
+                vname = v["name"].replace("'", "")
+                p1xw  = v["p1_xy"][0] * 1000
+                p1yw  = v["p1_xy"][1] * 1000
+                p2xw  = v["p2_xy"][0] * 1000
+                p2yw  = v["p2_xy"][1] * 1000
+                lines.append(
+                    f"_da = _upsert_datum_a({repr(fc + '_' + vfc + '_da')}, "
+                    f"{repr(vname + ' A')}, {p1xw:.3f}, {p1yw:.3f}, {_Z_FLAT_MM:.1f})"
+                )
+                lines.append(
+                    f"_db = _upsert_datum_b({repr(fc + '_' + vfc + '_db')}, "
+                    f"{repr(vname + ' B')}, {p2xw:.3f}, {p2yw:.3f}, {_Z_FLAT_MM:.1f})"
+                )
+                lines.append("_add_to_group(_grp, _da, _db)")
 
         else:
             cx, cy = next(vert_iter)  # consume next row position
@@ -333,10 +344,7 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"_img = _upsert_plane({repr(fc)}, {fp}, "
                 f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
                 f"{xs:.3f}, {ys:.3f})"
-                # alpha_deg=0 → width along world X, height along world Y (upright)
             )
-
-            # Shared P1 / P2 (plan bbox corners) — same as every other element
             lines.append(
                 f"_c1 = _upsert_cross({repr(fc + '_p1')}, "
                 f"{p1x:.3f}, {p1y:.3f}, {_Z_FLAT_MM:.1f})"
@@ -345,8 +353,24 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"_c2 = _upsert_cross({repr(fc + '_p2')}, "
                 f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
             )
-
-            lines.append(f"_add_to_group(_grp, _img, _c1, _c2)")
+            # Two datums above the image at the section-line row X positions.
+            p1_xy   = item["p1_xy"]
+            p2_xy   = item["p2_xy"]
+            pick_L  = math.sqrt((p2_xy[0]-p1_xy[0])**2 + (p2_xy[1]-p1_xy[1])**2)
+            u_min_m = item["u_min_m"]
+            x_left  = cx - xs / 2
+            fp1_x   = x_left + (-u_min_m) * 1000
+            fp2_x   = x_left + (pick_L - u_min_m) * 1000
+            target_y = y_zero + item["v_max_m"] * 1000 + _DATUM_CLEARANCE_MM
+            lines.append(
+                f"_da = _upsert_datum_a({repr(fc + '_da')}, 'A', "
+                f"{fp1_x:.3f}, {target_y:.3f}, {_Z_FLAT_MM:.1f})"
+            )
+            lines.append(
+                f"_db = _upsert_datum_b({repr(fc + '_db')}, 'B', "
+                f"{fp2_x:.3f}, {target_y:.3f}, {_Z_FLAT_MM:.1f})"
+            )
+            lines.append(f"_add_to_group(_grp, _img, _c1, _c2, _da, _db)")
 
         lines.append("")
 
@@ -358,54 +382,6 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
             f"{z0_x1:.3f}, {z0_y:.3f}, {z0_x2:.3f}, {z0_y:.3f}, "
             f"{_Z_FLAT_MM:.1f})"
         )
-        lines.append("")
-
-    # ── Datum pairs ───────────────────────────────────────────────────────────
-    # One A/B pair per facade/section.
-    # Plan-side: orange A and blue B at P1/P2 world XY on the floor plan.
-    # Target-side: same A and B at the row X position of P1/P2, above each image.
-    # Single transform T used for both sides — no separate calculation.
-    if verticals:
-        lines.append("# ── Datum pairs (plan-side ↔ target, per facade/section)")
-        lines.append("_dg  = _upsert_group('c2s_datums_grp', 'Datums [toggle on/off]')")
-        lines.append("_pdg = _upsert_group('c2s_plan_dat_grp', 'Plan-side datums')")
-        lines.append("_tdg = _upsert_group('c2s_tgt_dat_grp',  'Target datums')")
-        for item, (cx_v, _) in zip(verticals, vert_centers):
-            fc      = item["fc_name"]   # safe object name (no spaces)
-            name    = item["name"]      # human-readable label
-            xs      = item["xsize_mm"]
-            p1_xy   = item["p1_xy"]
-            p2_xy   = item["p2_xy"]
-            pick_L  = math.sqrt((p2_xy[0] - p1_xy[0])**2 + (p2_xy[1] - p1_xy[1])**2)
-            u_min_m = item["u_min_m"]
-            x_left  = cx_v - xs / 2
-            fp1_x   = x_left + (-u_min_m) * 1000
-            fp2_x   = x_left + (pick_L - u_min_m) * 1000
-            target_y = y_zero + item["v_max_m"] * 1000 + _DATUM_CLEARANCE_MM
-            p1xw = p1_xy[0] * 1000
-            p1yw = p1_xy[1] * 1000
-            p2xw = p2_xy[0] * 1000
-            p2yw = p2_xy[1] * 1000
-            la = name.replace("'", "")
-            lines.append(
-                f"_pd1 = _upsert_datum_a('{fc}_pda', "
-                f"'Plan→{la} A', {p1xw:.3f}, {p1yw:.3f}, {_Z_FLAT_MM:.1f})"
-            )
-            lines.append(
-                f"_pd2 = _upsert_datum_b('{fc}_pdb', "
-                f"'Plan→{la} B', {p2xw:.3f}, {p2yw:.3f}, {_Z_FLAT_MM:.1f})"
-            )
-            lines.append("_add_to_group(_pdg, _pd1, _pd2)")
-            lines.append(
-                f"_td1 = _upsert_datum_a('{fc}_tda', "
-                f"'{la}↑ A', {fp1_x:.3f}, {target_y:.3f}, {_Z_FLAT_MM:.1f})"
-            )
-            lines.append(
-                f"_td2 = _upsert_datum_b('{fc}_tdb', "
-                f"'{la}↑ B', {fp2_x:.3f}, {target_y:.3f}, {_Z_FLAT_MM:.1f})"
-            )
-            lines.append("_add_to_group(_tdg, _td1, _td2)")
-        lines.append("_add_to_group(_dg, _pdg, _tdg)")
         lines.append("")
 
     lines.append(_MACRO_FOOTER.format(n=len(images)))
