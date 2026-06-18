@@ -12,22 +12,29 @@ other (toggle visibility to switch between floors).
 
 Facades and sections — vertical row layout
 ------------------------------------------
-Placed in a horizontal row ABOVE the plans, with:
+Placed in a horizontal row ABOVE the plans.  Images hang DOWN from the floor
+datum (y_zero): floor (Z=0) is at the TOP of the row, ceiling at the bottom.
+
   - Identity rotation: image width (u) along world X, image height (Z) along
-    world Y — i.e. the image appears "upright" in FreeCAD's Top view.
-  - All images bottom-aligned so the SAME Y coordinate corresponds to Z=0
-    (world floor level) across every facade and section.
-  - A blue reference line at Z=0 spans the full row width.
+    world Y.
+  - All images share the same y_zero, so the same Y coordinate = same
+    real-world height across every facade and section.
+  - A blue reference line marks y_zero (floor level) across the full row.
 
-Reference crosses — P1 (bottom-left) and P2 (top-right)
----------------------------------------------------------
-ALL elements (plans AND facades/sections) use the SAME P1/P2 positions:
-the combined bounding-box corners of all floor plans.
+Reference crosses
+-----------------
+p1 / p2  (in every group): combined bounding-box corners of all floor plans.
+          Shared registration marks — copying the plan group takes them along.
 
-This means that in the model tree, every group's P1 cross is at the same
-world position — the bottom-left corner of the whole plan area.  The two
-crosses serve as global registration markers: align any element's crosses with
-the plan's crosses and the element snaps to the correct reference position.
+fp1 / fp2 (in facade/section groups): floor-level (Z=0) positions for P1 and
+          P2, placed at y_zero = ABOVE the hanging images.
+
+Workflow — copy plan to compare with a facade:
+  1. Select the plan group and copy it (Edit → Duplicate / Ctrl+D).
+  2. In FreeCAD Draft: Move + Rotate the copy so its p1/p2 align with the
+     facade's fp1/fp2.
+  3. The copied plan appears next to the facade, oriented so the correct wall
+     side is parallel to the elevation image.
 """
 
 import json
@@ -50,15 +57,16 @@ _MACRO_HEADER = '''\
 #
 # Layout:
 #   Plans: stacked at real-world XY, P1=bottom-left, P2=top-right.
-#   Facades/sections: row above plans, upright (width=X, height=Y), Z=0 aligned.
-#   All groups share the same P1 and P2 cross positions (plan bbox corners).
+#   Facades/sections: row above plans; images hang DOWN from floor datum (Z=0).
+#   p1/p2 = plan bbox corners (shared by all groups).
+#   fp1/fp2 = floor-level P1/P2 picks, above each facade/section image.
 #
 # Workflow:
 #   1. All images are flat on the XY plane at Z=-10 cm.  Work in Top view.
-#   2. Double-click a group folder to activate it, then trace with Draft tools.
-#   3. A blue horizontal line marks Z=0 (world floor level) across the row.
-#   4. P1/P2 crosses are at the plan bounding-box corners — use them as
-#      global registration marks.
+#   2. Double-click a group to activate it, then trace with Draft tools.
+#   3. Blue line = Z=0 floor datum across the row (above the hanging images).
+#   4. To compare plan with a facade: copy plan group, Move+Rotate its p1/p2
+#      to align with the facade's fp1/fp2.
 
 import os
 import Part
@@ -156,11 +164,11 @@ except Exception:
     pass
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — {n} section(s) loaded.\\n"
-    "  Blue line = Z=0 (world floor level).\\n"
-    "  p1/p2  (in each group)  = plan bbox corners — global registration.\\n"
-    "  fp1/fp2 (in each group)  = pick positions within the row image.\\n"
-    "  sp1/sp2 (standalone)     = fixed world pick positions on the plan.\\n"
-    "  Fold-back: Draft Move, ref=fp1, dest=sp1 → image snaps to wall area.\\n"
+    "  Blue line  = Z=0 floor datum (top of elevation/section row).\\n"
+    "  p1/p2      = plan bbox corners, in every group (shared registration).\\n"
+    "  fp1/fp2    = floor-level P1/P2 picks, above each facade/section image.\\n"
+    "  Compare plan with a facade:\\n"
+    "    Copy plan group → Move+Rotate its p1/p2 onto the facade's fp1/fp2.\\n"
 )
 '''
 
@@ -192,22 +200,25 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
     p2y = all_py_max + _CROSS_OFFSET_MM
 
     # ── Vertical row layout for facades / sections ────────────────────────────
-    # Images placed upright (alpha=0): width along world X, height along world Y.
+    # Images hang DOWN from y_zero: floor (Z=0) is at the top, ceiling at bottom.
+    # This puts fp1/fp2 (floor datum crosses) visually above each image, and the
+    # ceiling of facades is adjacent to the plan area below.
     # y_zero = Y coordinate in the flat layout that corresponds to Z=0 in the cloud.
-    # All images are aligned so Z=0 is at y_zero → heights are comparable across them.
+    # All images share the same y_zero → the same Y is the same real-world height
+    # on every facade and section.
     if verticals:
-        min_v_min_mm = min(v["center_mm"][2] - v["ysize_mm"] / 2 for v in verticals)
-        # Bottom of lowest facade row = y_zero + min_v_min_mm
+        max_v_max_mm = max(v["v_max_m"] * 1000 for v in verticals)
+        # Ceiling of tallest facade = y_zero − max_v_max_mm
         # Plan top = all_py_max
-        # Place row with _GAP_PLAN_MM gap between plan top and facade bottom:
-        y_zero = all_py_max + _GAP_PLAN_MM - min_v_min_mm
+        # Place row with _GAP_PLAN_MM gap between plan top and tallest ceiling:
+        y_zero = all_py_max + _GAP_PLAN_MM + max_v_max_mm
 
         # Assign X positions: left-to-right starting from plan left edge
         x_cursor  = all_px_min
         vert_centers: list[tuple[float, float]] = []
         for v in verticals:
             cx = x_cursor + v["xsize_mm"] / 2
-            cy = y_zero + v["center_mm"][2]   # center_mm[2] = v_center in mm (= Z height of centre)
+            cy = y_zero - v["center_mm"][2]   # images hang down: subtract v_center
             vert_centers.append((cx, cy))
             x_cursor += v["xsize_mm"] + _GAP_BETWEEN_MM
 
@@ -275,14 +286,11 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
             )
 
-            # fp1/fp2: facade pick positions WITHIN the row image (move with group).
-            # In the row layout the image is upright (alpha=0): u maps to world X,
-            # v=0 (floor level) maps to y_zero.
-            # P1 is at u=0 → x = image_left + (0 − u_min_m) × 1000
-            # P2 is at u=L → x = image_left + (L − u_min_m) × 1000
-            # Both are at y_zero (Z=0 floor datum).
-            # These handles move with the group so snapping fp1→sp1 (see below)
-            # is a pure translation that repositions the element near its wall.
+            # fp1/fp2: floor-level picks for P1 and P2, move with the group.
+            # Images hang down from y_zero, so these crosses sit ABOVE the image.
+            # X positions: P1 and P2 projected onto the row (u=0 and u=pick_L).
+            # Y position: y_zero (the Z=0 floor datum line).
+            # Use these as alignment handles when copying the plan to this element.
             p1_xy   = item["p1_xy"]
             p2_xy   = item["p2_xy"]
             pick_L  = math.sqrt((p2_xy[0]-p1_xy[0])**2 + (p2_xy[1]-p1_xy[1])**2)
@@ -299,20 +307,6 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"{fp2_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(f"_add_to_group(_grp, _img, _c1, _c2, _fp1, _fp2)")
-
-            # sp1/sp2: STATIC world pick positions — NOT in the group, they stay
-            # fixed on the plan as snap targets.
-            # Workflow: select group → Draft Move → reference = fp1, target = sp1
-            #           → group translates; image appears near its wall (upright).
-            #           Then optionally Draft Rotate by alpha_deg for exact alignment.
-            lines.append(
-                f"_upsert_cross({repr(fc + '_sp1')}, "
-                f"{p1_xy[0]*1000:.3f}, {p1_xy[1]*1000:.3f}, {_Z_FLAT_MM:.1f})"
-            )
-            lines.append(
-                f"_upsert_cross({repr(fc + '_sp2')}, "
-                f"{p2_xy[0]*1000:.3f}, {p2_xy[1]*1000:.3f}, {_Z_FLAT_MM:.1f})"
-            )
 
         lines.append("")
 
