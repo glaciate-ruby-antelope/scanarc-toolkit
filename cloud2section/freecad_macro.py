@@ -17,27 +17,30 @@ and ceiling at the top.  All images share the same y_zero so the same Y
 coordinate represents the same real-world height on every image.
 A blue reference line marks y_zero (floor level) across the full row.
 
-Every group contains exactly one image and two reference points.
+Every group contains exactly one image and two datum points.  A datum is a
+small black circle with a single centre vertex — one clear, unambiguous snap
+target (no crossing lines).  Plans and facades/sections use the identical
+representation.
 
 Plan groups:
-  c2s_<plan>_p1 — black "+" cross at plan bbox bottom-left outset (fixed reference)
-  c2s_<plan>_p2 — black "+" cross at plan bbox top-right outset (fixed reference)
+  "<name> Datum A" — centre at plan bbox bottom-left outset (fixed reference)
+  "<name> Datum B" — centre at plan bbox top-right outset (fixed reference)
 
 Facade/section groups:
-  c2s_<name>_da — black "+" datum: the plan p1 world point, rigidly mapped into
-                  this section's elevation frame
-  c2s_<name>_db — black "×" datum: the plan p2 world point, same mapping
+  "<name> Datum A" — the plan Datum A world point, rigidly mapped into this
+                     section's elevation frame
+  "<name> Datum B" — the plan Datum B world point, same mapping
 
 The mapping is the rigid transform that lays the section line horizontal at the
-Z=0 floor line (u_hat → +X).  Because it is rigid, |da−db| = |p1−p2| exactly,
-so the facade pair has the SAME separation as the plan pair and can be overlaid
-by rotation.  The datums spread out diagonally (one above the image, one below
-the floor line) — mirroring the plan's bbox diagonal.
+Z=0 floor line (u_hat → +X).  Because it is rigid, |A−B| is identical on the
+plan and on the section, so the two datum pairs have the SAME separation and can
+be overlaid by rotation.  The section datums spread diagonally (one above the
+image, one below the floor line) — mirroring the plan's bbox diagonal.
 
 Workflow — align a plan copy to a facade/section:
   1. Select the plan group → Duplicate (Ctrl+D).
-  2. Draft Move: snap plan-copy p1 onto the facade's datum A (da).
-  3. Draft Rotate around A: align plan-copy p2 to the facade's datum B (db).
+  2. Draft Move: snap plan-copy "Datum A" onto the section's "Datum A".
+  3. Draft Rotate around A: align plan-copy "Datum B" to the section's "Datum B".
   4. The plan copy lands exactly aligned to that section's plane.
 """
 
@@ -47,11 +50,10 @@ from pathlib import Path
 
 
 _Z_FLAT_MM            =  -100.0   # Z=-10 cm for all flat images
-_CROSS_ARM_MM         =  1000.0   # half-length of each cross arm (100 cm)
-_CROSS_OFFSET_MM      =   800.0   # outset from plan bbox to cross centre
+_CROSS_OFFSET_MM      =   800.0   # outset from plan bbox to datum centre
 _GAP_BETWEEN_MM       =  1000.0   # horizontal gap between adjacent facade images
 _GAP_PLAN_MM          =  3000.0   # vertical gap: plan top → bottom of facade row
-_DATUM_ARM_MM         =   500.0   # half-arm of datum marker lines
+_DATUM_RADIUS_MM      =   400.0   # radius of the datum circle
 
 
 _MACRO_HEADER = '''\
@@ -60,16 +62,18 @@ _MACRO_HEADER = '''\
 # Generated automatically — do not edit.
 # Regenerate:  cloud2section run <project.toml>
 #
-# Each group has exactly 1 image and 2 reference points:
-#   Plan groups:          p1 (+) and p2 (+) — shared bbox crosses
-#   Facade/section groups: da (+) and db (×) — the plan's p1/p2 world points
-#                          rigidly mapped into this section's elevation frame
-#                          (same separation as the plan pair, so they overlay).
+# Each group has exactly 1 image and 2 datums.
+# A datum = a black circle with one centre vertex (the single snap point).
+# Plans and facades/sections use the identical datum representation.
+#   Plans:            Datum A/B at the bbox corners (fixed reference).
+#   Facades/sections: Datum A/B = the plan's Datum A/B world points rigidly
+#                     mapped into this section's elevation frame (same
+#                     separation as the plan pair, so they overlay).
 #
 # Align plan copy to a facade:
 #   1. Copy plan group (Ctrl+D).
-#   2. Draft Move: snap plan p1 → facade da.
-#   3. Draft Rotate around da: align plan p2 → facade db.
+#   2. Draft Move: snap plan "Datum A" -> section "Datum A".
+#   3. Draft Rotate around A: align plan "Datum B" -> section "Datum B".
 
 import os
 import Part
@@ -89,7 +93,7 @@ def _upsert_group(name, label):
     return obj
 
 
-def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
+def _upsert_plane(name, label, filepath, cx_mm, cy_mm, cz_mm,
                   xsize_mm, ysize_mm, alpha_deg=0.0):
     if not os.path.isfile(filepath):
         FreeCAD.Console.PrintError(f"[cloud2section] Image not found: {filepath}\\n")
@@ -97,6 +101,7 @@ def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
     obj = doc.getObject(name)
     if obj is None:
         obj = doc.addObject("Image::ImagePlane", name)
+    obj.Label     = label
     obj.ImageFile = filepath
     obj.XSize     = xsize_mm
     obj.YSize     = ysize_mm
@@ -110,30 +115,8 @@ def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
     return obj
 
 
-def _upsert_cross(name, cx_mm, cy_mm, cz_mm, arm_mm={arm}):
-    """Orange cross (+) marker."""
-    e1 = Part.makeLine(
-        FreeCAD.Vector(cx_mm - arm_mm, cy_mm, cz_mm),
-        FreeCAD.Vector(cx_mm + arm_mm, cy_mm, cz_mm))
-    e2 = Part.makeLine(
-        FreeCAD.Vector(cx_mm, cy_mm - arm_mm, cz_mm),
-        FreeCAD.Vector(cx_mm, cy_mm + arm_mm, cz_mm))
-    obj = doc.getObject(name)
-    if obj is None:
-        obj = doc.addObject("Part::Feature", name)
-    obj.Shape = Part.Compound([e1, e2])
-    obj.Label = name
-    try:
-        obj.ViewObject.LineColor  = (0.0, 0.0, 0.0)
-        obj.ViewObject.LineWidth  = 2.0
-        obj.ViewObject.PointColor = (0.0, 0.0, 0.0)
-        obj.ViewObject.PointSize  = 4.0
-    except Exception:
-        pass
-    return obj
-
-
-def _upsert_line(name, x1, y1, x2, y2, cz_mm, color=(0.2, 0.4, 0.8), width=2.0):
+def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
+                 color=(0.2, 0.4, 0.8), width=2.0):
     """Coloured line between two XY positions."""
     obj = doc.getObject(name)
     if obj is None:
@@ -141,7 +124,7 @@ def _upsert_line(name, x1, y1, x2, y2, cz_mm, color=(0.2, 0.4, 0.8), width=2.0):
     obj.Shape = Part.makeLine(
         FreeCAD.Vector(x1, y1, cz_mm),
         FreeCAD.Vector(x2, y2, cz_mm))
-    obj.Label = name
+    obj.Label = label
     try:
         obj.ViewObject.LineColor = color
         obj.ViewObject.LineWidth = width
@@ -150,46 +133,22 @@ def _upsert_line(name, x1, y1, x2, y2, cz_mm, color=(0.2, 0.4, 0.8), width=2.0):
     return obj
 
 
-def _upsert_datum_a(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_arm}):
-    """Black '+' datum — centre IS a vertex (snappable). Point A."""
+def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, r_mm={datum_r}):
+    """Black circle with one centre vertex — a single, unambiguous snap point.
+    Snap to the centre via endpoint snap (the lone vertex) or circle-centre snap.
+    No crossing lines, so the centre is never confused with an intersection."""
     c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
-    edges = [
-        Part.makeLine(FreeCAD.Vector(cx_mm - arm_mm, cy_mm, cz_mm), c),
-        Part.makeLine(c, FreeCAD.Vector(cx_mm + arm_mm, cy_mm, cz_mm)),
-        Part.makeLine(FreeCAD.Vector(cx_mm, cy_mm - arm_mm, cz_mm), c),
-        Part.makeLine(c, FreeCAD.Vector(cx_mm, cy_mm + arm_mm, cz_mm)),
-    ]
+    circle = Part.makeCircle(r_mm, c)
     obj = doc.getObject(name)
     if obj is None:
         obj = doc.addObject("Part::Feature", name)
-    obj.Shape = Part.Compound(edges)
+    obj.Shape = Part.Compound([circle, Part.Vertex(c)])
     obj.Label = label
     try:
-        obj.ViewObject.LineColor = (0.0, 0.0, 0.0)
-        obj.ViewObject.LineWidth = 3.0
-    except Exception:
-        pass
-    return obj
-
-
-def _upsert_datum_b(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_arm}):
-    """Black '×' datum — centre IS a vertex (snappable). Point B."""
-    a = arm_mm * 0.7071
-    c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
-    edges = [
-        Part.makeLine(FreeCAD.Vector(cx_mm - a, cy_mm - a, cz_mm), c),
-        Part.makeLine(c, FreeCAD.Vector(cx_mm + a, cy_mm + a, cz_mm)),
-        Part.makeLine(FreeCAD.Vector(cx_mm + a, cy_mm - a, cz_mm), c),
-        Part.makeLine(c, FreeCAD.Vector(cx_mm - a, cy_mm + a, cz_mm)),
-    ]
-    obj = doc.getObject(name)
-    if obj is None:
-        obj = doc.addObject("Part::Feature", name)
-    obj.Shape = Part.Compound(edges)
-    obj.Label = label
-    try:
-        obj.ViewObject.LineColor = (0.0, 0.0, 0.0)
-        obj.ViewObject.LineWidth = 3.0
+        obj.ViewObject.LineColor  = (0.0, 0.0, 0.0)
+        obj.ViewObject.LineWidth  = 2.0
+        obj.ViewObject.PointColor = (0.0, 0.0, 0.0)
+        obj.ViewObject.PointSize  = 6.0
     except Exception:
         pass
     return obj
@@ -213,11 +172,16 @@ except Exception:
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — {n} section(s) loaded.\\n"
     "  Blue line = Z=0 floor level.\\n"
-    "  Plans: p1/p2 crosses at bbox corners.\\n"
-    "  Facades/sections: da (+) at P1 floor, db (×) at P2 floor.\\n"
-    "  To align plan to facade: copy plan → Move p1→da → Rotate p2→db.\\n"
+    "  Each group: 1 image + Datum A and Datum B (black circle, snap centre).\\n"
+    "  Align plan to section: copy plan -> Move Datum A -> Rotate Datum B.\\n"
 )
 '''
+
+
+def _ident(name: str) -> str:
+    """FreeCAD-safe internal object name: alphanumerics only (no spaces/_)."""
+    s = "".join(ch for ch in name if ch.isalnum())
+    return s or "Item"
 
 
 def generate_macro(metadata_path: Path, macro_path: Path) -> None:
@@ -230,34 +194,29 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
     verticals = [img for img in images if img["type"] in ("facade", "section")]
 
     # ── Combined bounding box of all floor plans ──────────────────────────────
-    # P1 (bottom-left) and P2 (top-right) are shared by ALL element groups.
+    # Datum A (bottom-left) and Datum B (top-right) are shared by ALL groups.
     if plans:
         all_px_min = min(p["center_mm"][0] - p["xsize_mm"] / 2 for p in plans)
         all_px_max = max(p["center_mm"][0] + p["xsize_mm"] / 2 for p in plans)
         all_py_min = min(p["center_mm"][1] - p["ysize_mm"] / 2 for p in plans)
         all_py_max = max(p["center_mm"][1] + p["ysize_mm"] / 2 for p in plans)
     else:
-        # No plans: place crosses at a fallback position
+        # No plans: place datums at a fallback position
         all_px_min = all_px_max = all_py_min = all_py_max = 0.0
 
-    # Shared cross positions for every group
-    p1x = all_px_min - _CROSS_OFFSET_MM   # bottom-left
+    # Shared datum positions for every plan group
+    p1x = all_px_min - _CROSS_OFFSET_MM   # bottom-left (Datum A)
     p1y = all_py_min - _CROSS_OFFSET_MM
-    p2x = all_px_max + _CROSS_OFFSET_MM   # top-right
+    p2x = all_px_max + _CROSS_OFFSET_MM   # top-right (Datum B)
     p2y = all_py_max + _CROSS_OFFSET_MM
 
     # ── Vertical row layout for facades / sections ────────────────────────────
-    # Images hang DOWN from y_zero: floor (Z=0) is at the top, ceiling at bottom.
-    # This puts fp1/fp2 (floor datum crosses) visually above each image, and the
-    # ceiling of facades is adjacent to the plan area below.
     # y_zero = Y coordinate in the flat layout that corresponds to Z=0 in the cloud.
     # All images share the same y_zero → the same Y is the same real-world height
     # on every facade and section.
     if verticals:
         # Floor-at-bottom layout: floor (Z=0) is at the bottom of the row.
-        # y_zero is the Y in flat layout that corresponds to Z=0 in the cloud.
         # Images grow upward: cy = y_zero + center_mm[2].
-        # The row bottom = y_zero + min(center_mm[2] - ysize_mm/2).
         # We place the row so its bottom edge sits _GAP_PLAN_MM above all_py_max.
         min_v_bot_mm = min(v["center_mm"][2] - v["ysize_mm"] / 2 for v in verticals)
         y_zero = all_py_max + _GAP_PLAN_MM - min_v_bot_mm
@@ -281,58 +240,62 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         z0_x1 = z0_x2 = z0_y = 0.0
 
     # ── Emit macro code ───────────────────────────────────────────────────────
-    header    = (_MACRO_HEADER
-                 .replace("{arm}",      f"{_CROSS_ARM_MM:.1f}")
-                 .replace("{datum_arm}", f"{_DATUM_ARM_MM:.1f}"))
+    header    = _MACRO_HEADER.replace("{datum_r}", f"{_DATUM_RADIUS_MM:.1f}")
     lines     = [header]
     vert_iter = iter(vert_centers)
 
     for item in images:
         is_plan = item["type"] == "plan"
-        fc    = item["fc_name"]
         name  = item["name"]
+        base  = _ident(name)
         fp    = repr(str(Path(item["filepath"]).resolve()))
         xs    = item["xsize_mm"]
         ys    = item["ysize_mm"]
-        label = f"{item['type'].capitalize()}: {name}"
 
-        lines.append(f"# ── {item['type'].upper()}: {name}")
-        lines.append(f"_grp = _upsert_group({repr(fc + '_grp')}, {repr(label)})")
+        grp_name = base + "Group"
+        img_name = base + "Image"
+        da_name  = base + "DatumA"
+        db_name  = base + "DatumB"
+        da_label = f"{name} Datum A"
+        db_label = f"{name} Datum B"
+
+        lines.append(f"# ── {name}")
+        lines.append(f"_grp = _upsert_group({repr(grp_name)}, {repr(name)})")
 
         if is_plan:
             cx = item["center_mm"][0]
             cy = item["center_mm"][1]
             lines.append(
-                f"_img = _upsert_plane({repr(fc)}, {fp}, "
+                f"_img = _upsert_plane({repr(img_name)}, {repr(name)}, {fp}, "
                 f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
                 f"{xs:.3f}, {ys:.3f})"
             )
             lines.append(
-                f"_c1 = _upsert_cross({repr(fc + '_p1')}, "
+                f"_da = _upsert_datum({repr(da_name)}, {repr(da_label)}, "
                 f"{p1x:.3f}, {p1y:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(
-                f"_c2 = _upsert_cross({repr(fc + '_p2')}, "
+                f"_db = _upsert_datum({repr(db_name)}, {repr(db_label)}, "
                 f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
             )
-            lines.append(f"_add_to_group(_grp, _img, _c1, _c2)")
+            lines.append(f"_add_to_group(_grp, _img, _da, _db)")
 
         else:
             cx, cy = next(vert_iter)  # consume next row position
             lines.append(
-                f"_img = _upsert_plane({repr(fc)}, {fp}, "
+                f"_img = _upsert_plane({repr(img_name)}, {repr(name)}, {fp}, "
                 f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
                 f"{xs:.3f}, {ys:.3f})"
             )
-            # The two datums are the SAME world points as the plan's p1/p2 bbox
-            # crosses, rigidly transformed into this section's elevation frame.
-            # The rigid transform R is defined by mapping the section line into
-            # the row: P1 -> (fp1_x, y_zero), with u_hat -> +X (horizontal).
-            # Applying R to the bbox corners keeps |da-db| = |p1-p2| (separation
-            # matches the plan) AND encodes the exact rotation that levels this
-            # section.  So a copied plan: Move p1->da, Rotate around da p2->db,
-            # lands perfectly aligned.  (One datum sits above the image, the
-            # other below the floor line, mirroring the plan's diagonal spread.)
+            # The two datums are the SAME world points as the plan's bbox-corner
+            # datums, rigidly transformed into this section's elevation frame.
+            # The rigid transform R maps the section line into the row:
+            # P1 -> (fp1_x, y_zero), with u_hat -> +X (horizontal).
+            # Applying R to the bbox corners keeps |A-B| equal to the plan pair
+            # AND encodes the exact rotation that levels this section.  So a
+            # copied plan: Move A->A, Rotate around A B->B, lands aligned.
+            # (One datum sits above the image, the other below the floor line,
+            # mirroring the plan's diagonal spread.)
             p1_xy   = item["p1_xy"]
             p2_xy   = item["p2_xy"]
             dx_f    = p2_xy[0] - p1_xy[0]
@@ -351,14 +314,14 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 perp   = -uy * dxx + ux * dyy         # left of the section line
                 return (fp1_x + u_comp * 1000, y_zero + perp * 1000)
 
-            da_x, da_y = _to_row(p1x, p1y)            # ↔ plan p1 cross
-            db_x, db_y = _to_row(p2x, p2y)            # ↔ plan p2 cross
+            da_x, da_y = _to_row(p1x, p1y)            # ↔ plan Datum A
+            db_x, db_y = _to_row(p2x, p2y)            # ↔ plan Datum B
             lines.append(
-                f"_da = _upsert_datum_a({repr(fc + '_da')}, 'A', "
+                f"_da = _upsert_datum({repr(da_name)}, {repr(da_label)}, "
                 f"{da_x:.3f}, {da_y:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(
-                f"_db = _upsert_datum_b({repr(fc + '_db')}, 'B', "
+                f"_db = _upsert_datum({repr(db_name)}, {repr(db_label)}, "
                 f"{db_x:.3f}, {db_y:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(f"_add_to_group(_grp, _img, _da, _db)")
@@ -369,7 +332,7 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
     if verticals:
         lines.append("# ── Z=0 global floor-level reference line")
         lines.append(
-            f"_upsert_line('c2s__z0', "
+            f"_upsert_line('Z0Line', 'Z0 Floor Line', "
             f"{z0_x1:.3f}, {z0_y:.3f}, {z0_x2:.3f}, {z0_y:.3f}, "
             f"{_Z_FLAT_MM:.1f})"
         )

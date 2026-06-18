@@ -187,33 +187,44 @@ The macro finishes by calling `viewTop()` + ViewFit so FreeCAD opens in top view
   Same Y coordinate = same real-world elevation across every image.
   A blue reference line marks y_zero (Z=0) across the full row.
 
-Every group contains exactly **1 image + 2 reference points**:
+Every group contains exactly **1 image + 2 datums**. A datum is a black circle
+with a single centre vertex — one clear, unambiguous snap point (no crossing
+lines whose midpoint also reads as an intersection). Plans and facades/sections
+use the identical datum representation.
 
-*Plan groups* (`c2s_<plan>_grp`):
-- `Image::ImagePlane` (`c2s_<plan>`) — fully opaque, non-selectable in viewport
-- `c2s_<plan>_p1` — black "+" cross at plan bbox bottom-left outset
-- `c2s_<plan>_p2` — black "+" cross at plan bbox top-right outset
+**Naming** (no underscores anywhere — labels use spaces):
+- Group label = image name (e.g. `FW`, `Slab OG`); no "Plan/Section/Facade" prefix
+- Image (`Image::ImagePlane`) label = image name
+- Datum labels = `<name> Datum A`, `<name> Datum B`
+- Internal object Names are alphanumeric, no spaces/underscores
+  (`FWGroup`, `FWImage`, `FWDatumA`, `FWDatumB`); the Z=0 line is `Z0Line` /
+  label `Z0 Floor Line`
 
-*Facade/section groups* (`c2s_<name>_grp`):
-- `Image::ImagePlane` (`c2s_<name>`) — fully opaque, non-selectable in viewport
-- `c2s_<name>_da` — black "+" datum: the plan's `p1` world point, rigidly mapped
-  into this section's elevation frame
-- `c2s_<name>_db` — black "×" datum: the plan's `p2` world point, same mapping
+*Plan groups:*
+- `Image::ImagePlane` — fully opaque, non-selectable in viewport
+- `<name> Datum A` — circle at plan bbox bottom-left outset
+- `<name> Datum B` — circle at plan bbox top-right outset
+
+*Facade/section groups:*
+- `Image::ImagePlane` — fully opaque, non-selectable in viewport
+- `<name> Datum A` — the plan's Datum A world point, rigidly mapped into this
+  section's elevation frame
+- `<name> Datum B` — the plan's Datum B world point, same mapping
 
 The mapping is the rigid transform that lays the section line horizontal at the
-Z=0 floor line (`u_hat` → +X). Being rigid, `|da−db| = |p1−p2|` exactly — the
-facade pair has the **same separation as the plan pair** and therefore can be
-overlaid by rotation. The two datums spread diagonally (one above the image, one
-below the floor line), mirroring the plan's bbox diagonal.
+Z=0 floor line (`u_hat` → +X). Being rigid, `|A−B|` is identical on the plan and
+on the section, so the two datum pairs have the **same separation** and can be
+overlaid by rotation. The section datums spread diagonally (one above the image,
+one below the floor line), mirroring the plan's bbox diagonal.
 
-**Geometric guarantee:** `|plan.p1 − plan.p2| = |facade.da − facade.db|`, and the
-rotation that maps `p1→da, p2→db` is exactly the angle that levels this section's
+**Geometric guarantee:** `|plan.A − plan.B| = |section.A − section.B|`, and the
+rotation that maps `A→A, B→B` is exactly the angle that levels this section's
 `u_hat`. So snap-move + snap-rotate aligns the plan copy precisely.
 
 **Workflow — align plan to a facade/section:**
 1. Copy the plan group (Ctrl+D → Duplicate).
-2. Draft Move: snap plan-copy p1 onto the facade's datum A (da).
-3. Draft Rotate around A: align plan-copy p2 to the facade's datum B (db).
+2. Draft Move: snap plan-copy Datum A onto the section's Datum A.
+3. Draft Rotate around A: align plan-copy Datum B to the section's Datum B.
 4. The plan copy lands exactly aligned to that section's plane.
 
 The macro is idempotent: re-running updates existing objects in place, adds new
@@ -223,20 +234,20 @@ ones, never duplicates. Objects removed from TOML must be deleted manually.
 
 Helpers in the generated macro:
 - `_upsert_group(name, label)` — document object group
-- `_upsert_plane(name, filepath, cx, cy, cz, xsize, ysize)` — image plane (flat, no rotation)
-- `_upsert_cross(name, cx, cy, cz, arm_mm)` — black + cross (plan p1/p2 registration)
-- `_upsert_datum_a(name, label, cx, cy, cz, arm_mm)` — black + datum (snappable centre vertex)
-- `_upsert_datum_b(name, label, cx, cy, cz, arm_mm)` — black × datum (snappable centre vertex)
-- `_upsert_line(name, x1, y1, x2, y2, cz, color, width)` — coloured line (Z=0 reference)
+- `_upsert_plane(name, label, filepath, cx, cy, cz, xsize, ysize)` — image plane (flat, no rotation)
+- `_upsert_datum(name, label, cx, cy, cz, r_mm)` — black circle + centre vertex (single snap point)
+- `_upsert_line(name, label, x1, y1, x2, y2, cz, color, width)` — coloured line (Z=0 reference)
 - `_add_to_group(group, *objs)` — adds objects to their group
+
+`_ident(name)` (generator side) strips a name to alphanumerics for FreeCAD-safe
+internal object Names.
 
 Layout constants in `freecad_macro.py` (generator side, not in generated code):
 - `_Z_FLAT_MM = -100.0` — Z elevation of all images
-- `_CROSS_ARM_MM = 1000.0` — half-length of plan bbox crosses
-- `_CROSS_OFFSET_MM = 800.0` — gap from plan bbox edge to cross centre
+- `_CROSS_OFFSET_MM = 800.0` — gap from plan bbox edge to datum centre
 - `_GAP_BETWEEN_MM = 1000.0` — horizontal gap between adjacent facade/section images
 - `_GAP_PLAN_MM = 3000.0` — vertical gap: plan top → bottom of facade row
-- `_DATUM_ARM_MM = 500.0` — half-arm of facade/section datum markers
+- `_DATUM_RADIUS_MM = 400.0` — radius of the datum circle
 
 ## FreeCAD drawing workflow
 
