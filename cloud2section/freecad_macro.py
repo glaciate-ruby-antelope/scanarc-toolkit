@@ -19,26 +19,15 @@ Placed in a horizontal row ABOVE the plans, with:
     (world floor level) across every facade and section.
   - A blue reference line at Z=0 spans the full row width.
 
-Datum crosses
--------------
-p1 / p2  (in every group): plan bounding-box corners — global registration marks
-           shared by all elements (plans, facades, sections).
+Reference crosses — P1 (bottom-left) and P2 (top-right)
+---------------------------------------------------------
+ALL elements (plans AND facades/sections) use the SAME P1/P2 positions:
+the combined bounding-box corners of all floor plans.
 
-fp1 / fp2 (in facade/section groups only): pivot handles positioned ABOVE the
-           image in the staging row (at the P1/P2 X positions, above the image
-           top by _CROSS_OFFSET_MM).  These move with the group.
-
-sp1 / sp2 (standalone, not in any group): fold-out targets on the plan.
-           Placed at P1/P2 world XY offset outward (−n_hat) by
-           (v_max + _CROSS_OFFSET_MM), exactly matching the fp1/fp2 height
-           above the image.
-
-Fold-out workflow (perpendicular to section line, adjacent to plan):
-  1. Draft Rotate:  select group, pivot = fp1, angle = N° (shown in group label)
-  2. Draft Move:    reference = fp1, destination = sp1
-  After step 2 the image is rotated to its wall angle and positioned so that
-  its floor datum (v = 0) coincides with the wall line on the plan.
-  Reverse: Draft Move sp1 → fp1, then Rotate −N°.
+This means that in the model tree, every group's P1 cross is at the same
+world position — the bottom-left corner of the whole plan area.  The two
+crosses serve as global registration markers: align any element's crosses with
+the plan's crosses and the element snaps to the correct reference position.
 """
 
 import json
@@ -67,11 +56,9 @@ _MACRO_HEADER = '''\
 # Workflow:
 #   1. All images are flat on the XY plane at Z=-10 cm.  Work in Top view.
 #   2. Double-click a group folder to activate it, then trace with Draft tools.
-#   3. Blue line = Z=0 (world floor level) across the elevation/section row.
-#   4. p1/p2 crosses = plan bbox corners (global registration, all groups share them).
-#   5. fp1/fp2 (in group) + sp1/sp2 (on plan) = fold-out datum pair.
-#      Fold: Rotate group N° around fp1 (N° shown in label), then Move fp1→sp1.
-#      Image lands perpendicular to its section line, adjacent to the floor plan.
+#   3. A blue horizontal line marks Z=0 (world floor level) across the row.
+#   4. P1/P2 crosses are at the plan bounding-box corners — use them as
+#      global registration marks.
 
 import os
 import Part
@@ -169,15 +156,11 @@ except Exception:
     pass
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — {n} section(s) loaded.\\n"
-    "  Blue line  = Z=0 world floor level.\\n"
-    "  p1/p2  (in each group) = plan bbox corners — global registration.\\n"
-    "  fp1/fp2 (in each group) = pivot handles ABOVE each elevation/section image.\\n"
-    "  sp1/sp2 (standalone)    = fold-out targets on the plan, outward from wall.\\n"
-    "  Fold to plan (2 steps):\\n"
-    "    1. Draft Rotate: select group, pivot=fp1, angle=N° (shown in group label).\\n"
-    "    2. Draft Move:   reference=fp1, destination=sp1.\\n"
-    "  Result: image sits perpendicular to its section line, adjacent to plan.\\n"
-    "  Fold back: Draft Move ref=sp1, dest=fp1 (undo step 2), then Rotate −N°.\\n"
+    "  Blue line = Z=0 (world floor level).\\n"
+    "  p1/p2  (in each group)  = plan bbox corners — global registration.\\n"
+    "  fp1/fp2 (in each group)  = pick positions within the row image.\\n"
+    "  sp1/sp2 (standalone)     = fixed world pick positions on the plan.\\n"
+    "  Fold-back: Draft Move, ref=fp1, dest=sp1 → image snaps to wall area.\\n"
 )
 '''
 
@@ -249,13 +232,7 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         fp    = repr(str(Path(item["filepath"]).resolve()))
         xs    = item["xsize_mm"]
         ys    = item["ysize_mm"]
-        if item["type"] == "plan":
-            label = f"Plan: {name}"
-        else:
-            _a = math.degrees(math.atan2(
-                item["p2_xy"][1] - item["p1_xy"][1],
-                item["p2_xy"][0] - item["p1_xy"][0]))
-            label = f"{item['type'].capitalize()}: {name}  [{_a:.1f}°]"
+        label = f"{item['type'].capitalize()}: {name}"
 
         lines.append(f"# ── {item['type'].upper()}: {name}")
         lines.append(f"_grp = _upsert_group({repr(fc + '_grp')}, {repr(label)})")
@@ -298,52 +275,43 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
             )
 
-            # fp1/fp2: pivot handles IN the group — positioned ABOVE the image.
-            # These move with the group. Workflow to fold back to the plan:
-            #   1. Draft Rotate: pivot=fp1, angle=alpha_deg (wall angle)
-            #   2. Draft Move:   reference=fp1, target=sp1
-            # After step 2 the image is perpendicular to its section line, adjacent
-            # to the plan. The geometry is consistent: sp1/sp2 are offset by the same
-            # distance (v_max + cross_offset) in the outward-normal direction.
-            p1_xy    = item["p1_xy"]
-            p2_xy    = item["p2_xy"]
-            pick_L   = math.sqrt((p2_xy[0]-p1_xy[0])**2 + (p2_xy[1]-p1_xy[1])**2)
-            u_min_m  = item["u_min_m"]
-            v_max_mm = item["v_max_m"] * 1000
-            alpha_rad = math.atan2(p2_xy[1] - p1_xy[1], p2_xy[0] - p1_xy[0])
-            alpha_deg_val = math.degrees(alpha_rad)
-
+            # fp1/fp2: facade pick positions WITHIN the row image (move with group).
+            # In the row layout the image is upright (alpha=0): u maps to world X,
+            # v=0 (floor level) maps to y_zero.
+            # P1 is at u=0 → x = image_left + (0 − u_min_m) × 1000
+            # P2 is at u=L → x = image_left + (L − u_min_m) × 1000
+            # Both are at y_zero (Z=0 floor datum).
+            # These handles move with the group so snapping fp1→sp1 (see below)
+            # is a pure translation that repositions the element near its wall.
+            p1_xy   = item["p1_xy"]
+            p2_xy   = item["p2_xy"]
+            pick_L  = math.sqrt((p2_xy[0]-p1_xy[0])**2 + (p2_xy[1]-p1_xy[1])**2)
+            u_min_m = item["u_min_m"]
             x_left  = cx - xs / 2
-            fp1_x   = x_left + (-u_min_m)         * 1000
-            fp2_x   = x_left + (pick_L - u_min_m) * 1000
-            fp_y    = y_zero + v_max_mm + _CROSS_OFFSET_MM   # above top of image
-
+            fp1_x   = x_left + (-u_min_m)          * 1000
+            fp2_x   = x_left + (pick_L - u_min_m)  * 1000
             lines.append(
                 f"_fp1 = _upsert_cross({repr(fc + '_fp1')}, "
-                f"{fp1_x:.3f}, {fp_y:.3f}, {_Z_FLAT_MM:.1f})"
+                f"{fp1_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(
                 f"_fp2 = _upsert_cross({repr(fc + '_fp2')}, "
-                f"{fp2_x:.3f}, {fp_y:.3f}, {_Z_FLAT_MM:.1f})"
+                f"{fp2_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(f"_add_to_group(_grp, _img, _c1, _c2, _fp1, _fp2)")
 
-            # sp1/sp2: STATIC fold-out targets on the plan — NOT in the group.
-            # Placed at P1/P2 world XY offset outward (−n_hat direction) by
-            # (v_max_mm + _CROSS_OFFSET_MM), matching the fp1/fp2 height above
-            # the image. n_hat = (sin α, −cos α); outward = −n_hat = (−sin α, cos α).
-            sp_off  = v_max_mm + _CROSS_OFFSET_MM
-            sp1_x   = p1_xy[0] * 1000 - sp_off * math.sin(alpha_rad)
-            sp1_y   = p1_xy[1] * 1000 + sp_off * math.cos(alpha_rad)
-            sp2_x   = p2_xy[0] * 1000 - sp_off * math.sin(alpha_rad)
-            sp2_y   = p2_xy[1] * 1000 + sp_off * math.cos(alpha_rad)
+            # sp1/sp2: STATIC world pick positions — NOT in the group, they stay
+            # fixed on the plan as snap targets.
+            # Workflow: select group → Draft Move → reference = fp1, target = sp1
+            #           → group translates; image appears near its wall (upright).
+            #           Then optionally Draft Rotate by alpha_deg for exact alignment.
             lines.append(
                 f"_upsert_cross({repr(fc + '_sp1')}, "
-                f"{sp1_x:.3f}, {sp1_y:.3f}, {_Z_FLAT_MM:.1f})"
+                f"{p1_xy[0]*1000:.3f}, {p1_xy[1]*1000:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(
                 f"_upsert_cross({repr(fc + '_sp2')}, "
-                f"{sp2_x:.3f}, {sp2_y:.3f}, {_Z_FLAT_MM:.1f})"
+                f"{p2_xy[0]*1000:.3f}, {p2_xy[1]*1000:.3f}, {_Z_FLAT_MM:.1f})"
             )
 
         lines.append("")
