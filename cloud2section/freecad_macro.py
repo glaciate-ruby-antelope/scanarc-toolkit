@@ -12,7 +12,7 @@ other (toggle visibility to switch between floors).
 
 Facades and sections — vertical row layout
 ------------------------------------------
-Placed in a horizontal row BELOW the plans, with:
+Placed in a horizontal row ABOVE the plans, with:
   - Identity rotation: image width (u) along world X, image height (Z) along
     world Y — i.e. the image appears "upright" in FreeCAD's Top view.
   - All images bottom-aligned so the SAME Y coordinate corresponds to Z=0
@@ -39,7 +39,7 @@ _Z_FLAT_MM       =  -100.0   # Z=-10 cm for all flat images
 _CROSS_ARM_MM    =  1000.0   # half-length of each cross arm (100 cm)
 _CROSS_OFFSET_MM =   800.0   # outset from plan bbox to cross centre
 _GAP_BETWEEN_MM  =  1000.0   # horizontal gap between adjacent facade images
-_GAP_BELOW_MM    =  3000.0   # vertical gap: plan bottom → top of tallest facade
+_GAP_PLAN_MM     =  3000.0   # vertical gap: plan top → bottom of facade row
 
 
 _MACRO_HEADER = '''\
@@ -50,7 +50,7 @@ _MACRO_HEADER = '''\
 #
 # Layout:
 #   Plans: stacked at real-world XY, P1=bottom-left, P2=top-right.
-#   Facades/sections: row below plans, upright (width=X, height=Y), Z=0 aligned.
+#   Facades/sections: row above plans, upright (width=X, height=Y), Z=0 aligned.
 #   All groups share the same P1 and P2 cross positions (plan bbox corners).
 #
 # Workflow:
@@ -92,7 +92,7 @@ def _upsert_plane(name, filepath, cx_mm, cy_mm, cz_mm,
     rot = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), alpha_deg)
     obj.Placement = FreeCAD.Placement(FreeCAD.Vector(cx_mm, cy_mm, cz_mm), rot)
     try:
-        obj.ViewObject.Transparency = 20
+        obj.ViewObject.Transparency = 0
         obj.ViewObject.Selectable   = False
     except Exception:
         pass
@@ -113,9 +113,9 @@ def _upsert_cross(name, cx_mm, cy_mm, cz_mm, arm_mm={arm}):
     obj.Shape = Part.Compound([e1, e2])
     obj.Label = name
     try:
-        obj.ViewObject.LineColor  = (1.0, 0.55, 0.0)
+        obj.ViewObject.LineColor  = (0.0, 0.0, 0.0)
         obj.ViewObject.LineWidth  = 2.0
-        obj.ViewObject.PointColor = (1.0, 0.55, 0.0)
+        obj.ViewObject.PointColor = (0.0, 0.0, 0.0)
         obj.ViewObject.PointSize  = 4.0
     except Exception:
         pass
@@ -196,11 +196,11 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
     # y_zero = Y coordinate in the flat layout that corresponds to Z=0 in the cloud.
     # All images are aligned so Z=0 is at y_zero → heights are comparable across them.
     if verticals:
-        max_v_max_mm = max(v["v_max_m"] * 1000 for v in verticals)
-        # Top of tallest facade = y_zero + max_v_max_mm
-        # Plan bottom = all_py_min
-        # Place row with GAP_BELOW_MM gap between plan bottom and facade top:
-        y_zero = all_py_min - _GAP_BELOW_MM - max_v_max_mm
+        min_v_min_mm = min(v["center_mm"][2] - v["ysize_mm"] / 2 for v in verticals)
+        # Bottom of lowest facade row = y_zero + min_v_min_mm
+        # Plan top = all_py_max
+        # Place row with _GAP_PLAN_MM gap between plan top and facade bottom:
+        y_zero = all_py_max + _GAP_PLAN_MM - min_v_min_mm
 
         # Assign X positions: left-to-right starting from plan left edge
         x_cursor  = all_px_min
