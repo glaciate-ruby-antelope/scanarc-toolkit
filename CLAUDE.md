@@ -187,25 +187,24 @@ The macro finishes by calling `viewTop()` + ViewFit so FreeCAD opens in top view
   Same Y coordinate = same real-world elevation across every image.
   A blue reference line marks y_zero (Z=0) across the full row.
 
-Per section (facade, section cut, or plan):
-- `App::DocumentObjectGroup` (`c2s_<name>_grp`)
-  - `Image::ImagePlane` (`c2s_<name>`) — fully opaque, non-selectable in viewport
-  - `Part::Feature` cross `c2s_<name>_p1` — black + at plan bbox bottom-left (shared registration)
-  - `Part::Feature` cross `c2s_<name>_p2` — black + at plan bbox top-right (shared registration)
+Every group contains exactly **1 image + 2 reference points**:
 
-**Datum-pair system** — group `c2s_datums_grp` (toggle on/off):
-- Sub-group `c2s_plan_dat_grp`: for each facade/section, two datums on the floor plan at the
-  section-line endpoints (P1/P2 world XY). Orange "+" = A (P1 side), blue "×" = B (P2 side).
-- Sub-group `c2s_tgt_dat_grp`: matching datums above each facade/section image, at the row X
-  projection of P1/P2 lifted by `_DATUM_CLEARANCE_MM` above the image top.
-- Both sides use the same transform T — the same X calculation as the image placement.
-- Centre of each datum is a snappable FreeCAD vertex.
+*Plan groups* (`c2s_<plan>_grp`):
+- `Image::ImagePlane` (`c2s_<plan>`) — fully opaque, non-selectable in viewport
+- `c2s_<plan>_p1` — black "+" cross at plan bbox bottom-left outset
+- `c2s_<plan>_p2` — black "+" cross at plan bbox top-right outset
 
-**Workflow — align plan to a facade:**
+*Facade/section groups* (`c2s_<name>_grp`):
+- `Image::ImagePlane` (`c2s_<name>`) — fully opaque, non-selectable in viewport
+- `c2s_<name>_da` — black "+" datum: x = fp1_x (P1 projected onto u-axis), y = y_zero
+- `c2s_<name>_db` — black "×" datum: x = fp2_x (P2 projected onto u-axis), y = y_zero
+- Both datums sit on the Z=0 floor line, within the image bounds.
+
+**Workflow — align plan to a facade/section:**
 1. Copy the plan group (Ctrl+D → Duplicate).
-2. Draft Move: snap plan-copy datum-A onto the facade's target datum-A.
-3. Draft Rotate around A: snap plan-copy datum-B onto the facade's target datum-B.
-4. The plan lands correctly oriented next to the facade.
+2. Draft Move: snap plan-copy p1 onto the facade's datum A (da).
+3. Draft Rotate around A: align plan-copy p2 to the facade's datum B (db).
+4. The plan copy is positioned adjacent to that facade.
 
 The macro is idempotent: re-running updates existing objects in place, adds new
 ones, never duplicates. Objects removed from TOML must be deleted manually.
@@ -215,20 +214,19 @@ ones, never duplicates. Objects removed from TOML must be deleted manually.
 Helpers in the generated macro:
 - `_upsert_group(name, label)` — document object group
 - `_upsert_plane(name, filepath, cx, cy, cz, xsize, ysize)` — image plane (flat, no rotation)
-- `_upsert_cross(name, cx, cy, cz, arm_mm)` — black + cross (shared bbox registration)
-- `_upsert_datum_a(name, label, cx, cy, cz, arm_mm)` — orange + datum (snappable centre vertex)
-- `_upsert_datum_b(name, label, cx, cy, cz, arm_mm)` — blue × datum (snappable centre vertex)
+- `_upsert_cross(name, cx, cy, cz, arm_mm)` — black + cross (plan p1/p2 registration)
+- `_upsert_datum_a(name, label, cx, cy, cz, arm_mm)` — black + datum (snappable centre vertex)
+- `_upsert_datum_b(name, label, cx, cy, cz, arm_mm)` — black × datum (snappable centre vertex)
 - `_upsert_line(name, x1, y1, x2, y2, cz, color, width)` — coloured line (Z=0 reference)
 - `_add_to_group(group, *objs)` — adds objects to their group
 
 Layout constants in `freecad_macro.py` (generator side, not in generated code):
 - `_Z_FLAT_MM = -100.0` — Z elevation of all images
-- `_CROSS_ARM_MM = 1000.0` — half-length of bbox registration crosses
-- `_CROSS_OFFSET_MM = 800.0` — gap from plan bbox to cross centre
+- `_CROSS_ARM_MM = 1000.0` — half-length of plan bbox crosses
+- `_CROSS_OFFSET_MM = 800.0` — gap from plan bbox edge to cross centre
 - `_GAP_BETWEEN_MM = 1000.0` — horizontal gap between adjacent facade/section images
 - `_GAP_PLAN_MM = 3000.0` — vertical gap: plan top → bottom of facade row
-- `_DATUM_ARM_MM = 500.0` — half-arm of datum markers
-- `_DATUM_CLEARANCE_MM = 800.0` — gap above image top to target datum centre
+- `_DATUM_ARM_MM = 500.0` — half-arm of facade/section datum markers
 
 ## FreeCAD drawing workflow
 

@@ -17,26 +17,22 @@ and ceiling at the top.  All images share the same y_zero so the same Y
 coordinate represents the same real-world height on every image.
 A blue reference line marks y_zero (floor level) across the full row.
 
-Datum-pair system  (1 image = 2 datums = 1 group)
---------------------------------------------------
-Every image group has exactly two datum objects — black, with snappable centre:
+Every group contains exactly one image and two reference points.
 
-  datum A  — black "+"
-  datum B  — black "×"
+Plan groups:
+  c2s_<plan>_p1 — black "+" cross at plan bbox bottom-left outset (fixed reference)
+  c2s_<plan>_p2 — black "+" cross at plan bbox top-right outset (fixed reference)
 
-Plan groups:  A and B at the shared registration-cross world positions
-              (p1x,p1y) and (p2x,p2y).  Same for every plan — these are
-              the "ground truth" reference pair.
+Facade/section groups:
+  c2s_<name>_da — black "+" datum at section-line P1, projected to the floor line
+  c2s_<name>_db — black "×" datum at section-line P2, projected to the floor line
+  Both datums sit on the Z=0 floor line, within the image bounds.
 
-Facade/section groups:  A and B at the Z=0 floor line (y_zero), at the
-              X position where the ground-truth A/B project onto this
-              facade's u-axis.  T_F(plan.A) → facade.A, T_F(plan.B) → facade.B.
-
-Workflow — align a plan copy to any facade/section:
+Workflow — align a plan copy to a facade/section:
   1. Select the plan group → Duplicate (Ctrl+D).
-  2. Draft Move: snap plan-copy datum A onto the facade group's datum A.
-  3. Draft Rotate around A: align plan-copy datum B to the facade's datum B.
-  4. The plan copy is correctly oriented next to that facade.
+  2. Draft Move: snap plan-copy p1 onto the facade's datum A.
+  3. Draft Rotate around A: align plan-copy p2 to the facade's datum B.
+  4. The plan copy is positioned adjacent to that facade.
 """
 
 import json
@@ -50,7 +46,6 @@ _CROSS_OFFSET_MM      =   800.0   # outset from plan bbox to cross centre
 _GAP_BETWEEN_MM       =  1000.0   # horizontal gap between adjacent facade images
 _GAP_PLAN_MM          =  3000.0   # vertical gap: plan top → bottom of facade row
 _DATUM_ARM_MM         =   500.0   # half-arm of datum marker lines
-_DATUM_CLEARANCE_MM   =   800.0   # gap above image top to target datum centre
 
 
 _MACRO_HEADER = '''\
@@ -59,18 +54,14 @@ _MACRO_HEADER = '''\
 # Generated automatically — do not edit.
 # Regenerate:  cloud2section run <project.toml>
 #
-# 1 image = 2 datums = 1 group.
-# Plan groups:            datum A (+) and B (×) at the shared registration
-#                         cross world positions — same "ground truth" pair
-#                         for every plan.
-# Facade/section groups:  A and B at Z=0 (floor line, y_zero), at the X
-#                         positions where plan's A/B project onto this facade.
+# Each group has exactly 1 image and 2 reference points:
+#   Plan groups:          p1 (+) and p2 (+) — shared bbox crosses
+#   Facade/section groups: da (+) at P1 floor, db (×) at P2 floor
 #
-# Workflow — align plan to any facade:
-#   1. Copy the plan group (Ctrl+D).
-#   2. Draft Move: snap plan.A onto facade.A.
-#   3. Draft Rotate around A: align plan.B to facade.B.
-#   4. Plan copy is correctly oriented next to that facade.
+# Align plan copy to a facade:
+#   1. Copy plan group (Ctrl+D).
+#   2. Draft Move: snap plan p1 → facade da.
+#   3. Draft Rotate around da: align plan p2 → facade db.
 
 import os
 import Part
@@ -213,11 +204,10 @@ except Exception:
     pass
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — {n} section(s) loaded.\\n"
-    "  Blue line = Z=0 floor level across the elevation/section row.\\n"
-    "  Each group has 2 black datums (A=+, B=×), snappable centre vertex.\\n"
-    "    Plans:          A and B at the shared reference positions (ground truth).\\n"
-    "    Facades/sections: A and B on the Z=0 line, projected from plan A/B.\\n"
-    "  Align plan to any facade: copy plan → Move A→A → Rotate B→B.\\n"
+    "  Blue line = Z=0 floor level.\\n"
+    "  Plans: p1/p2 crosses at bbox corners.\\n"
+    "  Facades/sections: da (+) at P1 floor, db (×) at P2 floor.\\n"
+    "  To align plan to facade: copy plan → Move p1→da → Rotate p2→db.\\n"
 )
 '''
 
@@ -317,18 +307,7 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"_c2 = _upsert_cross({repr(fc + '_p2')}, "
                 f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
             )
-            # Universal plan datums at the registration-cross world positions.
-            # These are the "ground truth" A/B — same for every plan group.
-            # Copy this plan and snap its A+B to any facade/section's A+B.
-            lines.append(
-                f"_da = _upsert_datum_a({repr(fc + '_da')}, 'A', "
-                f"{p1x:.3f}, {p1y:.3f}, {_Z_FLAT_MM:.1f})"
-            )
-            lines.append(
-                f"_db = _upsert_datum_b({repr(fc + '_db')}, 'B', "
-                f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
-            )
-            lines.append(f"_add_to_group(_grp, _img, _c1, _c2, _da, _db)")
+            lines.append(f"_add_to_group(_grp, _img, _c1, _c2)")
 
         else:
             cx, cy = next(vert_iter)  # consume next row position
@@ -337,45 +316,24 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
                 f"{xs:.3f}, {ys:.3f})"
             )
-            lines.append(
-                f"_c1 = _upsert_cross({repr(fc + '_p1')}, "
-                f"{p1x:.3f}, {p1y:.3f}, {_Z_FLAT_MM:.1f})"
-            )
-            lines.append(
-                f"_c2 = _upsert_cross({repr(fc + '_p2')}, "
-                f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
-            )
-            # Facade/section datums: project the universal plan datums (A=p1x/p1y,
-            # B=p2x/p2y) onto this facade's u-axis at Z=0.
-            # These are where A and B land on the facade image at ground level.
-            # Snap plan.A→here, rotate plan.B→here → plan is correctly oriented.
+            # da at P1 floor level (u=0 in image = where section line starts),
+            # db at P2 floor level (u=pick_L in image = where section line ends).
             p1_xy   = item["p1_xy"]
             p2_xy   = item["p2_xy"]
-            dx_f    = p2_xy[0] - p1_xy[0]
-            dy_f    = p2_xy[1] - p1_xy[1]
-            L_f     = math.sqrt(dx_f**2 + dy_f**2)
-            ux, uy  = dx_f / L_f, dy_f / L_f      # u_hat (metres)
+            pick_L  = math.sqrt((p2_xy[0] - p1_xy[0])**2 + (p2_xy[1] - p1_xy[1])**2)
             u_min_m = item["u_min_m"]
             x_left  = cx - xs / 2
-
-            def _proj(px_mm: float, py_mm: float) -> float:
-                """Project plan datum position onto facade u-axis → row X in mm."""
-                rel_x = px_mm / 1000 - p1_xy[0]   # metres
-                rel_y = py_mm / 1000 - p1_xy[1]
-                u_val = ux * rel_x + uy * rel_y    # metres along facade
-                return x_left + (u_val - u_min_m) * 1000
-
-            fda_x = _proj(p1x, p1y)
-            fdb_x = _proj(p2x, p2y)
+            fp1_x   = x_left + (-u_min_m) * 1000          # P1 at u=0
+            fp2_x   = x_left + (pick_L - u_min_m) * 1000  # P2 at u=pick_L
             lines.append(
                 f"_da = _upsert_datum_a({repr(fc + '_da')}, 'A', "
-                f"{fda_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
+                f"{fp1_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(
                 f"_db = _upsert_datum_b({repr(fc + '_db')}, 'B', "
-                f"{fdb_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
+                f"{fp2_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
             )
-            lines.append(f"_add_to_group(_grp, _img, _c1, _c2, _da, _db)")
+            lines.append(f"_add_to_group(_grp, _img, _da, _db)")
 
         lines.append("")
 
