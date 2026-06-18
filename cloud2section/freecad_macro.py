@@ -24,15 +24,21 @@ Plan groups:
   c2s_<plan>_p2 — black "+" cross at plan bbox top-right outset (fixed reference)
 
 Facade/section groups:
-  c2s_<name>_da — black "+" datum at section-line P1, projected to the floor line
-  c2s_<name>_db — black "×" datum at section-line P2, projected to the floor line
-  Both datums sit on the Z=0 floor line, within the image bounds.
+  c2s_<name>_da — black "+" datum: the plan p1 world point, rigidly mapped into
+                  this section's elevation frame
+  c2s_<name>_db — black "×" datum: the plan p2 world point, same mapping
+
+The mapping is the rigid transform that lays the section line horizontal at the
+Z=0 floor line (u_hat → +X).  Because it is rigid, |da−db| = |p1−p2| exactly,
+so the facade pair has the SAME separation as the plan pair and can be overlaid
+by rotation.  The datums spread out diagonally (one above the image, one below
+the floor line) — mirroring the plan's bbox diagonal.
 
 Workflow — align a plan copy to a facade/section:
   1. Select the plan group → Duplicate (Ctrl+D).
-  2. Draft Move: snap plan-copy p1 onto the facade's datum A.
-  3. Draft Rotate around A: align plan-copy p2 to the facade's datum B.
-  4. The plan copy is positioned adjacent to that facade.
+  2. Draft Move: snap plan-copy p1 onto the facade's datum A (da).
+  3. Draft Rotate around A: align plan-copy p2 to the facade's datum B (db).
+  4. The plan copy lands exactly aligned to that section's plane.
 """
 
 import json
@@ -56,7 +62,9 @@ _MACRO_HEADER = '''\
 #
 # Each group has exactly 1 image and 2 reference points:
 #   Plan groups:          p1 (+) and p2 (+) — shared bbox crosses
-#   Facade/section groups: da (+) at P1 floor, db (×) at P2 floor
+#   Facade/section groups: da (+) and db (×) — the plan's p1/p2 world points
+#                          rigidly mapped into this section's elevation frame
+#                          (same separation as the plan pair, so they overlay).
 #
 # Align plan copy to a facade:
 #   1. Copy plan group (Ctrl+D).
@@ -316,22 +324,42 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
                 f"{xs:.3f}, {ys:.3f})"
             )
-            # da at P1 floor level (u=0 in image = where section line starts),
-            # db at P2 floor level (u=pick_L in image = where section line ends).
+            # The two datums are the SAME world points as the plan's p1/p2 bbox
+            # crosses, rigidly transformed into this section's elevation frame.
+            # The rigid transform R is defined by mapping the section line into
+            # the row: P1 -> (fp1_x, y_zero), with u_hat -> +X (horizontal).
+            # Applying R to the bbox corners keeps |da-db| = |p1-p2| (separation
+            # matches the plan) AND encodes the exact rotation that levels this
+            # section.  So a copied plan: Move p1->da, Rotate around da p2->db,
+            # lands perfectly aligned.  (One datum sits above the image, the
+            # other below the floor line, mirroring the plan's diagonal spread.)
             p1_xy   = item["p1_xy"]
             p2_xy   = item["p2_xy"]
-            pick_L  = math.sqrt((p2_xy[0] - p1_xy[0])**2 + (p2_xy[1] - p1_xy[1])**2)
+            dx_f    = p2_xy[0] - p1_xy[0]
+            dy_f    = p2_xy[1] - p1_xy[1]
+            pick_L  = math.sqrt(dx_f**2 + dy_f**2)
+            ux, uy  = dx_f / pick_L, dy_f / pick_L   # section u_hat (world)
             u_min_m = item["u_min_m"]
             x_left  = cx - xs / 2
-            fp1_x   = x_left + (-u_min_m) * 1000          # P1 at u=0
-            fp2_x   = x_left + (pick_L - u_min_m) * 1000  # P2 at u=pick_L
+            fp1_x   = x_left + (-u_min_m) * 1000      # where P1 (u=0) lands
+
+            def _to_row(px_mm: float, py_mm: float) -> tuple[float, float]:
+                """Rigidly map a world point (mm) into this section's row frame."""
+                dxx = px_mm / 1000 - p1_xy[0]        # metres, relative to P1
+                dyy = py_mm / 1000 - p1_xy[1]
+                u_comp = ux * dxx + uy * dyy          # along the section line
+                perp   = -uy * dxx + ux * dyy         # left of the section line
+                return (fp1_x + u_comp * 1000, y_zero + perp * 1000)
+
+            da_x, da_y = _to_row(p1x, p1y)            # ↔ plan p1 cross
+            db_x, db_y = _to_row(p2x, p2y)            # ↔ plan p2 cross
             lines.append(
                 f"_da = _upsert_datum_a({repr(fc + '_da')}, 'A', "
-                f"{fp1_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
+                f"{da_x:.3f}, {da_y:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(
                 f"_db = _upsert_datum_b({repr(fc + '_db')}, 'B', "
-                f"{fp2_x:.3f}, {y_zero:.3f}, {_Z_FLAT_MM:.1f})"
+                f"{db_x:.3f}, {db_y:.3f}, {_Z_FLAT_MM:.1f})"
             )
             lines.append(f"_add_to_group(_grp, _img, _da, _db)")
 

@@ -196,15 +196,25 @@ Every group contains exactly **1 image + 2 reference points**:
 
 *Facade/section groups* (`c2s_<name>_grp`):
 - `Image::ImagePlane` (`c2s_<name>`) — fully opaque, non-selectable in viewport
-- `c2s_<name>_da` — black "+" datum: x = fp1_x (P1 projected onto u-axis), y = y_zero
-- `c2s_<name>_db` — black "×" datum: x = fp2_x (P2 projected onto u-axis), y = y_zero
-- Both datums sit on the Z=0 floor line, within the image bounds.
+- `c2s_<name>_da` — black "+" datum: the plan's `p1` world point, rigidly mapped
+  into this section's elevation frame
+- `c2s_<name>_db` — black "×" datum: the plan's `p2` world point, same mapping
+
+The mapping is the rigid transform that lays the section line horizontal at the
+Z=0 floor line (`u_hat` → +X). Being rigid, `|da−db| = |p1−p2|` exactly — the
+facade pair has the **same separation as the plan pair** and therefore can be
+overlaid by rotation. The two datums spread diagonally (one above the image, one
+below the floor line), mirroring the plan's bbox diagonal.
+
+**Geometric guarantee:** `|plan.p1 − plan.p2| = |facade.da − facade.db|`, and the
+rotation that maps `p1→da, p2→db` is exactly the angle that levels this section's
+`u_hat`. So snap-move + snap-rotate aligns the plan copy precisely.
 
 **Workflow — align plan to a facade/section:**
 1. Copy the plan group (Ctrl+D → Duplicate).
 2. Draft Move: snap plan-copy p1 onto the facade's datum A (da).
 3. Draft Rotate around A: align plan-copy p2 to the facade's datum B (db).
-4. The plan copy is positioned adjacent to that facade.
+4. The plan copy lands exactly aligned to that section's plane.
 
 The macro is idempotent: re-running updates existing objects in place, adds new
 ones, never duplicates. Objects removed from TOML must be deleted manually.
