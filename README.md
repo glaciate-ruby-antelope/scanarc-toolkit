@@ -23,16 +23,30 @@ Tone mapping: square-root scale, inverted (dense = dark, empty = white).
 
 ## Installation (Fedora / Linux)
 
-### As an app (recommended)
+### As a Flatpak (recommended)
+
+Build a single self-contained bundle that runs on any Linux distro (Fedora,
+Ubuntu/Debian, Arch, …) with no dependency on the target's system Python:
 
 ```bash
-bash packaging/install.sh
+sudo dnf install -y flatpak-builder        # once, on the build machine
+bash packaging/flatpak/build-flatpak.sh
 ```
 
-Creates an isolated venv under `~/.local/share/cloud2section/`, installs the
-`cloud2section` / `cloud2section-ui` commands into `~/.local/bin/`, and adds a
-GNOME launcher. Re-run the script to update. Run it standalone (without the
-source tree) to install from PyPI.
+This produces `cloud2section-<version>.flatpak` in the repo root. Copy that one
+file to any machine and install it:
+
+```bash
+flatpak install --user cloud2section-<version>.flatpak
+```
+
+The app appears in the GNOME menu. The terminal CLI is available through Flatpak:
+
+```bash
+flatpak run --command=cloud2section com.scanarc.Cloud2Section run project.toml
+# optional convenience alias:
+alias cloud2section='flatpak run --command=cloud2section com.scanarc.Cloud2Section'
+```
 
 ### For development
 

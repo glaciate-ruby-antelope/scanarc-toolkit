@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Build a self-contained Flatpak bundle of cloud2section.
+#
+#   bash packaging/flatpak/build-flatpak.sh
+#
+# Output: cloud2section-<version>.flatpak in the repo root — copy it to any Linux
+# machine and install with:  flatpak install --user cloud2section-<version>.flatpak
+#
+# Prerequisite (once, on the build machine):  sudo dnf install -y flatpak-builder
+set -euo pipefail
+
+APP_ID="com.scanarc.Cloud2Section"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+MANIFEST="$SCRIPT_DIR/$APP_ID.yaml"
+RUNTIME_VERSION="24.08"
+
+cd "$PROJECT_ROOT"
+
+# Version from the package source of truth.
+VERSION="$(python3 -c 'import re,pathlib; print(re.search(r"__version__ = \"([^\"]+)\"", pathlib.Path("cloud2section/__init__.py").read_text()).group(1))')"
+BUNDLE="$PROJECT_ROOT/cloud2section-$VERSION.flatpak"
+
+echo "=== cloud2section Flatpak builder (v$VERSION) ==="
+
+if ! command -v flatpak-builder >/dev/null 2>&1; then
+    echo "ERROR: flatpak-builder not found. Install it with:"
+    echo "  sudo dnf install -y flatpak-builder"
+    exit 1
+fi
+
+# --- Flathub remote + runtime/sdk (user install, no root needed) ---
+flatpak remote-add --if-not-exists --user flathub \
+    https://flathub.org/repo/flathub.flatpakrepo
+flatpak install --user -y flathub \
+    "org.freedesktop.Platform//$RUNTIME_VERSION" \
+    "org.freedesktop.Sdk//$RUNTIME_VERSION"
+
+# --- Build into a local repo, then export a single-file bundle ---
+BUILD_DIR="$SCRIPT_DIR/.build"
+REPO_DIR="$SCRIPT_DIR/.repo"
+
+flatpak-builder --user --force-clean --repo="$REPO_DIR" "$BUILD_DIR" "$MANIFEST"
+
+flatpak build-bundle "$REPO_DIR" "$BUNDLE" "$APP_ID"
+
+echo ""
+echo "Done! Bundle written to:"
+echo "  $BUNDLE"
+echo ""
+echo "Install on this or any other Linux machine:"
+echo "  flatpak install --user \"$BUNDLE\""
+echo ""
+echo "Run the GUI:"
+echo "  flatpak run $APP_ID"
+echo ""
+echo "Run the CLI:"
+echo "  flatpak run --command=cloud2section $APP_ID run project.toml"

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=cloud2section
+Comment=X-ray sections from LiDAR point clouds, for FreeCAD
+Exec=cloud2section-ui %f
+Icon=com.scanarc.Cloud2Section
+Type=Application
+Categories=Graphics;Science;Engineering;
+MimeType=application/toml;
+StartupNotify=true

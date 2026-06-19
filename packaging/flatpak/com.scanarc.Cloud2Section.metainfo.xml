@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.scanarc.Cloud2Section</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <name>cloud2section</name>
+  <summary>X-ray orthographic sections from LiDAR point clouds, for FreeCAD</summary>
+
+  <developer id="com.scanarc">
+    <name>scan-arc</name>
+  </developer>
+
+  <url type="homepage">https://scan-arc.com</url>
+
+  <description>
+    <p>
+      cloud2section reads a LiDAR point cloud (LAS, LAZ, or E57) and produces PNG
+      X-ray images of facades, cut sections, and floor plans, positioned in 3D
+      space for architectural survey workflows.
+    </p>
+    <p>
+      It generates a FreeCAD Python macro that loads every image as an image plane
+      at the correct coordinates inside organised group folders, ready for tracing
+      in the Draft workbench. The X-ray algorithm uses voxel accumulation plus sqrt
+      tone mapping; a surface mode renders the outermost RGB surface instead.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">com.scanarc.Cloud2Section.desktop</launchable>
+
+  <provides>
+    <binary>cloud2section</binary>
+    <binary>cloud2section-ui</binary>
+  </provides>
+
+  <categories>
+    <category>Graphics</category>
+    <category>Science</category>
+    <category>Engineering</category>
+  </categories>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.4.1" date="2026-06-19">
+      <description>
+        <p>Uniform field alignment, 2-decimal display, undo/redo, and UX/performance improvements.</p>
+      </description>
+    </release>
+  </releases>
+</component>

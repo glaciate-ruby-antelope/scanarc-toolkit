@@ -454,6 +454,22 @@ macro from being written as `.FCMacro` (hidden file).
 `_load_file()` resolves `las_file` relative to the TOML, checks existence, shows an
 error dialog if not found, starts `CloudLoader` automatically if file exists.
 
+## Packaging
+
+Distribution is via **Flatpak** — `packaging/flatpak/`. App ID
+`com.scanarc.Cloud2Section`. `build-flatpak.sh` builds against the
+`org.freedesktop.Platform//24.08` runtime (Python 3.12) and emits a single
+`cloud2section-<version>.flatpak` bundle that installs on any distro. Deps are
+pip-installed from PyPI manylinux wheels at build time (`--share=network` build
+arg; no runtime network). Sandbox uses `--filesystem=host` because the generated
+`.FCMacro` embeds absolute image paths and the app reads/writes clouds anywhere.
+GUI is the `command` (`cloud2section-ui`); CLI via
+`flatpak run --command=cloud2section …`. The desktop/icon/metainfo basenames must
+equal the app ID. `build-flatpak.sh` reads the version from `__init__.py`.
+
+For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
+`packaging/install.sh` was removed in favour of the Flatpak.
+
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
