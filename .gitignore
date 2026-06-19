@@ -7,3 +7,6 @@ __pycache__/
 # Flatpak build artifacts
 /*.flatpak
 .flatpak-builder/
+
+# Local test project (not part of the repo)
+/TestProject/
