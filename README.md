@@ -21,21 +21,29 @@ Tone mapping: square-root scale, inverted (dense = dark, empty = white).
 
 ---
 
-## Installation (Fedora)
+## Installation (Fedora / Linux)
+
+### As an app (recommended)
+
+```bash
+bash packaging/install.sh
+```
+
+Creates an isolated venv under `~/.local/share/cloud2section/`, installs the
+`cloud2section` / `cloud2section-ui` commands into `~/.local/bin/`, and adds a
+GNOME launcher. Re-run the script to update. Run it standalone (without the
+source tree) to install from PyPI.
+
+### For development
 
 ```bash
 cd /path/to/cloud2section
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e .
+pip install -e ".[gui]"
 ```
 
-Add a permanent alias so the command works from any directory:
-
-```bash
-echo 'alias cloud2section="/path/to/cloud2section/.venv/bin/cloud2section"' >> ~/.bashrc
-source ~/.bashrc
-```
+The `[gui]` extra pulls in PyQt6 for the visual editor.
 
 ---
 
@@ -116,8 +124,8 @@ Output:
 2. **Macro > Macros... > My_House.FCMacro > Execute**.
 3. All images appear **flat on the XY plane at Z=−10 cm** in a 2D drafting layout:
    - **Floor plans** at their real-world XY centre (stacked — toggle visibility).
-   - **Facades and sections** in a horizontal row below the plans, placed upright
-     (width along X, height along Y), all Z=0-aligned.
+   - **Facades and sections** in a horizontal row above the plans, floor (Z=0) at
+     the bottom (width along X, height = real-world Z along Y).
 4. A **blue horizontal line** marks Z=0 (world floor level) across the row.
 5. Use the **Draft workbench** to trace over the images.
 
@@ -135,21 +143,17 @@ Heights align across all facades and sections: the Y coordinate in the flat
 layout equals real-world Z (plus a constant offset). A horizontal line at any
 window or slab height crosses all elements at the correct elevation.
 
-### 6. Folding a facade back to its plan position
+### 6. Aligning a plan to a facade or section
 
-Each facade/section group contains two extra crosses for plan comparison:
+Every group carries a matching **Datum A** / **Datum B** pair — black circles
+with a snappable centre vertex. The plan's pair and each facade's pair span the
+**same distance**, so a copy of the plan can be snapped onto any facade:
 
-- **`fp1` / `fp2`** (orange, inside group) — the P1/P2 pick positions within
-  the row image, at floor level. These move with the group.
-- **`sp1` / `sp2`** (orange, standalone) — fixed markers at the real-world
-  P1/P2 XY positions, sitting on the building outline in the floor plan.
-
-To check alignment between a facade and the plan:
-1. Select the facade group.
-2. **Draft Move** — pick `fp1` as reference, pick `sp1` as destination.
-3. The group translates: the image moves near its wall on the plan (upright).
-4. Optionally rotate the group by `alpha_deg` around `sp1` for exact unfolded
-   alignment.
+1. Select the plan group → **Duplicate** (Ctrl+D).
+2. **Draft Move** — snap the copy's *Datum A* onto the facade's *Datum A*.
+3. **Draft Rotate** around Datum A — bring the copy's *Datum B* onto the facade's
+   *Datum B*.
+4. The plan copy lands correctly oriented next to that facade.
 
 ### 7. Adding a section later
 
@@ -196,11 +200,12 @@ points      = [[x1, y1], [x2, y2]]
 render_mode = "surface"
 point_size  = 2         # optional: expand sparse points to 2×2 px
 
-# Cut sections — slab is measured from the plane going back (not symmetric).
+# Cut sections — default slab is 2 m in FRONT of the cut plane, 0 m behind.
 [[sections]]
 name       = "schnitt_AA"
 points     = [[x1, y1], [x2, y2]]
-slab_depth = 0.10   # depth behind the cut plane
+# w_front  = 2.0   # default: 2 m in front of the cut
+# w_back   = 0.10  # optional: also render this far behind the cut
 
 # Horizontal plans — defined by Z range. 0.00 = main door threshold.
 [[plans]]
@@ -240,42 +245,54 @@ Use `point_size = 2` or `3` to fill pixel gaps in sparse scans.
 | Limit to building only | 1.0 m   | building depth (e.g. 15 m) |
 | Surface only (thin)    | 0.05 m  | 0.05 m |
 
-**Sections** use `slab_depth` (measured behind the cut plane):
+**Sections** default to `w_front = 2.0` m (in front of the cut) and `w_back = 0.0`:
 
-| Use case                   | slab_depth |
-|----------------------------|------------|
-| Crisp cut line             | 0.05–0.10 m |
-| Show both wall faces       | wall thickness + margin |
+| Use case                       | w_front | w_back |
+|--------------------------------|---------|--------|
+| Look forward from the cut (default) | 2.0 m | 0.0 m |
+| Crisp cut line only            | 0.10 m  | 0.0 m |
+| Show depth behind the cut too  | 2.0 m   | wall thickness + margin |
+
+(Legacy `slab_depth` is still accepted and maps to depth behind the cut.)
 
 **Plans** use `z_bottom` / `z_top` (absolute Z in metres).
+
+### Image margin
+
+Each image gets a **10% proportional margin** on every side (so the crop is never
+tight). The project-level `padding` (metres, default `0`) adds extra absolute
+margin on top of that.
 
 ---
 
 ## FreeCAD macro — what it creates
 
 All images are placed **flat on the XY plane at Z=−10 cm**. Work in Top view.
+Image planes are fully opaque and click-through (`Selectable = False`) — toggle
+visibility from the model tree with Space.
 
-**Floor plans** — at their real-world XY centre, stacked on top of each other.
-Each plan group contains:
-- **ImagePlane** (`c2s_<name>`) — 20% transparent, click-through.
-- **Cross p1** (`c2s_<name>_p1`) — orange cross at the plan bbox bottom-left.
-- **Cross p2** (`c2s_<name>_p2`) — orange cross at the plan bbox top-right.
+Every group holds exactly **one image and two datum points**. A datum is a small
+black circle with a single snappable centre vertex (one clear snap target — no
+crossing lines whose midpoint also reads as an intersection). Object labels use
+spaces, not underscores.
 
-**Facades and sections** — in a row below the plans, placed upright.
-Each group contains:
-- **ImagePlane** (`c2s_<name>`) — 20% transparent, click-through.
-- **Cross p1 / p2** — shared registration marks at the plan bounding-box corners
-  (identical across all plans and facades — global reference).
-- **Cross fp1 / fp2** — pick positions within the row image at floor level (Z=0).
-  Move with the group; use as fold-back handles (see workflow above).
+**Floor plans** — at their real-world XY centre, stacked (toggle visibility):
+- `<name>` — the image plane.
+- `<name> Datum A` — circle at the plan bounding-box bottom-left.
+- `<name> Datum B` — circle at the plan bounding-box top-right.
 
-**Standalone (not in any group):**
-- **Cross sp1 / sp2** (`c2s_<name>_sp1/sp2`) — fixed markers at the real-world
-  P1/P2 XY positions for each facade/section, visible on the floor plan.
-- **Blue line** (`c2s__z0`) — horizontal reference at Z=0 across the full row.
+**Facades and sections** — in a row above the plans, floor (Z=0) at the bottom:
+- `<name>` — the image plane.
+- `<name> Datum A` / `<name> Datum B` — the plan's Datum A/B world points rigidly
+  mapped into this elevation. They keep the **same separation** as the plan pair,
+  so the two can be overlaid by rotation (see *Aligning a plan to a facade*).
+
+**Z=0 line** — a blue horizontal reference at floor level across the whole row.
 
 The macro is idempotent: re-running updates existing objects in place, adds new
-ones, never duplicates. Objects removed from the TOML must be deleted manually.
+ones, never duplicates, and leaves traced geometry untouched. Objects removed
+from the TOML must be deleted manually. (Re-running does not reorder objects
+already present in an open document — the new order shows in a fresh document.)
 
 ---
 
@@ -325,15 +342,19 @@ pip install 'cloud2section[gui]'
 ### Workflow
 
 1. **File → Open project** — opens a TOML; the linked cloud loads automatically.
-   A progress dialog appears while loading; click **Cancel** to abort.
+   A progress dialog appears while loading; click **Cancel** to abort. The file
+   dialogs use the native GNOME chooser and remember the last folder; `.toml` is
+   added automatically on save.
 2. **File → Open Cloud** — load a different or new point cloud.
 3. **+ Facade / + Section / + Plan** — drag in the canvas to define.
-4. Click to select → adjust handles or edit parameters on the right.
-5. **Middle-mouse drag** to pan; **scroll wheel** to zoom.
-6. **Process → Generate All** (Ctrl+R) — saves TOML and runs the CLI.
-   A progress dialog appears; click **Cancel** to stop generation.
-7. The FCMacro is written to the project folder; run it in FreeCAD.
-8. **Window → Show Log** (Ctrl+L) — view CLI output from the last run.
+4. Click to select → adjust handles or edit parameters on the right. Blank an
+   override field with its inline **✕** to fall back to the project default.
+5. **Edit → Undo / Redo** (Ctrl+Z / Ctrl+Shift+Z) — step through changes.
+6. **Middle-mouse drag** to pan; **scroll wheel** to zoom.
+7. **Process → Generate All** (Ctrl+R) — saves TOML and runs the CLI (image
+   generation runs in parallel). A progress dialog appears; **Cancel** stops it.
+8. The FCMacro is written to the project folder; run it in FreeCAD.
+9. **Window → Show Log** (Ctrl+L) — view CLI output from the last run.
 
 ### Key interactions
 
@@ -341,9 +362,12 @@ pip install 'cloud2section[gui]'
 |--------|--------|
 | Click item | Select (brings to front, shows handles) |
 | Drag body | Move item (translate P1+P2) |
-| Drag handle | Move individual endpoint or depth edge |
+| Drag handle | Resize — re-orients the line; hold **Shift** to keep its angle |
+| **Shift** while drawing | Snap the new line to horizontal / vertical |
 | Click orange triangle | Reverse facade direction (flip n_hat) |
+| Drag tree item | Reorder within its category (Facades / Sections / Plans) |
 | Double-click tree item | Rename |
+| **Delete** | Remove the selected item (with confirmation) |
 | Middle-mouse drag | Pan viewport |
 | Scroll wheel | Zoom |
 
@@ -355,10 +379,15 @@ pip install 'cloud2section[gui]'
 cloud2section init  <name> <las_file>            Create project TOML template
 cloud2section run   <project.toml>               Process all sections + generate macro
 cloud2section run   <project.toml> --only <name> Process a single section
+cloud2section run   <project.toml> --jobs <N>    Parallel workers (0=auto, 1=sequential)
 cloud2section probe <project.toml> <name>        Diagnose a failing section
 cloud2section info  <project.toml>               Print project summary
 cloud2section ui    [project.toml]               Open standalone GUI editor
 ```
+
+Image generation runs in parallel by default (auto-capped at 4 workers). The
+cloud is loaded once and shared with workers via `fork` — no copying. Lower
+`--jobs` if memory is tight (each worker allocates per-section arrays).
 
 ---
 
@@ -379,7 +408,6 @@ CloudCompare first (Edit > Crop).
 | numpy        | Vectorised voxel projection |
 | Pillow       | PNG output                  |
 | click        | CLI                         |
-| tqdm         | Progress bar                |
 | PyQt6        | Standalone GUI (optional)   |
 
 No GDAL, no rasterio, no heavy system dependencies.
