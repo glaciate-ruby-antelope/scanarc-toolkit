@@ -359,8 +359,29 @@ MainWindow:
 ### Menus
 
 - **File**: New project / Open project / Save / Open Cloud (Ctrl+Shift+O) / Quit
+- **Edit**: Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z)
 - **Process**: Generate All (Ctrl+R) / Generate Selected (Ctrl+Shift+R)
 - **Window**: Show Log (Ctrl+L) / About cloud2section
+
+### Undo/redo (v0.4.1)
+
+Snapshot-based on `self._state` (deep copies). Every mutation funnels through
+`_mark_dirty()`, which restarts a 500 ms settle timer (`_commit_timer`); when it
+fires, `_commit_undo_state()` pushes the previous `_committed_state` if the state
+changed — so a burst of edits (typing, dragging) collapses into one undo step.
+`_undo`/`_redo` swap between undo/redo stacks and call `_apply_state()` (rebuilds
+canvas + tree). `_restoring` guards against re-entrant snapshots. History resets
+on open/new (`_reset_undo`). Stack capped at 50.
+
+### Props panel formatting (v0.4.1)
+
+`_PropsBase` gives every row a fixed-width right-aligned label (`_mk_label` +
+`_finalize_labels`) and `_std_field()` makes inputs expand uniformly, so all
+fields align on both sides across the main form and the Overrides group. Spin
+boxes show 2 decimals (`_SPIN_DECIMALS`) except pixel size (`cell_size`, 3 dp so
+0.005 works). `QLocale.setDefault(QLocale.c())` forces "." as the decimal
+separator regardless of system locale. Override spins have an inline "X" clear
+button (`_add_clear_button`) that resets them to blank (= project default).
 
 ### Canvas items
 
@@ -436,7 +457,7 @@ error dialog if not found, starts `CloudLoader` automatically if file exists.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.4.0**
+Current: **0.4.1**
 
 ## Image margin (v0.4.0)
 

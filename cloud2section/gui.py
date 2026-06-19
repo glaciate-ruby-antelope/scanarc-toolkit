@@ -13,18 +13,19 @@ Menus:
 
 from __future__ import annotations
 
+import copy
 import os
 import sys
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QLocale, QProcess, QSettings, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QLocale, QProcess, QSettings, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QFont, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QProgressBar, QPushButton, QScrollArea,
+    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSpinBox, QSplitter, QStackedWidget, QStatusBar, QStyle, QTabWidget,
     QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -234,6 +235,16 @@ class CloudLoader(QThread):
 
 # ── Optional spin helpers ──────────────────────────────────────────────────────
 
+_SPIN_DECIMALS = 2   # GUI display precision for metre fields
+
+
+def _std_field(w):
+    """Uniform field sizing so all inputs match width and align on both sides."""
+    w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    w.setMinimumWidth(70)
+    return w
+
+
 def _add_clear_button(spin):
     """Add a small 'X' inside a spin box that resets it to blank (= default)."""
     icon = spin.style().standardIcon(QStyle.StandardPixmap.SP_LineEditClearButton)
@@ -245,7 +256,7 @@ def _add_clear_button(spin):
 class _OptSpin(QDoubleSpinBox):
     def __init__(self, suffix="", parent=None):
         super().__init__(parent)
-        self.setDecimals(4); self.setRange(-99999, 99999); self.setSingleStep(0.1)
+        self.setDecimals(_SPIN_DECIMALS); self.setRange(-99999, 99999); self.setSingleStep(0.1)
         if suffix:
             self.setSuffix(f" {suffix}")
         self._blank = True
@@ -431,9 +442,37 @@ class AboutDialog(QDialog):
 
 # ── Properties widgets (no Delete button — handled by toolbar "-") ─────────────
 
-class FacadePropsWidget(QWidget):
+class _PropsBase(QWidget):
+    """Shared base: fixed-width right-aligned labels so every field column starts
+    at the same x and (with expanding fields) ends at the same x — fields match
+    visually across both the main form and the Overrides group."""
     changed = pyqtSignal()
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._row_labels: list[QLabel] = []
+
+    def _mk_label(self, text: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._row_labels.append(lbl)
+        return lbl
+
+    def _finalize_labels(self):
+        fm = self.fontMetrics()
+        w = max((fm.horizontalAdvance(l.text()) for l in self._row_labels), default=0) + 8
+        for l in self._row_labels:
+            l.setFixedWidth(w)
+
+
+def _make_form() -> QFormLayout:
+    f = QFormLayout()
+    f.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    f.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+    return f
+
+
+class FacadePropsWidget(_PropsBase):
     def __init__(self, sec_type: str, parent=None):
         super().__init__(parent)
         self._sec_type = sec_type
@@ -441,32 +480,34 @@ class FacadePropsWidget(QWidget):
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.setContentsMargins(4, 4, 4, 4)
 
-        form = QFormLayout()
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        self.name_edit = QLineEdit()
-        form.addRow("Name:", self.name_edit)
+        form = _make_form()
+        self.name_edit = _std_field(QLineEdit())
+        form.addRow(self._mk_label("Name:"), self.name_edit)
 
         for attr, prefix in (("p1_x","X"), ("p1_y","Y"), ("p2_x","X"), ("p2_y","Y")):
-            w = QDoubleSpinBox(); w.setRange(-99999, 99999); w.setDecimals(4); w.setPrefix(f"{prefix} ")
+            w = QDoubleSpinBox(); w.setRange(-99999, 99999)
+            w.setDecimals(_SPIN_DECIMALS); w.setPrefix(f"{prefix} "); _std_field(w)
             setattr(self, attr, w)
 
-        p1_row = QWidget(); hl = QHBoxLayout(p1_row); hl.setContentsMargins(0,0,0,0)
+        p1_row = QWidget(); hl = QHBoxLayout(p1_row); hl.setContentsMargins(0,0,0,0); hl.setSpacing(4)
         hl.addWidget(self.p1_x); hl.addWidget(self.p1_y)
-        p2_row = QWidget(); hl2 = QHBoxLayout(p2_row); hl2.setContentsMargins(0,0,0,0)
+        p1_row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        p2_row = QWidget(); hl2 = QHBoxLayout(p2_row); hl2.setContentsMargins(0,0,0,0); hl2.setSpacing(4)
         hl2.addWidget(self.p2_x); hl2.addWidget(self.p2_y)
-        form.addRow("P1:", p1_row)
-        form.addRow("P2:", p2_row)
+        p2_row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        form.addRow(self._mk_label("P1:"), p1_row)
+        form.addRow(self._mk_label("P2:"), p2_row)
 
         grp = QGroupBox("Overrides (blank = project default)")
-        gf = QFormLayout(grp)
-        gf.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        self.w_front_spin = _OptSpin("m")
-        self.w_back_spin  = _OptSpin("m")
-        self.slab_spin    = _OptSpin("m")
-        self.cell_spin    = _OptSpin("m"); self.cell_spin.setRange(0.001, 1.0)
-        self.layers_spin  = _OptSpinInt()
-        self.render_combo = _OptCombo(_RENDER_MODES)
-        self.psize_spin   = _OptSpinInt()
+        gf = _make_form(); grp.setLayout(gf)
+        self.w_front_spin = _std_field(_OptSpin("m"))
+        self.w_back_spin  = _std_field(_OptSpin("m"))
+        self.slab_spin    = _std_field(_OptSpin("m"))
+        self.cell_spin    = _std_field(_OptSpin("m"))
+        self.cell_spin.setRange(0.001, 1.0); self.cell_spin.setDecimals(3); self.cell_spin.setSingleStep(0.001)
+        self.layers_spin  = _std_field(_OptSpinInt())
+        self.render_combo = _std_field(_OptCombo(_RENDER_MODES))
+        self.psize_spin   = _std_field(_OptSpinInt())
 
         self.w_front_spin.setToolTip(
             "Depth rendered in FRONT of the plane, toward the scanner/camera "
@@ -493,15 +534,16 @@ class FacadePropsWidget(QWidget):
             "sparse clouds. (TOML: point_size)")
 
         if sec_type == "facade":
-            gf.addRow("Depth in front (m):", self.w_front_spin)
-            gf.addRow("Depth behind (m):",   self.w_back_spin)
+            gf.addRow(self._mk_label("Depth in front (m):"), self.w_front_spin)
+            gf.addRow(self._mk_label("Depth behind (m):"),   self.w_back_spin)
         else:
-            gf.addRow("Slab depth (m):",     self.slab_spin)
-            gf.addRow("Depth in front (m):", self.w_front_spin)
-        gf.addRow("Pixel size (m):",  self.cell_spin)
-        gf.addRow("Depth layers:",    self.layers_spin)
-        gf.addRow("Render mode:",     self.render_combo)
-        gf.addRow("Point size (px):", self.psize_spin)
+            gf.addRow(self._mk_label("Slab depth (m):"),     self.slab_spin)
+            gf.addRow(self._mk_label("Depth in front (m):"), self.w_front_spin)
+        gf.addRow(self._mk_label("Pixel size (m):"),  self.cell_spin)
+        gf.addRow(self._mk_label("Depth layers:"),    self.layers_spin)
+        gf.addRow(self._mk_label("Render mode:"),     self.render_combo)
+        gf.addRow(self._mk_label("Point size (px):"), self.psize_spin)
+        self._finalize_labels()
 
         layout.addLayout(form)
         layout.addWidget(grp)
@@ -542,35 +584,32 @@ class FacadePropsWidget(QWidget):
         }
 
 
-class PlanPropsWidget(QWidget):
-    changed = pyqtSignal()
-
+class PlanPropsWidget(_PropsBase):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.setContentsMargins(4, 4, 4, 4)
 
-        form = QFormLayout()
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        self.name_edit = QLineEdit()
-        form.addRow("Name:", self.name_edit)
-        self.z_bottom = QDoubleSpinBox()
-        self.z_bottom.setRange(-999, 999); self.z_bottom.setDecimals(3); self.z_bottom.setSuffix(" m")
+        form = _make_form()
+        self.name_edit = _std_field(QLineEdit())
+        form.addRow(self._mk_label("Name:"), self.name_edit)
+        self.z_bottom = _std_field(QDoubleSpinBox())
+        self.z_bottom.setRange(-999, 999); self.z_bottom.setDecimals(_SPIN_DECIMALS); self.z_bottom.setSuffix(" m")
         self.z_bottom.setToolTip("Floor elevation of the plan slice in metres (TOML: z_bottom).")
-        self.z_top    = QDoubleSpinBox()
-        self.z_top.setRange(-999, 999);    self.z_top.setDecimals(3);    self.z_top.setSuffix(" m")
+        self.z_top    = _std_field(QDoubleSpinBox())
+        self.z_top.setRange(-999, 999);    self.z_top.setDecimals(_SPIN_DECIMALS);    self.z_top.setSuffix(" m")
         self.z_top.setToolTip("Ceiling elevation of the plan slice in metres (TOML: z_top).")
-        form.addRow("Floor Z (m):",   self.z_bottom)
-        form.addRow("Ceiling Z (m):", self.z_top)
+        form.addRow(self._mk_label("Floor Z (m):"),   self.z_bottom)
+        form.addRow(self._mk_label("Ceiling Z (m):"), self.z_top)
 
         grp = QGroupBox("Overrides (blank = project default)")
-        gf = QFormLayout(grp)
-        gf.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        self.cell_spin    = _OptSpin("m"); self.cell_spin.setRange(0.001, 1.0)
-        self.layers_spin  = _OptSpinInt()
-        self.render_combo = _OptCombo(_RENDER_MODES)
-        self.psize_spin   = _OptSpinInt()
+        gf = _make_form(); grp.setLayout(gf)
+        self.cell_spin    = _std_field(_OptSpin("m"))
+        self.cell_spin.setRange(0.001, 1.0); self.cell_spin.setDecimals(3); self.cell_spin.setSingleStep(0.001)
+        self.layers_spin  = _std_field(_OptSpinInt())
+        self.render_combo = _std_field(_OptCombo(_RENDER_MODES))
+        self.psize_spin   = _std_field(_OptSpinInt())
         self.cell_spin.setToolTip(
             "Pixel size — the real-world size each image pixel represents.\n"
             "e.g. 0.005 = 5 mm per pixel. Smaller = sharper detail but a larger\n"
@@ -585,10 +624,11 @@ class PlanPropsWidget(QWidget):
             "Point size — how many pixels wide each scan point is drawn\n"
             "(surface render only). 1 = single pixel; use 2–3 to fill gaps in\n"
             "sparse clouds. (TOML: point_size)")
-        gf.addRow("Pixel size (m):",  self.cell_spin)
-        gf.addRow("Depth layers:",    self.layers_spin)
-        gf.addRow("Render mode:",     self.render_combo)
-        gf.addRow("Point size (px):", self.psize_spin)
+        gf.addRow(self._mk_label("Pixel size (m):"),  self.cell_spin)
+        gf.addRow(self._mk_label("Depth layers:"),    self.layers_spin)
+        gf.addRow(self._mk_label("Render mode:"),     self.render_combo)
+        gf.addRow(self._mk_label("Point size (px):"), self.psize_spin)
+        self._finalize_labels()
 
         layout.addLayout(form)
         layout.addWidget(grp)
@@ -691,6 +731,17 @@ class MainWindow(QMainWindow):
         self._block_prop_signals = False
         self._block_tree_signals = False
 
+        # Undo/redo: snapshot-based, coalesced via a short settle timer so a burst
+        # of edits (typing, dragging) collapses into one undo step.
+        self._undo_stack: list[dict] = []
+        self._redo_stack: list[dict] = []
+        self._committed_state: dict = copy.deepcopy(self._state)
+        self._restoring = False
+        self._commit_timer = QTimer(self)
+        self._commit_timer.setSingleShot(True)
+        self._commit_timer.setInterval(500)
+        self._commit_timer.timeout.connect(self._commit_undo_state)
+
         self._log_win      = LogWindow(self)
         self._progress_dlg = ProgressDialog(self)
         self._about_dlg    = AboutDialog(self)
@@ -723,6 +774,18 @@ class MainWindow(QMainWindow):
         fm.addSeparator()
         qa = QAction("Quit", self); qa.setShortcut(QKeySequence.StandardKey.Quit)
         qa.triggered.connect(self.close); fm.addAction(qa)
+
+        # Edit
+        em = mb.addMenu("Edit")
+        self._undo_act = QAction("Undo", self)
+        self._undo_act.setShortcut(QKeySequence.StandardKey.Undo)
+        self._undo_act.triggered.connect(self._undo)
+        em.addAction(self._undo_act)
+        self._redo_act = QAction("Redo", self)
+        self._redo_act.setShortcut(QKeySequence.StandardKey.Redo)
+        self._redo_act.triggered.connect(self._redo)
+        em.addAction(self._redo_act)
+        self._update_undo_actions()
 
         # Process
         pm = mb.addMenu("Process")
@@ -1412,6 +1475,63 @@ class MainWindow(QMainWindow):
         if not self._dirty:
             self._dirty = True
             self._update_title()
+        # Schedule a coalesced undo snapshot (skipped while restoring).
+        if not self._restoring:
+            self._commit_timer.start()
+
+    # ── undo / redo ─────────────────────────────────────────────────────────────
+
+    def _commit_undo_state(self):
+        """Push the previous committed state if the current state differs."""
+        if self._restoring or self._state == self._committed_state:
+            return
+        self._undo_stack.append(self._committed_state)
+        if len(self._undo_stack) > 50:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+        self._committed_state = copy.deepcopy(self._state)
+        self._update_undo_actions()
+
+    def _reset_undo(self):
+        """Clear history — called when a different project is loaded/created."""
+        self._commit_timer.stop()
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._committed_state = copy.deepcopy(self._state)
+        self._update_undo_actions()
+
+    def _undo(self):
+        self._commit_timer.stop()
+        self._commit_undo_state()   # flush any pending edit as one step first
+        if not self._undo_stack:
+            return
+        self._redo_stack.append(copy.deepcopy(self._state))
+        self._apply_state(self._undo_stack.pop())
+
+    def _redo(self):
+        if not self._redo_stack:
+            return
+        self._undo_stack.append(copy.deepcopy(self._state))
+        self._apply_state(self._redo_stack.pop())
+
+    def _apply_state(self, state: dict):
+        """Replace the project state and rebuild the UI from it."""
+        self._restoring = True
+        self._state = copy.deepcopy(state)
+        self._committed_state = copy.deepcopy(state)
+        self._selected_key = None
+        self._rebuild_canvas_items()
+        self._populate_tree()
+        self._props_stack.setCurrentIndex(0)
+        self._gen_sel_act.setEnabled(False)
+        self._dirty = True
+        self._update_title()
+        self._restoring = False
+        self._update_undo_actions()
+
+    def _update_undo_actions(self):
+        self._undo_act.setEnabled(bool(self._undo_stack))
+        self._redo_act.setEnabled(bool(self._redo_stack))
 
     def _update_title(self):
         name = self._state.get("project", {}).get("name", "") or "Untitled"
@@ -1471,6 +1591,7 @@ class MainWindow(QMainWindow):
         self._gen_sel_act.setEnabled(False)
         self._populate_tree()
         self._update_title()
+        self._reset_undo()
 
         # Auto-load linked cloud
         las_file = state["project"].get("las_file", "")
@@ -1512,6 +1633,7 @@ class MainWindow(QMainWindow):
         self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
         self._populate_tree()
         self._update_title()
+        self._reset_undo()
 
     def closeEvent(self, event):
         if self._dirty:
