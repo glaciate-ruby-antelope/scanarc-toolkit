@@ -342,13 +342,13 @@ class FacadeItem(QGraphicsItem):
 
     def _move_p1(self, sx: float, sy: float):
         u, v = self._tf.scene_to_world(sx, sy)
-        self._p1 = [u, v]
+        self._p1 = _lock_to_line([u, v], anchor=self._p2, moving=self._p1)
         self._rebuild()
         self._on_geom(self._p1, self._p2, self._w_front, self._w_back)
 
     def _move_p2(self, sx: float, sy: float):
         u, v = self._tf.scene_to_world(sx, sy)
-        self._p2 = [u, v]
+        self._p2 = _lock_to_line([u, v], anchor=self._p1, moving=self._p2)
         self._rebuild()
         self._on_geom(self._p1, self._p2, self._w_front, self._w_back)
 
@@ -720,6 +720,27 @@ def _snap_end(start: QPointF, end: QPointF) -> QPointF:
     if dx >= dy:
         return QPointF(end.x(), start.y())   # horizontal
     return QPointF(start.x(), end.y())       # vertical
+
+
+def _lock_to_line(mouse: list[float], anchor: list[float],
+                  moving: list[float]) -> list[float]:
+    """Resize helper for dragging an existing endpoint.
+
+    With Shift held, keep the line's *current* angle: project the mouse onto the
+    line through ``anchor`` in the direction of the endpoint being moved, so only
+    the length changes.  Without Shift, return the mouse position unchanged
+    (free re-orientation).  ``mouse``/``anchor``/``moving`` are [u, v] in world m.
+    """
+    if not (QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier):
+        return mouse
+    dx = moving[0] - anchor[0]
+    dy = moving[1] - anchor[1]
+    length = math.hypot(dx, dy)
+    if length < 1e-9:
+        return mouse                       # degenerate line: nothing to lock onto
+    ux, uy = dx / length, dy / length
+    proj = (mouse[0] - anchor[0]) * ux + (mouse[1] - anchor[1]) * uy
+    return [anchor[0] + ux * proj, anchor[1] + uy * proj]
 
 
 class TopViewCanvas(_CloudCanvas):

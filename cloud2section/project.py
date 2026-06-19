@@ -48,7 +48,7 @@ class SectionDef:
     # Explicit slab bounds in the plane-normal (w) direction.
     # Positive w = outward (toward camera/scanner side of the plane).
     # Facade defaults: w_front=1.0m, w_back=∞  (camera-side cap + full depth behind)
-    # Section defaults: w_front=0.0m, w_back=slab_depth  (only behind the cut)
+    # Section defaults: w_front=2.0m, w_back=0.0m  (2 m slab in front of the cut)
     w_front:     Optional[float] = None   # metres in front of plane (toward camera)
     w_back:      Optional[float] = None   # metres behind plane (into building/wall)
 
@@ -78,7 +78,7 @@ class Project:
     plans:          list[PlanDef]
     render_mode:    str = "xray"   # project-level default: "xray" or "surface"
     point_size:     int = 1        # project-level default pixels per point
-    padding:        float = 0.5    # metres of whitespace added to all image edges
+    padding:        float = 0.0    # extra absolute margin (m); on top of the 10% proportional margin
 
 
 def load_project(toml_path: Path) -> Project:

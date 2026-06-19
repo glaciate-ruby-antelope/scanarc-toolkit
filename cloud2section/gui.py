@@ -13,14 +13,16 @@ Menus:
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QProcess, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QProcess, QSettings, QThread, pyqtSignal
 from PyQt6.QtGui import QAction, QFont, QKeySequence
 from PyQt6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QAbstractItemView, QApplication, QComboBox, QDialog, QDoubleSpinBox,
+    QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QScrollArea,
     QSpinBox, QSplitter, QStackedWidget, QStatusBar, QTabWidget,
@@ -30,6 +32,49 @@ from PyQt6.QtWidgets import (
 from .canvas import (
     FacadeItem, PlanBandItem, SideViewCanvas, TopViewCanvas, WorldTransform,
 )
+
+
+# ── settings / path helpers ─────────────────────────────────────────────────
+
+def _settings() -> QSettings:
+    return QSettings("cloud2section", "cloud2section")
+
+
+def _last_dir() -> str:
+    """The folder last used in a file dialog (persists between sessions)."""
+    return _settings().value("last_dir", str(Path.home()))
+
+
+def _remember_dir(path: Path) -> None:
+    """Store the folder of ``path`` as the last-used directory."""
+    _settings().setValue("last_dir", str(Path(path).resolve().parent))
+
+
+def _ensure_toml_suffix(path: str) -> Path:
+    """Append .toml if the user (or the portal save dialog) didn't add it."""
+    p = Path(path)
+    if p.suffix.lower() != ".toml":
+        p = p.with_name(p.name + ".toml")
+    return p
+
+
+def _effective_slab(sec: dict, sec_type: str, proj_slab: float) -> tuple[float, float]:
+    """Effective (w_front, w_back) for drawing a facade/section on the canvas.
+
+    Defaults match the CLI: facade = 1 m front / full depth behind; section =
+    2 m front / 0 m behind.  Explicit values (including 0.0) are honoured.
+    """
+    w_front = sec.get("w_front")
+    if w_front is None:
+        w_front = 1.0 if sec_type == "facade" else 2.0
+    w_back = sec.get("w_back")
+    if w_back is None:
+        if sec_type == "facade":
+            w_back = sec.get("slab_depth") or proj_slab
+        else:
+            w_back = sec.get("slab_depth")
+            w_back = w_back if w_back is not None else 0.0
+    return float(w_front), float(w_back)
 
 
 # ── TOML I/O ──────────────────────────────────────────────────────────────────
@@ -46,7 +91,7 @@ def _write_toml(state: dict, path: Path) -> None:
         f'las_file       = {repr(p.get("las_file", ""))}',
         f'output_dir     = {repr(p.get("output_dir", "sections"))}',
         f"cell_size      = {_fmt_float(p.get('cell_size', 0.005), 4)}",
-        f"slab_depth     = {_fmt_float(p.get('slab_depth', 0.10), 4)}",
+        f"slab_depth     = {_fmt_float(p.get('slab_depth', 0.30), 4)}",
         f"n_voxel_layers = {p.get('n_voxel_layers', 64)}",
         f'render_mode    = {repr(p.get("render_mode", "xray"))}',
         f"point_size     = {p.get('point_size', 1)}",
@@ -129,7 +174,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "las_file":       proj.get("las_file", ""),
             "output_dir":     proj.get("output_dir", "sections"),
             "cell_size":      float(proj.get("cell_size", 0.005)),
-            "slab_depth":     float(proj.get("slab_depth", 0.10)),
+            "slab_depth":     float(proj.get("slab_depth", 0.30)),
             "n_voxel_layers": int(proj.get("n_voxel_layers", 64)),
             "render_mode":    proj.get("render_mode", "xray"),
             "point_size":     int(proj.get("point_size", 1)),
@@ -144,7 +189,7 @@ def _default_state() -> dict:
     return {
         "project": {
             "name": "", "las_file": "", "output_dir": "sections",
-            "cell_size": 0.005, "slab_depth": 0.10, "n_voxel_layers": 64,
+            "cell_size": 0.005, "slab_depth": 0.30, "n_voxel_layers": 64,
             "render_mode": "xray", "point_size": 1,
         },
         "facades": [], "sections": [], "plans": [],
@@ -396,16 +441,38 @@ class FacadePropsWidget(QWidget):
         self.render_combo = _OptCombo(_RENDER_MODES)
         self.psize_spin   = _OptSpinInt()
 
+        self.w_front_spin.setToolTip(
+            "Depth rendered in FRONT of the plane, toward the scanner/camera "
+            "(TOML: w_front).\nFacade default 1 m; section default 2 m.")
+        self.w_back_spin.setToolTip(
+            "Depth rendered BEHIND the plane, into the wall/building "
+            "(TOML: w_back).\nBlank = full depth (facades) / 0 m (sections).")
+        self.slab_spin.setToolTip(
+            "Legacy depth behind the cut plane (TOML: slab_depth). "
+            "Prefer 'Depth in front'/'Depth behind'.")
+        self.cell_spin.setToolTip(
+            "Ground size of one output pixel in metres (TOML: cell_size).\n"
+            "Smaller = sharper but larger image.")
+        self.layers_spin.setToolTip(
+            "X-ray depth-accumulation resolution: number of voxel layers "
+            "(TOML: n_voxel_layers).")
+        self.render_combo.setToolTip(
+            "xray = greyscale depth accumulation; "
+            "surface = outermost RGB surface (TOML: render_mode).")
+        self.psize_spin.setToolTip(
+            "Surface mode only: square footprint per point in pixels, to fill "
+            "gaps in sparse clouds (TOML: point_size).")
+
         if sec_type == "facade":
-            gf.addRow("w_front:", self.w_front_spin)
-            gf.addRow("w_back:",  self.w_back_spin)
+            gf.addRow("Depth in front (m):", self.w_front_spin)
+            gf.addRow("Depth behind (m):",   self.w_back_spin)
         else:
-            gf.addRow("slab_depth:", self.slab_spin)
-            gf.addRow("w_front:",    self.w_front_spin)
-        gf.addRow("cell_size:",      self.cell_spin)
-        gf.addRow("n_voxel_layers:", self.layers_spin)
-        gf.addRow("render_mode:",    self.render_combo)
-        gf.addRow("point_size:",     self.psize_spin)
+            gf.addRow("Slab depth (m):",     self.slab_spin)
+            gf.addRow("Depth in front (m):", self.w_front_spin)
+        gf.addRow("Pixel size (m):",  self.cell_spin)
+        gf.addRow("Depth layers:",    self.layers_spin)
+        gf.addRow("Render mode:",     self.render_combo)
+        gf.addRow("Point size (px):", self.psize_spin)
 
         layout.addLayout(form)
         layout.addWidget(grp)
@@ -461,10 +528,12 @@ class PlanPropsWidget(QWidget):
         form.addRow("Name:", self.name_edit)
         self.z_bottom = QDoubleSpinBox()
         self.z_bottom.setRange(-999, 999); self.z_bottom.setDecimals(3); self.z_bottom.setSuffix(" m")
+        self.z_bottom.setToolTip("Floor elevation of the plan slice in metres (TOML: z_bottom).")
         self.z_top    = QDoubleSpinBox()
         self.z_top.setRange(-999, 999);    self.z_top.setDecimals(3);    self.z_top.setSuffix(" m")
-        form.addRow("z_bottom:", self.z_bottom)
-        form.addRow("z_top:",    self.z_top)
+        self.z_top.setToolTip("Ceiling elevation of the plan slice in metres (TOML: z_top).")
+        form.addRow("Floor Z (m):",   self.z_bottom)
+        form.addRow("Ceiling Z (m):", self.z_top)
 
         grp = QGroupBox("Overrides (blank = project default)")
         gf = QFormLayout(grp)
@@ -473,10 +542,22 @@ class PlanPropsWidget(QWidget):
         self.layers_spin  = _OptSpinInt()
         self.render_combo = _OptCombo(_RENDER_MODES)
         self.psize_spin   = _OptSpinInt()
-        gf.addRow("cell_size:",      self.cell_spin)
-        gf.addRow("n_voxel_layers:", self.layers_spin)
-        gf.addRow("render_mode:",    self.render_combo)
-        gf.addRow("point_size:",     self.psize_spin)
+        self.cell_spin.setToolTip(
+            "Ground size of one output pixel in metres (TOML: cell_size).\n"
+            "Smaller = sharper but larger image.")
+        self.layers_spin.setToolTip(
+            "X-ray depth-accumulation resolution: number of voxel layers "
+            "(TOML: n_voxel_layers).")
+        self.render_combo.setToolTip(
+            "xray = greyscale depth accumulation; "
+            "surface = outermost RGB surface (TOML: render_mode).")
+        self.psize_spin.setToolTip(
+            "Surface mode only: square footprint per point in pixels, to fill "
+            "gaps in sparse clouds (TOML: point_size).")
+        gf.addRow("Pixel size (m):",  self.cell_spin)
+        gf.addRow("Depth layers:",    self.layers_spin)
+        gf.addRow("Render mode:",     self.render_combo)
+        gf.addRow("Point size (px):", self.psize_spin)
 
         layout.addLayout(form)
         layout.addWidget(grp)
@@ -516,6 +597,55 @@ def _section_title(text: str) -> QLabel:
     lbl.setFont(f)
     lbl.setContentsMargins(0, 4, 0, 2)
     return lbl
+
+
+class _SectionTree(QTreeWidget):
+    """Sections tree that reorders items by drag-drop, but only WITHIN a category.
+
+    Qt's own move is suppressed; instead the widget computes the source/target
+    index and emits ``reordered(sec_type, from_index, to_index)``.  The owner
+    moves the underlying list and repopulates the tree from project state.
+    """
+
+    reordered = pyqtSignal(str, int, int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDropIndicatorShown(True)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+
+    def dropEvent(self, event):
+        event.ignore()  # never let Qt mutate the tree; we move state ourselves
+        drag = self.currentItem()
+        drop = self.itemAt(event.position().toPoint())
+        if drag is None or drop is None:
+            return
+        ddata = drag.data(0, Qt.ItemDataRole.UserRole)
+        tdata = drop.data(0, Qt.ItemDataRole.UserRole)
+        if not ddata or not tdata or str(ddata[0]).endswith("_root"):
+            return
+        sec_type, from_idx = ddata
+        t_raw, t_idx = tdata
+        is_root = str(t_raw).endswith("_root")
+        t_type = t_raw[:-5] if is_root else t_raw
+        if t_type != sec_type:
+            return  # cross-category move not allowed
+
+        DI = QAbstractItemView.DropIndicatorPosition
+        pos = self.dropIndicatorPosition()
+        if is_root:
+            to_idx = 1 << 30                      # onto the header → end of list
+        elif pos == DI.AboveItem:
+            to_idx = t_idx
+        else:                                     # BelowItem / OnItem / OnViewport
+            to_idx = t_idx + 1
+
+        if to_idx in (from_idx, from_idx + 1):
+            return  # no-op move
+        self.reordered.emit(sec_type, from_idx, to_idx)
 
 
 class MainWindow(QMainWindow):
@@ -651,10 +781,11 @@ class MainWindow(QMainWindow):
 
         # ── Sections section
         right_lay.addWidget(_section_title("Sections"))
-        self._tree = QTreeWidget()
+        self._tree = _SectionTree()
         self._tree.setHeaderHidden(True)
         self._tree.currentItemChanged.connect(self._on_tree_select)
         self._tree.itemDoubleClicked.connect(self._on_tree_double_click)
+        self._tree.reordered.connect(self._on_tree_reordered)
         right_lay.addWidget(self._tree, stretch=3)
         self._tree_roots: dict[str, QTreeWidgetItem] = {}
         self._build_tree_roots()
@@ -722,6 +853,8 @@ class MainWindow(QMainWindow):
             item = QTreeWidgetItem(self._tree, [label])
             item.setData(0, Qt.ItemDataRole.UserRole, (key + "_root", -1))
             item.setExpanded(True)
+            # Roots are drop targets (append to category) but not draggable.
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled)
             f = item.font(0); f.setBold(True); item.setFont(0, f)
             self._tree_roots[key] = item
         self._block_tree_signals = False
@@ -795,6 +928,24 @@ class MainWindow(QMainWindow):
             self._block_prop_signals = False
         self._mark_dirty()
 
+    def _on_tree_reordered(self, sec_type: str, from_idx: int, to_idx: int):
+        """Move an item within its category list, then rebuild tree + canvas."""
+        items = self._state.get(sec_type + "s", [])
+        if not (0 <= from_idx < len(items)):
+            return
+        obj = items.pop(from_idx)
+        to_idx = max(0, min(to_idx, len(items) + 1))
+        if to_idx > from_idx:
+            to_idx -= 1
+        to_idx = min(to_idx, len(items))
+        items.insert(to_idx, obj)
+
+        # Indices changed → rebuild canvas items (keyed by (type, index)) and tree.
+        self._rebuild_canvas_items()
+        self._populate_tree()
+        self._mark_dirty()
+        self._select_item(sec_type, to_idx)
+
     # ── canvas item management ────────────────────────────────────────────────
 
     def _rebuild_canvas_items(self):
@@ -809,9 +960,8 @@ class MainWindow(QMainWindow):
             self._add_plan_canvas_item(i, plan)
 
     def _add_facade_canvas_item(self, sec_type: str, index: int, sec: dict):
-        w_front = sec.get("w_front") or (1.0 if sec_type == "facade" else 0.0)
-        w_back  = sec.get("w_back") or sec.get("slab_depth") or \
-                  self._state.get("project", {}).get("slab_depth", 0.10)
+        proj_slab = self._state.get("project", {}).get("slab_depth", 0.30)
+        w_front, w_back = _effective_slab(sec, sec_type, proj_slab)
         key = (sec_type, index)
         item = self._top_canvas.add_facade_item(
             p1=sec["p1"], p2=sec["p2"],
@@ -943,9 +1093,8 @@ class MainWindow(QMainWindow):
             items[index].update(d)
             ci = self._canvas_items.get((sec_type, index))
             if ci:
-                wf = d.get("w_front") or (1.0 if sec_type == "facade" else 0.0)
-                wb = d.get("w_back") or d.get("slab_depth") or \
-                     self._state.get("project", {}).get("slab_depth", 0.10)
+                proj_slab = self._state.get("project", {}).get("slab_depth", 0.30)
+                wf, wb = _effective_slab(d, sec_type, proj_slab)
                 ci.set_geometry(d["p1"], d["p2"], wf, wb)
                 ci.set_name(d["name"])
                 self._update_tree_label(sec_type, index, d["name"])
@@ -1031,8 +1180,10 @@ class MainWindow(QMainWindow):
         new_item = {
             "name":           f"new_{sec_type}",
             "p1":             p1, "p2": p2,
-            "w_front":        1.0 if sec_type == "facade" else 0.0,
-            "w_back":         None if sec_type == "facade" else 1.0,
+            # Section default: 2 m in front of the cut, 0 m behind.
+            # Facade default: 1 m front, full depth behind (w_back=None=∞).
+            "w_front":        1.0 if sec_type == "facade" else 2.0,
+            "w_back":         None if sec_type == "facade" else 0.0,
             "slab_depth": None, "cell_size": None,
             "n_voxel_layers": None,
             "render_mode":    default_render,
@@ -1061,7 +1212,7 @@ class MainWindow(QMainWindow):
     # ── cloud loading ──────────────────────────────────────────────────────────
 
     def _open_cloud_file(self):
-        start_dir = str(self._toml_path.parent) if self._toml_path else str(Path.home())
+        start_dir = str(self._toml_path.parent) if self._toml_path else _last_dir()
         path, _ = QFileDialog.getOpenFileName(
             self, "Open point cloud", start_dir,
             "Point clouds (*.laz *.las *.e57);;All files (*)",
@@ -1069,6 +1220,7 @@ class MainWindow(QMainWindow):
         if not path:
             return
         las_path = Path(path)
+        _remember_dir(las_path)
 
         # Warn if this differs from the cloud already stored in the project
         proj = self._state.setdefault("project", _default_state()["project"])
@@ -1238,11 +1390,12 @@ class MainWindow(QMainWindow):
     def _save(self):
         if self._toml_path is None:
             path, _ = QFileDialog.getSaveFileName(
-                self, "Save project", str(Path.home()), "TOML files (*.toml)"
+                self, "Save project", _last_dir(), "TOML files (*.toml)"
             )
             if not path:
                 return
-            self._toml_path = Path(path)
+            self._toml_path = _ensure_toml_suffix(path)
+            _remember_dir(self._toml_path)
         # Ensure project name is set so the FCMacro gets a proper filename
         proj = self._state.setdefault("project", _default_state()["project"])
         if not proj.get("name"):
@@ -1264,9 +1417,10 @@ class MainWindow(QMainWindow):
             elif r == QMessageBox.StandardButton.Cancel:
                 return
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open project", str(Path.home()), "TOML files (*.toml);;All files (*)"
+            self, "Open project", _last_dir(), "TOML files (*.toml);;All files (*)"
         )
         if path:
+            _remember_dir(Path(path))
             self._load_file(Path(path))
 
     def _load_file(self, path: Path):
@@ -1309,11 +1463,12 @@ class MainWindow(QMainWindow):
 
     def _new_project(self):
         path, _ = QFileDialog.getSaveFileName(
-            self, "New project", str(Path.home()), "TOML files (*.toml)"
+            self, "New project", _last_dir(), "TOML files (*.toml)"
         )
         if not path:
             return
-        self._toml_path = Path(path)
+        self._toml_path = _ensure_toml_suffix(path)
+        _remember_dir(self._toml_path)
         self._state = _default_state()
         self._state["project"]["name"] = self._toml_path.stem
         self._dirty = True
@@ -1347,8 +1502,13 @@ class MainWindow(QMainWindow):
 # ── entry point ────────────────────────────────────────────────────────────────
 
 def main():
+    # Route file dialogs through xdg-desktop-portal → the modern GNOME (GTK4)
+    # file chooser instead of Qt's own widget dialog.  Must be set before the
+    # QApplication is created; respects an explicit user override.
+    os.environ.setdefault("QT_QPA_PLATFORMTHEME", "xdgdesktopportal")
     app = QApplication(sys.argv)
     app.setApplicationName("cloud2section")
+    app.setOrganizationName("cloud2section")
     win = MainWindow()
     win.show()
     if len(sys.argv) > 1:

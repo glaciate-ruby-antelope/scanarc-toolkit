@@ -25,6 +25,66 @@ from PIL import Image
 from .geometry import project_to_plane
 
 
+_MARGIN_FRAC = 0.10  # proportional margin added to EACH side of the image
+_MAX_GRID_CELLS = 400_000_000  # guard against pathologically large grids
+
+
+def _compute_grid_bounds(
+    u_f: np.ndarray,
+    v_f: np.ndarray,
+    cell_size: float,
+    clip_percentile: float,
+    padding_m: float,
+) -> tuple[float, float, float, float, int, int]:
+    """Image bounds + pixel grid size for a set of in-slab (u, v) points.
+
+    Tight extent (optionally outlier-clipped) is expanded by a proportional
+    margin (``_MARGIN_FRAC`` of each axis extent, per side) plus any extra
+    absolute ``padding_m``.  Returns (u_min, u_max, v_min, v_max, n_cols, n_rows).
+    """
+    if clip_percentile > 0.0 and len(u_f) > 100:
+        u_min = float(np.percentile(u_f, clip_percentile * 100))
+        u_max = float(np.percentile(u_f, (1.0 - clip_percentile) * 100))
+        v_min = float(np.percentile(v_f, clip_percentile * 100))
+        v_max = float(np.percentile(v_f, (1.0 - clip_percentile) * 100))
+    else:
+        u_min = float(u_f.min())
+        u_max = float(u_f.max())
+        v_min = float(v_f.min())
+        v_max = float(v_f.max())
+
+    margin_u = _MARGIN_FRAC * (u_max - u_min) + padding_m
+    margin_v = _MARGIN_FRAC * (v_max - v_min) + padding_m
+    u_min -= margin_u
+    u_max += margin_u
+    v_min -= margin_v
+    v_max += margin_v
+
+    n_cols = max(1, int(np.ceil((u_max - u_min) / cell_size)))
+    n_rows = max(1, int(np.ceil((v_max - v_min) / cell_size)))
+    if n_cols * n_rows > _MAX_GRID_CELLS:
+        raise ValueError(
+            f"Grid too large: {n_cols} x {n_rows} = {n_cols*n_rows:,} cells. "
+            "Increase cell_size or reduce slab extent."
+        )
+    return u_min, u_max, v_min, v_max, n_cols, n_rows
+
+
+def _project_to_pixels(
+    u_f: np.ndarray,
+    v_f: np.ndarray,
+    u_min: float,
+    v_min: float,
+    cell_size: float,
+    n_cols: int,
+    n_rows: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Map (u, v) metres to clipped (col_idx, row_idx) pixel indices."""
+    col_idx = np.clip(((u_f - u_min) / cell_size).astype(np.int32), 0, n_cols - 1)
+    row_idx = np.clip(((v_f - v_min) / cell_size).astype(np.int32), 0, n_rows - 1)
+    return col_idx, row_idx
+
+
 def generate_xray(
     points: np.ndarray,
     origin: np.ndarray,
@@ -77,39 +137,14 @@ def generate_xray(
             "Check slab_depth and section placement."
         )
 
-    # --- Grid bounds (with optional outlier clip + padding) ---
-    if clip_percentile > 0.0 and len(u_f) > 100:
-        u_min = float(np.percentile(u_f, clip_percentile * 100))
-        u_max = float(np.percentile(u_f, (1.0 - clip_percentile) * 100))
-        v_min = float(np.percentile(v_f, clip_percentile * 100))
-        v_max = float(np.percentile(v_f, (1.0 - clip_percentile) * 100))
-    else:
-        u_min = float(u_f.min())
-        u_max = float(u_f.max())
-        v_min = float(v_f.min())
-        v_max = float(v_f.max())
-
-    u_min -= padding_m
-    u_max += padding_m
-    v_min -= padding_m
-    v_max += padding_m
-
-    n_cols = max(1, int(np.ceil((u_max - u_min) / cell_size)))
-    n_rows = max(1, int(np.ceil((v_max - v_min) / cell_size)))
-
-    # Guard against pathologically large grids
-    if n_cols * n_rows > 400_000_000:
-        raise ValueError(
-            f"Grid too large: {n_cols} x {n_rows} = {n_cols*n_rows:,} cells. "
-            "Increase cell_size or reduce slab extent."
-        )
+    # --- Grid bounds (outlier clip + proportional margin) ---
+    u_min, u_max, v_min, v_max, n_cols, n_rows = _compute_grid_bounds(
+        u_f, v_f, cell_size, clip_percentile, padding_m
+    )
 
     # --- Pixel indices for each filtered point ---
-    col_idx = np.clip(
-        ((u_f - u_min) / cell_size).astype(np.int32), 0, n_cols - 1
-    )
-    row_idx = np.clip(
-        ((v_f - v_min) / cell_size).astype(np.int32), 0, n_rows - 1
+    col_idx, row_idx = _project_to_pixels(
+        u_f, v_f, u_min, v_min, cell_size, n_cols, n_rows
     )
 
     # --- Voxel layer index ---
@@ -241,36 +276,12 @@ def generate_surface(
             "Check slab_depth and section placement."
         )
 
-    if clip_percentile > 0.0 and len(u_f) > 100:
-        u_min = float(np.percentile(u_f, clip_percentile * 100))
-        u_max = float(np.percentile(u_f, (1.0 - clip_percentile) * 100))
-        v_min = float(np.percentile(v_f, clip_percentile * 100))
-        v_max = float(np.percentile(v_f, (1.0 - clip_percentile) * 100))
-    else:
-        u_min = float(u_f.min())
-        u_max = float(u_f.max())
-        v_min = float(v_f.min())
-        v_max = float(v_f.max())
-
-    u_min -= padding_m
-    u_max += padding_m
-    v_min -= padding_m
-    v_max += padding_m
-
-    n_cols = max(1, int(np.ceil((u_max - u_min) / cell_size)))
-    n_rows = max(1, int(np.ceil((v_max - v_min) / cell_size)))
-
-    if n_cols * n_rows > 400_000_000:
-        raise ValueError(
-            f"Grid too large: {n_cols} x {n_rows} = {n_cols*n_rows:,} cells. "
-            "Increase cell_size or reduce slab extent."
-        )
-
-    col_idx = np.clip(
-        ((u_f - u_min) / cell_size).astype(np.int32), 0, n_cols - 1
+    u_min, u_max, v_min, v_max, n_cols, n_rows = _compute_grid_bounds(
+        u_f, v_f, cell_size, clip_percentile, padding_m
     )
-    row_idx = np.clip(
-        ((v_f - v_min) / cell_size).astype(np.int32), 0, n_rows - 1
+
+    col_idx, row_idx = _project_to_pixels(
+        u_f, v_f, u_min, v_min, cell_size, n_cols, n_rows
     )
     flat_idx = row_idx.astype(np.int64) * n_cols + col_idx.astype(np.int64)
 

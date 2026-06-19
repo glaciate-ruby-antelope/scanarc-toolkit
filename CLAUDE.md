@@ -68,8 +68,9 @@ cloud2section/          ← repo root (also used as a project here for testing)
 
 ```bash
 cloud2section init  "Name" scan.e57        # create TOML template
-cloud2section run   project.toml           # process all sections
+cloud2section run   project.toml           # process all sections (parallel)
 cloud2section run   project.toml --only nord  # process one section
+cloud2section run   project.toml --jobs 1  # sequential (debug); 0=auto (cap 4)
 cloud2section probe project.toml <name>    # diagnose slab placement
 cloud2section info  project.toml           # print summary
 ```
@@ -95,8 +96,9 @@ points = [[x1, y1], [x2, y2]]      # XY only; pick left-to-right facing facade
 [[sections]]
 name       = "schnitt_AA"
 points     = [[x1, y1], [x2, y2]]
-slab_depth = 0.10   # depth behind the cut plane (measured from plane, not symmetric)
-# w_front = 0.02  # optional: thin layer in front of cut too
+# default slab: 2 m in front of the cut plane, 0 m behind
+# w_back = 0.10     # optional: also render this much behind the cut
+# w_front = 1.0     # optional: override the 2 m in front
 
 [[plans]]
 name     = "EG"
@@ -120,8 +122,9 @@ camera  →  [w_front cap]  →  facade plane  →  [w_back depth]  →  ...
 - `w_back` (default: all): everything behind the plane — the full wall, floors,
   roof structure. Set an explicit value to exclude distant noise.
 
-For **cut sections** the slab starts at the plane and goes back only:
-`w_front = 0.0` (default), `w_back = slab_depth`.
+For **cut sections** the slab sits in front of the cut plane by default:
+`w_front = 2.0` m (default), `w_back = 0.0` m. Set `w_back` (or legacy
+`slab_depth`) to also render behind the cut.
 
 Legacy: setting `slab_depth` on a `[[facades]]` entry is still accepted and
 maps to `w_back` (old symmetric behaviour no longer applies).
@@ -376,6 +379,14 @@ MainWindow:
 - Implemented in `_snap_end()` module-level helper (called from both `_finish_draw`
   and `_update_draw_preview`); uses `QApplication.keyboardModifiers()`.
 
+**Shift+lock on resize** (editing, `FacadeItem._move_p1`/`_move_p2`):
+- Hold **Shift** while dragging an existing endpoint handle to keep the line's
+  *current* angle (any angle) — only the length changes. Without Shift the line
+  re-orients freely (mouse position). Implemented via `_lock_to_line()` which
+  projects the dragged point onto the line through the opposite endpoint.
+- Note the difference from drawing: drawing snaps to 90°; editing locks the
+  existing angle.
+
 **Delete key** (`MainWindow.keyPressEvent`):
 - Pressing **Delete** with a section selected calls `_delete_selected_item()` (same as
   the "−" button), which shows a confirmation dialog before removing the item.
@@ -425,7 +436,42 @@ error dialog if not found, starts `CloudLoader` automatically if file exists.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.3.4**
+Current: **0.4.0**
+
+## Image margin (v0.4.0)
+
+Images get a proportional margin of **10%** of each axis extent on every side
+(`_MARGIN_FRAC` in `projection.py`, applied in `_compute_grid_bounds`). The
+project-level `padding` (metres) is now an *extra* absolute margin on top of that
+and defaults to `0.0`. Shared helpers `_compute_grid_bounds()` /
+`_project_to_pixels()` are used by both `generate_xray()` and `generate_surface()`.
+
+## Parallel generation (v0.4.0)
+
+`cloud2section run` generates images in parallel with a `ProcessPoolExecutor`.
+On Linux the pool uses the **fork** start method, so workers inherit the loaded
+cloud copy-on-write via module globals (`_WORKER_CLOUD` / `_WORKER_COLORS`) — no
+pickling of the multi-GB arrays. `--jobs 0` = auto (capped at 4), `--jobs 1` =
+sequential, `--jobs N` = N workers. Each worker writes its own PNG and returns a
+metadata dict; results are reassembled in definition order. Lower `--jobs` if
+memory-constrained (each worker allocates per-section intermediate arrays).
+
+## Reordering elements (v0.4.0)
+
+The Sections tree (`_SectionTree` in `gui.py`) supports drag-drop reordering
+**within a category** (facades among facades, etc.; cross-category drops are
+rejected). A drop emits `reordered(sec_type, from, to)`; the owner moves the
+state list, rebuilds canvas items + tree, and marks dirty. Re-running `run`
+emits `sections.json` / the macro in the new order. **Caveat:** the macro is
+idempotent by object name, so re-running it does NOT reorder objects already in
+an open FreeCAD document — the new order appears in a fresh document.
+
+## File dialogs (v0.4.0)
+
+`main()` sets `QT_QPA_PLATFORMTHEME=xdgdesktopportal` (via `setdefault`) before
+`QApplication` so file dialogs use the modern GNOME (GTK4) chooser. Save dialogs
+auto-append `.toml` (`_ensure_toml_suffix`). The last-used folder is remembered
+across sessions via `QSettings` (`_last_dir` / `_remember_dir`).
 
 ## Known issues / future work
 

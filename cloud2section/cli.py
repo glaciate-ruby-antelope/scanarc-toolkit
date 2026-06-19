@@ -10,13 +10,15 @@ Commands
 
 import json
 import math
+import multiprocessing as mp
+import os
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import click
 import laspy
 import numpy as np
-from tqdm import tqdm
 
 from .freecad_macro import generate_macro
 from .geometry import define_vertical_plane, facade_alpha_degrees
@@ -28,6 +30,22 @@ from .projection import generate_xray, generate_surface, overlay_section_cut
 
 _INF_DEPTH = 10_000.0  # practical "infinity" — further than any real building
 
+# Worker-process globals.  On Linux the pool uses the "fork" start method, so
+# child processes inherit the parent's loaded cloud copy-on-write — no pickling
+# of the (potentially multi-GB) arrays.  Set these BEFORE the pool is created.
+_WORKER_CLOUD: np.ndarray | None = None
+_WORKER_COLORS: np.ndarray | None = None
+
+
+def _run_vertical_job(kw: dict) -> dict:
+    """Pool entry point for a facade/section (reads the forked cloud globals)."""
+    return _process_vertical(cloud=_WORKER_CLOUD, colors=_WORKER_COLORS, **kw)
+
+
+def _run_plan_job(kw: dict) -> dict:
+    """Pool entry point for a plan (reads the forked cloud globals)."""
+    return _process_plan(cloud=_WORKER_CLOUD, colors=_WORKER_COLORS, **kw)
+
 
 def _vertical_bounds(sec: SectionDef, proj: Project, sec_type: str) -> tuple[float, float]:
     """Return (w_min, w_max) for a vertical section.
@@ -36,7 +54,8 @@ def _vertical_bounds(sec: SectionDef, proj: Project, sec_type: str) -> tuple[flo
 
     Facades: thin cap in front (w_front, default 1 m) + everything behind (w_back,
              default ∞).  Camera → [w_front cap] → plane → [full depth behind].
-    Sections: nothing in front (w_front, default 0) + slab behind (w_back = slab_depth).
+    Sections: slab in front of the cut (w_front, default 2 m) + nothing behind
+             (w_back, default 0 m).  Camera → [2 m slab] → plane.
     """
     if sec_type == "facade":
         w_front = sec.w_front if sec.w_front is not None else 1.0
@@ -47,9 +66,15 @@ def _vertical_bounds(sec: SectionDef, proj: Project, sec_type: str) -> tuple[flo
         else:
             w_back = _INF_DEPTH
     else:  # cut section
-        eff_slab = sec.slab_depth or proj.slab_depth
-        w_front  = sec.w_front if sec.w_front is not None else 0.0
-        w_back   = sec.w_back  if sec.w_back  is not None else eff_slab
+        # Default: show 2 m in front of the cut plane, 0 m behind.
+        # Legacy explicit slab_depth still maps to depth behind the plane.
+        w_front = sec.w_front if sec.w_front is not None else 2.0
+        if sec.w_back is not None:
+            w_back = sec.w_back
+        elif sec.slab_depth is not None:
+            w_back = sec.slab_depth
+        else:
+            w_back = 0.0
     return (-w_back, +w_front)
 
 
@@ -145,7 +170,7 @@ def _process_vertical(
     render_mode: str,
     point_size: int,
     output_dir: Path,
-    padding_m: float = 0.5,
+    padding_m: float = 0.0,
     apply_cut_overlay: bool = False,
 ) -> dict:
     """
@@ -244,7 +269,7 @@ def _process_plan(
     render_mode: str,
     point_size: int,
     output_dir: Path,
-    padding_m: float = 0.5,
+    padding_m: float = 0.0,
 ) -> dict:
     """
     Generate section image for a horizontal plan section.
@@ -326,7 +351,14 @@ def main():
     default=None, multiple=True,
     help="Process only sections with these names (repeatable). Default: all.",
 )
-def run(project_file: Path, only: tuple[str, ...]):
+@click.option(
+    "--jobs", "-j",
+    type=int, default=0,
+    help="Parallel worker processes for image generation "
+         "(0 = auto, capped at 4; 1 = sequential). "
+         "Each worker holds intermediate arrays — lower this if memory-constrained.",
+)
+def run(project_file: Path, only: tuple[str, ...], jobs: int):
     """
     Process all sections in PROJECT_FILE and generate the FreeCAD macro.
 
@@ -354,88 +386,101 @@ def run(project_file: Path, only: tuple[str, ...]):
     def should_process(name: str) -> bool:
         return filter_names is None or name in filter_names
 
-    # Load point cloud once for all sections
+    # Load point cloud once, then share it with workers via fork (see globals)
+    global _WORKER_CLOUD, _WORKER_COLORS
     cloud, colors = _load_points(proj.las_file)
+    _WORKER_CLOUD, _WORKER_COLORS = cloud, colors
     click.echo()
 
     metadata = {"project": proj.name, "images": []}
 
-    # ── Facades ──────────────────────────────────────────────────────────────
-    if proj.facades:
-        click.echo(f"Facades ({len(proj.facades)}):")
-        for sec in proj.facades:
-            if not should_process(sec.name):
-                continue
-            try:
-                w_min, w_max = _vertical_bounds(sec, proj, "facade")
-                item = _process_vertical(
-                    name           = sec.name,
-                    sec_type       = "facade",
-                    points_xy      = sec.points,
-                    cloud          = cloud,
-                    colors         = colors,
-                    cell_size      = sec.cell_size      or proj.cell_size,
-                    w_min          = w_min,
-                    w_max          = w_max,
-                    n_voxel_layers = sec.n_voxel_layers or proj.n_voxel_layers,
-                    render_mode    = sec.render_mode    or proj.render_mode,
-                    point_size     = sec.point_size     or proj.point_size,
-                    output_dir     = proj.output_dir,
-                    padding_m      = proj.padding,
-                )
-                metadata["images"].append(item)
-            except ValueError as e:
-                click.echo(f"    [WARNING] {sec.name}: {e}", err=True)
+    # ── Build the job list (grouped: facades, then sections, then plans) ───────
+    # Each job is (worker_fn, kwargs, name) where kwargs excludes the big cloud.
+    jobs_list: list[tuple] = []
 
-    # ── Sections ─────────────────────────────────────────────────────────────
-    if proj.sections:
-        click.echo(f"\nSections ({len(proj.sections)}):")
-        for sec in proj.sections:
-            if not should_process(sec.name):
-                continue
-            try:
-                w_min, w_max = _vertical_bounds(sec, proj, "section")
-                item = _process_vertical(
-                    name               = sec.name,
-                    sec_type           = "section",
-                    points_xy          = sec.points,
-                    cloud              = cloud,
-                    colors             = colors,
-                    cell_size          = sec.cell_size      or proj.cell_size,
-                    w_min              = w_min,
-                    w_max              = w_max,
-                    n_voxel_layers     = sec.n_voxel_layers or proj.n_voxel_layers,
-                    render_mode        = sec.render_mode    or proj.render_mode,
-                    point_size         = sec.point_size     or proj.point_size,
-                    output_dir         = proj.output_dir,
-                    apply_cut_overlay  = True,
-                    padding_m          = proj.padding,
-                )
-                metadata["images"].append(item)
-            except ValueError as e:
-                click.echo(f"    [WARNING] {sec.name}: {e}", err=True)
+    for sec in proj.facades:
+        if not should_process(sec.name):
+            continue
+        w_min, w_max = _vertical_bounds(sec, proj, "facade")
+        jobs_list.append((_run_vertical_job, dict(
+            name           = sec.name,
+            sec_type       = "facade",
+            points_xy      = sec.points,
+            cell_size      = sec.cell_size      or proj.cell_size,
+            w_min          = w_min,
+            w_max          = w_max,
+            n_voxel_layers = sec.n_voxel_layers or proj.n_voxel_layers,
+            render_mode    = sec.render_mode    or proj.render_mode,
+            point_size     = sec.point_size     or proj.point_size,
+            output_dir     = proj.output_dir,
+            padding_m      = proj.padding,
+        ), sec.name))
 
-    # ── Plans ─────────────────────────────────────────────────────────────────
-    if proj.plans:
-        click.echo(f"\nPlans ({len(proj.plans)}):")
-        for plan in proj.plans:
-            if not should_process(plan.name):
-                continue
+    for sec in proj.sections:
+        if not should_process(sec.name):
+            continue
+        w_min, w_max = _vertical_bounds(sec, proj, "section")
+        jobs_list.append((_run_vertical_job, dict(
+            name              = sec.name,
+            sec_type          = "section",
+            points_xy         = sec.points,
+            cell_size         = sec.cell_size      or proj.cell_size,
+            w_min             = w_min,
+            w_max             = w_max,
+            n_voxel_layers    = sec.n_voxel_layers or proj.n_voxel_layers,
+            render_mode       = sec.render_mode    or proj.render_mode,
+            point_size        = sec.point_size     or proj.point_size,
+            output_dir        = proj.output_dir,
+            apply_cut_overlay = True,
+            padding_m         = proj.padding,
+        ), sec.name))
+
+    for plan in proj.plans:
+        if not should_process(plan.name):
+            continue
+        jobs_list.append((_run_plan_job, dict(
+            plan           = plan,
+            cell_size      = plan.cell_size      or proj.cell_size,
+            n_voxel_layers = plan.n_voxel_layers or proj.n_voxel_layers,
+            render_mode    = plan.render_mode    or proj.render_mode,
+            point_size     = plan.point_size     or proj.point_size,
+            output_dir     = proj.output_dir,
+            padding_m      = proj.padding,
+        ), plan.name))
+
+    # ── Resolve worker count ──────────────────────────────────────────────────
+    if jobs <= 0:
+        n_jobs = min(os.cpu_count() or 1, 4)
+    else:
+        n_jobs = jobs
+    n_jobs = max(1, min(n_jobs, len(jobs_list)))
+
+    click.echo(
+        f"Generating {len(jobs_list)} image(s)"
+        + (f" with {n_jobs} parallel job(s):" if n_jobs > 1 else " (sequential):")
+    )
+
+    # ── Run (parallel via fork, or sequential) ────────────────────────────────
+    if n_jobs > 1:
+        try:
+            ctx = mp.get_context("fork")
+            with ProcessPoolExecutor(max_workers=n_jobs, mp_context=ctx) as ex:
+                futures = [ex.submit(fn, kw) for fn, kw, _ in jobs_list]
+                for (_, _, name), fut in zip(jobs_list, futures):
+                    try:
+                        metadata["images"].append(fut.result())
+                    except ValueError as e:
+                        click.echo(f"    [WARNING] {name}: {e}", err=True)
+        except (OSError, ValueError) as e:
+            click.echo(f"  [parallel pool unavailable: {e} — running sequentially]")
+            n_jobs = 1
+
+    if n_jobs == 1:
+        for fn, kw, name in jobs_list:
             try:
-                item = _process_plan(
-                    plan           = plan,
-                    cloud          = cloud,
-                    colors         = colors,
-                    cell_size      = plan.cell_size      or proj.cell_size,
-                    n_voxel_layers = plan.n_voxel_layers or proj.n_voxel_layers,
-                    render_mode    = plan.render_mode    or proj.render_mode,
-                    point_size     = plan.point_size     or proj.point_size,
-                    output_dir     = proj.output_dir,
-                    padding_m      = proj.padding,
-                )
-                metadata["images"].append(item)
+                metadata["images"].append(fn(kw))
             except ValueError as e:
-                click.echo(f"    [WARNING] {plan.name}: {e}", err=True)
+                click.echo(f"    [WARNING] {name}: {e}", err=True)
 
     # ── Write outputs ─────────────────────────────────────────────────────────
     click.echo()
