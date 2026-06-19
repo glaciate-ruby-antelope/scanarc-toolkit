@@ -18,14 +18,14 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QProcess, QSettings, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QLocale, QProcess, QSettings, QThread, pyqtSignal
 from PyQt6.QtGui import QAction, QFont, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFormLayout,
     QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QScrollArea,
-    QSpinBox, QSplitter, QStackedWidget, QStatusBar, QTabWidget,
+    QSpinBox, QSplitter, QStackedWidget, QStatusBar, QStyle, QTabWidget,
     QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -234,6 +234,14 @@ class CloudLoader(QThread):
 
 # ── Optional spin helpers ──────────────────────────────────────────────────────
 
+def _add_clear_button(spin):
+    """Add a small 'X' inside a spin box that resets it to blank (= default)."""
+    icon = spin.style().standardIcon(QStyle.StandardPixmap.SP_LineEditClearButton)
+    act = spin.lineEdit().addAction(icon, QLineEdit.ActionPosition.TrailingPosition)
+    act.setToolTip("Clear this override → use the project default")
+    act.triggered.connect(spin.reset_to_blank)
+
+
 class _OptSpin(QDoubleSpinBox):
     def __init__(self, suffix="", parent=None):
         super().__init__(parent)
@@ -241,13 +249,23 @@ class _OptSpin(QDoubleSpinBox):
         if suffix:
             self.setSuffix(f" {suffix}")
         self._blank = True
-        self.valueChanged.connect(lambda _: setattr(self, "_blank", False))
+        self.valueChanged.connect(self._on_value_changed)
+        _add_clear_button(self)
+
+    def _on_value_changed(self, v):
+        # A real edit (away from the blank sentinel = minimum) marks it as set.
+        if v != self.minimum():
+            self._blank = False
 
     def set_value_or_blank(self, v):
         if v is None:
             self._blank = True; self.setSpecialValueText(" "); self.setValue(self.minimum())
         else:
             self._blank = False; self.setSpecialValueText(""); self.setValue(float(v))
+
+    def reset_to_blank(self):
+        """Clear the override → revert to the project default (blank field)."""
+        self.set_value_or_blank(None)
 
     def get_optional(self):
         return None if self._blank else self.value()
@@ -257,13 +275,22 @@ class _OptSpinInt(QSpinBox):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setRange(1, 9999); self._blank = True
-        self.valueChanged.connect(lambda _: setattr(self, "_blank", False))
+        self.valueChanged.connect(self._on_value_changed)
+        _add_clear_button(self)
+
+    def _on_value_changed(self, v):
+        if v != self.minimum():
+            self._blank = False
 
     def set_value_or_blank(self, v):
         if v is None:
             self._blank = True; self.setSpecialValueText(" "); self.setValue(self.minimum())
         else:
             self._blank = False; self.setSpecialValueText(""); self.setValue(int(v))
+
+    def reset_to_blank(self):
+        """Clear the override → revert to the project default (blank field)."""
+        self.set_value_or_blank(None)
 
     def get_optional(self):
         return None if self._blank else self.value()
@@ -451,8 +478,9 @@ class FacadePropsWidget(QWidget):
             "Legacy depth behind the cut plane (TOML: slab_depth). "
             "Prefer 'Depth in front'/'Depth behind'.")
         self.cell_spin.setToolTip(
-            "Ground size of one output pixel in metres (TOML: cell_size).\n"
-            "Smaller = sharper but larger image.")
+            "Pixel size — the real-world size each image pixel represents.\n"
+            "e.g. 0.005 = 5 mm per pixel. Smaller = sharper detail but a larger\n"
+            "image; bigger = coarser but faster. (TOML: cell_size)")
         self.layers_spin.setToolTip(
             "X-ray depth-accumulation resolution: number of voxel layers "
             "(TOML: n_voxel_layers).")
@@ -460,8 +488,9 @@ class FacadePropsWidget(QWidget):
             "xray = greyscale depth accumulation; "
             "surface = outermost RGB surface (TOML: render_mode).")
         self.psize_spin.setToolTip(
-            "Surface mode only: square footprint per point in pixels, to fill "
-            "gaps in sparse clouds (TOML: point_size).")
+            "Point size — how many pixels wide each scan point is drawn\n"
+            "(surface render only). 1 = single pixel; use 2–3 to fill gaps in\n"
+            "sparse clouds. (TOML: point_size)")
 
         if sec_type == "facade":
             gf.addRow("Depth in front (m):", self.w_front_spin)
@@ -543,8 +572,9 @@ class PlanPropsWidget(QWidget):
         self.render_combo = _OptCombo(_RENDER_MODES)
         self.psize_spin   = _OptSpinInt()
         self.cell_spin.setToolTip(
-            "Ground size of one output pixel in metres (TOML: cell_size).\n"
-            "Smaller = sharper but larger image.")
+            "Pixel size — the real-world size each image pixel represents.\n"
+            "e.g. 0.005 = 5 mm per pixel. Smaller = sharper detail but a larger\n"
+            "image; bigger = coarser but faster. (TOML: cell_size)")
         self.layers_spin.setToolTip(
             "X-ray depth-accumulation resolution: number of voxel layers "
             "(TOML: n_voxel_layers).")
@@ -552,8 +582,9 @@ class PlanPropsWidget(QWidget):
             "xray = greyscale depth accumulation; "
             "surface = outermost RGB surface (TOML: render_mode).")
         self.psize_spin.setToolTip(
-            "Surface mode only: square footprint per point in pixels, to fill "
-            "gaps in sparse clouds (TOML: point_size).")
+            "Point size — how many pixels wide each scan point is drawn\n"
+            "(surface render only). 1 = single pixel; use 2–3 to fill gaps in\n"
+            "sparse clouds. (TOML: point_size)")
         gf.addRow("Pixel size (m):",  self.cell_spin)
         gf.addRow("Depth layers:",    self.layers_spin)
         gf.addRow("Render mode:",     self.render_combo)
@@ -1509,6 +1540,8 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("cloud2section")
     app.setOrganizationName("cloud2section")
+    # Use "." as the decimal separator in all spin boxes (not the locale ",").
+    QLocale.setDefault(QLocale.c())
     win = MainWindow()
     win.show()
     if len(sys.argv) > 1:
