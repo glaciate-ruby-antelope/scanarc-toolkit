@@ -43,6 +43,23 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.5.1" date="2026-06-22">
+      <description>
+        <p>Parameters panel cleanup (per-section cut-line point size, in-field
+           units, facade depth controls removed), Process-menu rename with
+           Regenerate Preview moved there, FreeCAD macro now groups images under
+           top-level Plans/Facades/Sections folders with a black floor line, and
+           Plans is the default left tab.</p>
+      </description>
+    </release>
+    <release version="0.5.0" date="2026-06-22">
+      <description>
+        <p>Cached top/side previews for instant project reopen, reworked parameters
+           panel (per-section cut-line point size; units shown in-field), sequential
+           image generation by default to avoid out-of-memory on large clouds, and
+           fixes for the draw-line crash and the silent generate hang.</p>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-06-19">
       <description>
         <p>Uniform field alignment, 2-decimal display, undo/redo, and UX/performance improvements.</p>

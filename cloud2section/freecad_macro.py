@@ -15,7 +15,13 @@ Facades and sections — vertical row layout
 Placed in a horizontal row ABOVE the plans, with floor (Z=0) at the bottom
 and ceiling at the top.  All images share the same y_zero so the same Y
 coordinate represents the same real-world height on every image.
-A blue reference line marks y_zero (floor level) across the full row.
+A black reference line marks y_zero (floor level) across the full row.
+
+Top-level organisation
+----------------------
+Three default folders are created at the document root — "Plans", "Facades" and
+"Sections" — and every generated per-image group is filed under the folder that
+matches its type.
 
 Every group contains exactly one image and two datum points.  A datum is a
 small black circle with a single centre vertex — one clear, unambiguous snap
@@ -116,7 +122,7 @@ def _upsert_plane(name, label, filepath, cx_mm, cy_mm, cz_mm,
 
 
 def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
-                 color=(0.2, 0.4, 0.8), width=2.0):
+                 color=(0.0, 0.0, 0.0), width=2.0):
     """Coloured line between two XY positions."""
     obj = doc.getObject(name)
     if obj is None:
@@ -171,7 +177,7 @@ except Exception:
     pass
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — {n} section(s) loaded.\\n"
-    "  Blue line = Z=0 floor level.\\n"
+    "  Black line = Z=0 floor level.\\n"
     "  Each group: 1 image + Datum A and Datum B (black circle, snap centre).\\n"
     "  Align plan to section: copy plan -> Move Datum A -> Rotate Datum B.\\n"
 )
@@ -243,6 +249,22 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
     header    = _MACRO_HEADER.replace("{datum_r}", f"{_DATUM_RADIUS_MM:.1f}")
     lines     = [header]
     vert_iter = iter(vert_centers)
+
+    # ── Top-level type folders ────────────────────────────────────────────────
+    # Plans / Facades / Sections groups at the document root; each per-image group
+    # is filed under the one matching its type. Only emit folders that have members.
+    _FOLDERS = {
+        "plan":    ("FolderPlans",    "Plans",    "_folder_plans"),
+        "facade":  ("FolderFacades",  "Facades",  "_folder_facades"),
+        "section": ("FolderSections", "Sections", "_folder_sections"),
+    }
+    present_types = {img["type"] for img in images}
+    lines.append("# ── Top-level folders (Plans / Facades / Sections)")
+    for t in ("plan", "facade", "section"):
+        if t in present_types:
+            gname, glabel, gvar = _FOLDERS[t]
+            lines.append(f"{gvar} = _upsert_group({repr(gname)}, {repr(glabel)})")
+    lines.append("")
 
     for item in images:
         is_plan = item["type"] == "plan"
@@ -326,6 +348,9 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
             )
             lines.append(f"_add_to_group(_grp, _img, _da, _db)")
 
+        # File this group under its top-level type folder.
+        _parent_var = _FOLDERS[item["type"]][2]
+        lines.append(f"_add_to_group({_parent_var}, _grp)")
         lines.append("")
 
     # Global Z=0 reference line (not in any group — stays fixed as global datum)

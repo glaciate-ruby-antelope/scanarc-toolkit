@@ -67,10 +67,12 @@ def project_to_plane(
         u, v : on-plane coordinates (N,) -- u along facade, v upward
         w    : signed distance from plane (N,) -- used for slab filtering
     """
-    rel = points - origin   # (N, 3)
-    u = rel @ u_hat         # dot product for each point
-    v = rel @ v_hat
-    w = rel @ n_hat
+    # (points - origin) @ axis == points @ axis - (origin @ axis).  Computing it
+    # this way avoids materialising the (N, 3) `points - origin` copy, which for a
+    # 200M-point cloud is several GB of transient memory per call.
+    u = points @ u_hat;  u -= float(origin @ u_hat)
+    v = points @ v_hat;  v -= float(origin @ v_hat)
+    w = points @ n_hat;  w -= float(origin @ n_hat)
     return u, v, w
 
 

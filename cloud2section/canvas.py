@@ -672,12 +672,15 @@ class _CloudCanvas(QGraphicsView):
             event.accept()
             return
         if self._draw_mode and self._draw_start and event.button() == Qt.MouseButton.LeftButton:
-            end = self.mapToScene(event.pos())
-            self._finish_draw(self._draw_start, end)
+            start, end = self._draw_start, self.mapToScene(event.pos())
+            # Tear down the transient preview *before* _finish_draw runs: it emits
+            # a *_draw_requested signal that synchronously adds the real item and
+            # rebuilds selection/tree. Leaving a removed preview around during that
+            # reentrant scene update is how a freed graphics item ended up being
+            # walked by a later paintEvent (use-after-free crash).
+            self._clear_draw_preview()
+            self._finish_draw(start, end)          # uses self._draw_mode
             self._draw_start = None
-            if self._draw_preview:
-                self.scene().removeItem(self._draw_preview)
-                self._draw_preview = None
             self._draw_mode = None
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             event.accept()
@@ -685,6 +688,7 @@ class _CloudCanvas(QGraphicsView):
         super().mouseReleaseEvent(event)
 
     def start_draw(self, mode: str):
+        self._clear_draw_preview()
         self._draw_mode = mode
         self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
 
@@ -693,6 +697,17 @@ class _CloudCanvas(QGraphicsView):
 
     def _update_draw_preview(self, start: QPointF, end: QPointF):
         pass
+
+    def _clear_draw_preview(self):
+        """Remove the transient draw-preview item from the scene, if present.
+
+        The preview is a single persistent QGraphicsItem reused across mouse
+        moves (see the canvas subclasses); it is created/removed exactly once
+        per draw, never churned, so it can't be freed while a paint references it.
+        """
+        if self._draw_preview is not None:
+            self.scene().removeItem(self._draw_preview)
+            self._draw_preview = None
 
     def remove_item(self, item):
         if item in self._items:
@@ -772,15 +787,18 @@ class TopViewCanvas(_CloudCanvas):
         self.facade_draw_requested.emit(self._draw_mode, p1, p2)
 
     def _update_draw_preview(self, start: QPointF, end: QPointF):
-        if self._draw_preview:
-            self.scene().removeItem(self._draw_preview)
         end = _snap_end(start, end)
-        line = self.scene().addLine(
-            start.x(), start.y(), end.x(), end.y(),
-            QPen(QColor(255, 255, 100, 200), 2.5),
-        )
-        line.setZValue(20)
-        self._draw_preview = line
+        if self._draw_preview is None:
+            # Create the preview once; subsequent moves only update its geometry
+            # (setLine), so the item is never freed mid-drag — the remove+addLine
+            # churn previously let a queued paintEvent dereference a deleted item.
+            self._draw_preview = self.scene().addLine(
+                start.x(), start.y(), end.x(), end.y(),
+                QPen(QColor(255, 255, 100, 200), 2.5),
+            )
+            self._draw_preview.setZValue(20)
+        else:
+            self._draw_preview.setLine(start.x(), start.y(), end.x(), end.y())
 
 
 # ── Side view canvas ──────────────────────────────────────────────────────────
@@ -812,16 +830,20 @@ class SideViewCanvas(_CloudCanvas):
         self.plan_draw_requested.emit(z_bottom, z_top)
 
     def _update_draw_preview(self, start: QPointF, end: QPointF):
-        if self._draw_preview:
-            self.scene().removeItem(self._draw_preview)
         if self._tf is None:
             return
         y0, y1 = min(start.y(), end.y()), max(start.y(), end.y())
         w = float(self._tf.img_w)
-        rect = self.scene().addRect(
-            QRectF(0, y0, w, y1 - y0),
-            QPen(QColor(100, 255, 100, 180), 1.5),
-            QBrush(QColor(100, 255, 100, 40)),
-        )
-        rect.setZValue(20)
-        self._draw_preview = rect
+        rect = QRectF(0, y0, w, y1 - y0)
+        if self._draw_preview is None:
+            # Reuse one preview item across moves (setRect) instead of
+            # remove+addRect churn, which freed items still referenced by a
+            # pending paint — a use-after-free crash on large/slow scenes.
+            self._draw_preview = self.scene().addRect(
+                rect,
+                QPen(QColor(100, 255, 100, 180), 1.5),
+                QBrush(QColor(100, 255, 100, 40)),
+            )
+            self._draw_preview.setZValue(20)
+        else:
+            self._draw_preview.setRect(rect)

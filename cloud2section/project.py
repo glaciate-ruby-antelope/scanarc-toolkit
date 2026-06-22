@@ -45,6 +45,7 @@ class SectionDef:
     n_voxel_layers: Optional[int] = None
     render_mode: Optional[str] = None   # "xray" or "surface"; None = use project default
     point_size:  Optional[int] = None   # pixels per point for surface mode; None = use project default
+    cut_point_size: Optional[int] = None  # pixel width of the bold cut line (cut sections); None = 3
     # Explicit slab bounds in the plane-normal (w) direction.
     # Positive w = outward (toward camera/scanner side of the plane).
     # Facade defaults: w_front=1.0m, w_back=∞  (camera-side cap + full depth behind)
@@ -109,6 +110,7 @@ def load_project(toml_path: Path) -> Project:
             n_voxel_layers=s.get("n_voxel_layers"),
             render_mode=s.get("render_mode"),
             point_size=s.get("point_size"),
+            cut_point_size=s.get("cut_point_size"),
             w_front=s.get("w_front"),
             w_back=s.get("w_back"),
         )

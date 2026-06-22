@@ -8,12 +8,13 @@ Layout:
 
 Menus:
   File    → New project / Open project / Save / Open Cloud / Quit
-  Process → Generate All (Ctrl+R) / Generate Selected (Ctrl+Shift+R)
+  Process → Process all (Ctrl+R) / Process selected (Ctrl+Shift+R) / Regenerate Preview
 """
 
 from __future__ import annotations
 
 import copy
+import json
 import os
 import sys
 from pathlib import Path
@@ -24,7 +25,7 @@ from PyQt6.QtGui import QAction, QFont, QKeySequence
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFormLayout,
-    QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+    QFrame, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSpinBox, QSplitter, QStackedWidget, QStatusBar, QStyle, QTabWidget,
     QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -126,7 +127,7 @@ def _sec_lines(sec: dict, table: str) -> list[str]:
     for key, fmt_d in (("w_front", 4), ("w_back", 4), ("slab_depth", 4), ("cell_size", 4)):
         if sec.get(key) is not None:
             lines.append(f"{key:14s} = {_fmt_float(sec[key], fmt_d)}")
-    for key in ("n_voxel_layers", "render_mode", "point_size"):
+    for key in ("n_voxel_layers", "render_mode", "point_size", "cut_point_size"):
         if sec.get(key) is not None:
             v = sec[key]
             lines.append(f"{key:14s} = {repr(v) if isinstance(v, str) else v}")
@@ -156,6 +157,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "n_voxel_layers": s.get("n_voxel_layers"),
             "render_mode":    s.get("render_mode"),
             "point_size":     s.get("point_size"),
+            "cut_point_size": s.get("cut_point_size"),
         }
 
     def _plan(p: dict) -> dict:
@@ -283,9 +285,11 @@ class _OptSpin(QDoubleSpinBox):
 
 
 class _OptSpinInt(QSpinBox):
-    def __init__(self, parent=None):
+    def __init__(self, suffix="", parent=None):
         super().__init__(parent)
         self.setRange(1, 9999); self._blank = True
+        if suffix:
+            self.setSuffix(f" {suffix}")
         self.valueChanged.connect(self._on_value_changed)
         _add_clear_button(self)
 
@@ -502,29 +506,16 @@ class FacadePropsWidget(_PropsBase):
         gf = _make_form(); grp.setLayout(gf)
         self.w_front_spin = _std_field(_OptSpin("m"))
         self.w_back_spin  = _std_field(_OptSpin("m"))
-        self.slab_spin    = _std_field(_OptSpin("m"))
-        self.cell_spin    = _std_field(_OptSpin("m"))
-        self.cell_spin.setRange(0.001, 1.0); self.cell_spin.setDecimals(3); self.cell_spin.setSingleStep(0.001)
-        self.layers_spin  = _std_field(_OptSpinInt())
         self.render_combo = _std_field(_OptCombo(_RENDER_MODES))
-        self.psize_spin   = _std_field(_OptSpinInt())
+        self.psize_spin   = _std_field(_OptSpinInt("px"))
+        self.cutsize_spin = _std_field(_OptSpinInt("px"))
 
         self.w_front_spin.setToolTip(
             "Depth rendered in FRONT of the plane, toward the scanner/camera "
-            "(TOML: w_front).\nFacade default 1 m; section default 2 m.")
+            "(TOML: w_front).\nSection default 2 m.")
         self.w_back_spin.setToolTip(
             "Depth rendered BEHIND the plane, into the wall/building "
-            "(TOML: w_back).\nBlank = full depth (facades) / 0 m (sections).")
-        self.slab_spin.setToolTip(
-            "Legacy depth behind the cut plane (TOML: slab_depth). "
-            "Prefer 'Depth in front'/'Depth behind'.")
-        self.cell_spin.setToolTip(
-            "Pixel size — the real-world size each image pixel represents.\n"
-            "e.g. 0.005 = 5 mm per pixel. Smaller = sharper detail but a larger\n"
-            "image; bigger = coarser but faster. (TOML: cell_size)")
-        self.layers_spin.setToolTip(
-            "X-ray depth-accumulation resolution: number of voxel layers "
-            "(TOML: n_voxel_layers).")
+            "(TOML: w_back).\nBlank = 0 m behind the cut.")
         self.render_combo.setToolTip(
             "xray = greyscale depth accumulation; "
             "surface = outermost RGB surface (TOML: render_mode).")
@@ -532,17 +523,21 @@ class FacadePropsWidget(_PropsBase):
             "Point size — how many pixels wide each scan point is drawn\n"
             "(surface render only). 1 = single pixel; use 2–3 to fill gaps in\n"
             "sparse clouds. (TOML: point_size)")
+        self.cutsize_spin.setToolTip(
+            "Point size of the bold black cut line — pixel width of each point\n"
+            "that intersects the cutting plane (TOML: cut_point_size).\n"
+            "Blank = default 3.")
 
-        if sec_type == "facade":
-            gf.addRow(self._mk_label("Depth in front (m):"), self.w_front_spin)
-            gf.addRow(self._mk_label("Depth behind (m):"),   self.w_back_spin)
-        else:
-            gf.addRow(self._mk_label("Slab depth (m):"),     self.slab_spin)
-            gf.addRow(self._mk_label("Depth in front (m):"), self.w_front_spin)
-        gf.addRow(self._mk_label("Pixel size (m):"),  self.cell_spin)
-        gf.addRow(self._mk_label("Depth layers:"),    self.layers_spin)
-        gf.addRow(self._mk_label("Render mode:"),     self.render_combo)
-        gf.addRow(self._mk_label("Point size (px):"), self.psize_spin)
+        # Facades render with the default depth slab (1 m front / full depth
+        # behind) — only sections expose the front/behind depth controls and the
+        # cut-line point size.
+        if sec_type == "section":
+            gf.addRow(self._mk_label("Depth in front:"), self.w_front_spin)
+            gf.addRow(self._mk_label("Depth behind:"),   self.w_back_spin)
+        gf.addRow(self._mk_label("Render mode:"), self.render_combo)
+        gf.addRow(self._mk_label("Point size:"),  self.psize_spin)
+        if sec_type == "section":
+            gf.addRow(self._mk_label("Point size cut:"), self.cutsize_spin)
         self._finalize_labels()
 
         layout.addLayout(form)
@@ -550,7 +545,8 @@ class FacadePropsWidget(_PropsBase):
 
         self.name_edit.textChanged.connect(self.changed)
         for w in (self.p1_x, self.p1_y, self.p2_x, self.p2_y,
-                  self.w_front_spin, self.w_back_spin, self.slab_spin, self.cell_spin):
+                  self.w_front_spin, self.w_back_spin,
+                  self.psize_spin, self.cutsize_spin):
             w.valueChanged.connect(self.changed)
         self.render_combo.currentIndexChanged.connect(self.changed)
 
@@ -562,12 +558,14 @@ class FacadePropsWidget(_PropsBase):
         self.p1_x.setValue(p1[0]); self.p1_y.setValue(p1[1])
         self.p2_x.setValue(p2[0]); self.p2_y.setValue(p2[1])
         self.w_front_spin.set_value_or_blank(d.get("w_front"))
-        self.w_back_spin.set_value_or_blank(d.get("w_back"))
-        self.slab_spin.set_value_or_blank(d.get("slab_depth"))
-        self.cell_spin.set_value_or_blank(d.get("cell_size"))
-        self.layers_spin.set_value_or_blank(d.get("n_voxel_layers"))
+        # Legacy slab_depth migrates into w_back (same back-of-plane depth).
+        w_back = d.get("w_back")
+        if w_back is None:
+            w_back = d.get("slab_depth")
+        self.w_back_spin.set_value_or_blank(w_back)
         self.render_combo.set_value_or_blank(d.get("render_mode"))
         self.psize_spin.set_value_or_blank(d.get("point_size"))
+        self.cutsize_spin.set_value_or_blank(d.get("cut_point_size"))
 
     def get_state(self) -> dict:
         return {
@@ -576,9 +574,13 @@ class FacadePropsWidget(_PropsBase):
             "p2":             [self.p2_x.value(), self.p2_y.value()],
             "w_front":        self.w_front_spin.get_optional(),
             "w_back":         self.w_back_spin.get_optional(),
-            "slab_depth":     self.slab_spin.get_optional(),
-            "cell_size":      self.cell_spin.get_optional(),
-            "n_voxel_layers": self.layers_spin.get_optional(),
+            # Cut-line point size (sections only; blank for facades → None).
+            "cut_point_size": self.cutsize_spin.get_optional(),
+            # Removed from the UI; cleared so the project defaults apply. Legacy
+            # slab_depth is migrated into w_back on load (see load()).
+            "slab_depth":     None,
+            "cell_size":      None,
+            "n_voxel_layers": None,
             "render_mode":    self.render_combo.get_optional(),
             "point_size":     self.psize_spin.get_optional(),
         }
@@ -600,23 +602,13 @@ class PlanPropsWidget(_PropsBase):
         self.z_top    = _std_field(QDoubleSpinBox())
         self.z_top.setRange(-999, 999);    self.z_top.setDecimals(_SPIN_DECIMALS);    self.z_top.setSuffix(" m")
         self.z_top.setToolTip("Ceiling elevation of the plan slice in metres (TOML: z_top).")
-        form.addRow(self._mk_label("Floor Z (m):"),   self.z_bottom)
-        form.addRow(self._mk_label("Ceiling Z (m):"), self.z_top)
+        form.addRow(self._mk_label("Floor Z:"),   self.z_bottom)
+        form.addRow(self._mk_label("Ceiling Z:"), self.z_top)
 
         grp = QGroupBox("Overrides (blank = project default)")
         gf = _make_form(); grp.setLayout(gf)
-        self.cell_spin    = _std_field(_OptSpin("m"))
-        self.cell_spin.setRange(0.001, 1.0); self.cell_spin.setDecimals(3); self.cell_spin.setSingleStep(0.001)
-        self.layers_spin  = _std_field(_OptSpinInt())
         self.render_combo = _std_field(_OptCombo(_RENDER_MODES))
-        self.psize_spin   = _std_field(_OptSpinInt())
-        self.cell_spin.setToolTip(
-            "Pixel size — the real-world size each image pixel represents.\n"
-            "e.g. 0.005 = 5 mm per pixel. Smaller = sharper detail but a larger\n"
-            "image; bigger = coarser but faster. (TOML: cell_size)")
-        self.layers_spin.setToolTip(
-            "X-ray depth-accumulation resolution: number of voxel layers "
-            "(TOML: n_voxel_layers).")
+        self.psize_spin   = _std_field(_OptSpinInt("px"))
         self.render_combo.setToolTip(
             "xray = greyscale depth accumulation; "
             "surface = outermost RGB surface (TOML: render_mode).")
@@ -624,10 +616,8 @@ class PlanPropsWidget(_PropsBase):
             "Point size — how many pixels wide each scan point is drawn\n"
             "(surface render only). 1 = single pixel; use 2–3 to fill gaps in\n"
             "sparse clouds. (TOML: point_size)")
-        gf.addRow(self._mk_label("Pixel size (m):"),  self.cell_spin)
-        gf.addRow(self._mk_label("Depth layers:"),    self.layers_spin)
-        gf.addRow(self._mk_label("Render mode:"),     self.render_combo)
-        gf.addRow(self._mk_label("Point size (px):"), self.psize_spin)
+        gf.addRow(self._mk_label("Render mode:"), self.render_combo)
+        gf.addRow(self._mk_label("Point size:"),  self.psize_spin)
         self._finalize_labels()
 
         layout.addLayout(form)
@@ -643,8 +633,6 @@ class PlanPropsWidget(_PropsBase):
         self.name_edit.blockSignals(False)
         self.z_bottom.setValue(d.get("z_bottom", 0.0))
         self.z_top.setValue(d.get("z_top", 1.0))
-        self.cell_spin.set_value_or_blank(d.get("cell_size"))
-        self.layers_spin.set_value_or_blank(d.get("n_voxel_layers"))
         self.render_combo.set_value_or_blank(d.get("render_mode"))
         self.psize_spin.set_value_or_blank(d.get("point_size"))
 
@@ -653,8 +641,9 @@ class PlanPropsWidget(_PropsBase):
             "name":           self.name_edit.text(),
             "z_bottom":       self.z_bottom.value(),
             "z_top":          self.z_top.value(),
-            "cell_size":      self.cell_spin.get_optional(),
-            "n_voxel_layers": self.layers_spin.get_optional(),
+            # Removed from the UI; cleared so the project default applies.
+            "cell_size":      None,
+            "n_voxel_layers": None,
             "render_mode":    self.render_combo.get_optional(),
             "point_size":     self.psize_spin.get_optional(),
         }
@@ -789,16 +778,26 @@ class MainWindow(QMainWindow):
 
         # Process
         pm = mb.addMenu("Process")
-        self._gen_all_act = QAction("Generate All", self)
+        self._gen_all_act = QAction("Process all", self)
         self._gen_all_act.setShortcut(QKeySequence("Ctrl+R"))
         self._gen_all_act.triggered.connect(self._generate_all)
         pm.addAction(self._gen_all_act)
 
-        self._gen_sel_act = QAction("Generate Selected", self)
+        self._gen_sel_act = QAction("Process selected", self)
         self._gen_sel_act.setShortcut(QKeySequence("Ctrl+Shift+R"))
         self._gen_sel_act.setEnabled(False)
         self._gen_sel_act.triggered.connect(self._generate_selected)
         pm.addAction(self._gen_sel_act)
+
+        pm.addSeparator()
+        self._regen_act = QAction("Regenerate Preview", self)
+        self._regen_act.setToolTip(
+            "Re-read the point cloud and rebuild the top/side X-ray preview,\n"
+            "saving the result in the project's sections folder."
+        )
+        self._regen_act.setEnabled(False)
+        self._regen_act.triggered.connect(self._regenerate_preview)
+        pm.addAction(self._regen_act)
 
         # Window
         wm = mb.addMenu("Window")
@@ -827,8 +826,9 @@ class MainWindow(QMainWindow):
         self._tabs.setTabPosition(QTabWidget.TabPosition.South)
         self._top_canvas  = TopViewCanvas()
         self._side_canvas = SideViewCanvas()
-        self._tabs.addTab(self._top_canvas,  "Facades && Sections")
+        # Plans tab first (left) and the default selection.
         self._tabs.addTab(self._side_canvas, "Plans")
+        self._tabs.addTab(self._top_canvas,  "Facades && Sections")
         self._tabs.currentChanged.connect(self._on_tab_changed)
         h_split.addWidget(self._tabs)
 
@@ -849,6 +849,12 @@ class MainWindow(QMainWindow):
         self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
         self._cloud_lbl.setWordWrap(True)
         right_lay.addWidget(self._cloud_lbl)
+
+        # Separator bar between the cloud label and the parameters.
+        cloud_sep = QFrame()
+        cloud_sep.setFrameShape(QFrame.Shape.HLine)
+        cloud_sep.setFrameShadow(QFrame.Shadow.Sunken)
+        right_lay.addWidget(cloud_sep)
 
         # ── Parameters section
         right_lay.addWidget(_section_title("Parameters"))
@@ -915,17 +921,19 @@ class MainWindow(QMainWindow):
         h_split.setSizes([1020, 340])
         root.addWidget(h_split, stretch=1)
 
+        # Sync the add/delete button group to the default (Plans) tab.
+        self._on_tab_changed(self._tabs.currentIndex())
+
         self._proc: Optional[QProcess] = None
 
     # ── tab change ────────────────────────────────────────────────────────────
 
     def _on_tab_changed(self, index: int):
-        self._btn_facade_grp.setVisible(index == 0)
-        self._btn_plan_grp.setVisible(index == 1)
-        if index == 0:
-            self._top_canvas.fit_view()
-        else:
-            self._side_canvas.fit_view()
+        # Reference tabs by widget, not a hardcoded index, so tab order is free.
+        is_plans = self._tabs.widget(index) is self._side_canvas
+        self._btn_facade_grp.setVisible(not is_plans)
+        self._btn_plan_grp.setVisible(is_plans)
+        (self._side_canvas if is_plans else self._top_canvas).fit_view()
 
     # ── log window ────────────────────────────────────────────────────────────
 
@@ -943,7 +951,7 @@ class MainWindow(QMainWindow):
         self._block_tree_signals = True
         self._tree.clear()
         self._tree_roots = {}
-        for key, label in (("facade","Facades"),("section","Sections"),("plan","Plans")):
+        for key, label in (("plan","Plans"),("facade","Facades"),("section","Sections")):
             item = QTreeWidgetItem(self._tree, [label])
             item.setData(0, Qt.ItemDataRole.UserRole, (key + "_root", -1))
             item.setExpanded(True)
@@ -1083,7 +1091,8 @@ class MainWindow(QMainWindow):
                      from_tree=False, from_canvas=False):
         self._selected_key = (sec_type, index)
 
-        target_tab = 0 if sec_type in ("facade", "section") else 1
+        target_widget = self._side_canvas if sec_type == "plan" else self._top_canvas
+        target_tab = self._tabs.indexOf(target_widget)
         if self._tabs.currentIndex() != target_tab:
             self._tabs.setCurrentIndex(target_tab)
 
@@ -1111,7 +1120,7 @@ class MainWindow(QMainWindow):
             self._props_stack.setCurrentIndex(3)
         self._block_prop_signals = False
 
-        self._gen_sel_act.setText(f"Generate {name}" if name else "Generate Selected")
+        self._gen_sel_act.setText(f"Process {name}" if name else "Process selected")
         self._gen_sel_act.setEnabled(True)
 
     def _on_canvas_select(self, item):
@@ -1259,11 +1268,11 @@ class MainWindow(QMainWindow):
 
     def _start_draw(self, mode: str):
         if mode == "plan":
-            self._tabs.setCurrentIndex(1)
+            self._tabs.setCurrentIndex(self._tabs.indexOf(self._side_canvas))
             self._side_canvas.start_draw("plan")
             self._status.showMessage("Drag in side view to define a plan band.", 4000)
         else:
-            self._tabs.setCurrentIndex(0)
+            self._tabs.setCurrentIndex(self._tabs.indexOf(self._top_canvas))
             self._top_canvas.start_draw(mode)
             self._status.showMessage(f"Drag in top view to draw a new {mode}.", 4000)
 
@@ -1282,6 +1291,7 @@ class MainWindow(QMainWindow):
             "n_voxel_layers": None,
             "render_mode":    default_render,
             "point_size":     None,
+            "cut_point_size": None,
         }
         self._state.setdefault(sec_type + "s", []).append(new_item)
         index = len(self._state[sec_type + "s"]) - 1
@@ -1305,6 +1315,109 @@ class MainWindow(QMainWindow):
 
     # ── cloud loading ──────────────────────────────────────────────────────────
 
+    # ── preview cache (top/side X-ray PNGs in the sections folder) ──────────────
+
+    def _output_dir(self) -> Optional[Path]:
+        """Resolve the project's output (sections) folder, or None if unsaved."""
+        if self._toml_path is None:
+            return None
+        out = self._state.get("project", {}).get("output_dir", "sections") or "sections"
+        d = Path(out)
+        if not d.is_absolute():
+            d = self._toml_path.parent / d
+        return d
+
+    def _preview_cache_paths(self):
+        """(top_png, side_png, meta_json) inside the sections folder, or None."""
+        d = self._output_dir()
+        if d is None:
+            return None
+        return d / "preview_top.png", d / "preview_side.png", d / "preview_meta.json"
+
+    def _save_preview_cache(self, top_img, top_bounds, side_img, side_bounds):
+        paths = self._preview_cache_paths()
+        if paths is None:
+            return
+        top_p, side_p, meta_p = paths
+        try:
+            meta_p.parent.mkdir(parents=True, exist_ok=True)
+            top_img.save(top_p)
+            side_img.save(side_p)
+            meta = {
+                "las_file":    self._state.get("project", {}).get("las_file", ""),
+                "top_bounds":  [float(b) for b in top_bounds],
+                "side_bounds": [float(b) for b in side_bounds],
+            }
+            meta_p.write_text(json.dumps(meta, indent=2))
+            self._status.showMessage(f"Preview cached in {top_p.parent.name}/", 3000)
+        except Exception as e:
+            self._status.showMessage(f"Could not cache preview: {e}", 5000)
+
+    def _load_preview_cache(self) -> bool:
+        """Load the cached top/side preview into the canvases. True on success."""
+        paths = self._preview_cache_paths()
+        if paths is None:
+            return False
+        top_p, side_p, meta_p = paths
+        if not (top_p.exists() and side_p.exists() and meta_p.exists()):
+            return False
+        try:
+            from PIL import Image
+            meta = json.loads(meta_p.read_text())
+            # Stale cache (linked cloud changed) → force a regenerate instead.
+            cur_las = self._state.get("project", {}).get("las_file", "")
+            if meta.get("las_file") and cur_las and meta["las_file"] != cur_las:
+                return False
+            top_img = Image.open(top_p);  top_img.load()
+            side_img = Image.open(side_p); side_img.load()
+            tb, sb = meta["top_bounds"], meta["side_bounds"]
+            top_tf  = WorldTransform(tb[0], tb[1], tb[2], tb[3], top_img.width,  top_img.height)
+            side_tf = WorldTransform(sb[0], sb[1], sb[2], sb[3], side_img.width, side_img.height)
+            self._top_canvas.set_image(top_img,  top_tf)
+            self._side_canvas.set_image(side_img, side_tf)
+            self._rebuild_canvas_items()
+            return True
+        except Exception as e:
+            self._status.showMessage(f"Could not load cached preview: {e}", 5000)
+            return False
+
+    def _ensure_saved_location(self) -> bool:
+        """Make sure the project has a TOML path, prompting for one if needed.
+
+        Returns False if the user cancels.  Needed before generating a preview so
+        the cache can be written into the project's sections folder.
+        """
+        if self._toml_path is not None:
+            return True
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save project as…", _last_dir(), "TOML files (*.toml)"
+        )
+        if not path:
+            return False
+        self._toml_path = _ensure_toml_suffix(path)
+        _remember_dir(self._toml_path)
+        proj = self._state.setdefault("project", _default_state()["project"])
+        if not proj.get("name"):
+            proj["name"] = self._toml_path.stem
+        self._update_title()
+        return True
+
+    def _regenerate_preview(self):
+        """Re-read the cloud and rebuild + re-cache the top/side X-ray preview."""
+        las_file = self._state.get("project", {}).get("las_file", "")
+        if not las_file:
+            QMessageBox.information(
+                self, "No cloud",
+                "Open a point cloud first (File → Open Cloud…)."
+            )
+            return
+        if not self._ensure_saved_location():
+            return
+        self._save()
+        las_path = Path(las_file) if Path(las_file).is_absolute() \
+            else self._toml_path.parent / las_file
+        self._start_cloud_load(las_path)
+
     def _open_cloud_file(self):
         start_dir = str(self._toml_path.parent) if self._toml_path else _last_dir()
         path, _ = QFileDialog.getOpenFileName(
@@ -1315,6 +1428,12 @@ class MainWindow(QMainWindow):
             return
         las_path = Path(path)
         _remember_dir(las_path)
+
+        # First time opening a cloud with no project yet: ask where to save the
+        # TOML before generating, so the preview can be cached in its sections
+        # folder.
+        if not self._ensure_saved_location():
+            return
 
         # Warn if this differs from the cloud already stored in the project
         proj = self._state.setdefault("project", _default_state()["project"])
@@ -1342,6 +1461,9 @@ class MainWindow(QMainWindow):
         except (ValueError, AttributeError):
             proj["las_file"] = str(las_path)
         self._mark_dirty()
+        # Persist the project (and create the sections folder) before generating,
+        # so the freshly rendered preview is cached alongside it.
+        self._save()
         self._start_cloud_load(las_path)
 
     def _start_cloud_load(self, las_path: Path):
@@ -1390,8 +1512,11 @@ class MainWindow(QMainWindow):
         self._side_canvas.set_image(side_img, side_tf)
         self._rebuild_canvas_items()
         self._cloud_lbl.setText(las_path.name)
-        self._cloud_lbl.setStyleSheet("color: #ccc; font-weight: bold;")
+        self._cloud_lbl.setStyleSheet("color: #000; font-weight: bold;")
+        self._regen_act.setEnabled(True)
         self._status.showMessage(f"Cloud loaded: {las_path.name}", 4000)
+        # Cache the rendered preview into the sections folder for fast reopen.
+        self._save_preview_cache(top_img, top_bounds, side_img, side_bounds)
 
     def _on_load_error(self, msg: str, las_path: Path):
         self._progress_dlg.hide()
@@ -1410,6 +1535,8 @@ class MainWindow(QMainWindow):
         self._btn_plan_grp.setEnabled(not generating)
         self._gen_all_act.setEnabled(not generating)
         self._gen_sel_act.setEnabled(not generating and self._selected_key is not None)
+        has_cloud = bool(self._state.get("project", {}).get("las_file"))
+        self._regen_act.setEnabled(not generating and has_cloud)
 
     def _generate_all(self):
         self._run_generate([])
@@ -1439,8 +1566,14 @@ class MainWindow(QMainWindow):
         self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self._proc.readyReadStandardOutput.connect(self._on_proc_output)
         self._proc.finished.connect(self._on_proc_done)
-        cli_bin = str(Path(sys.executable).parent / "cloud2section")
-        self._proc.start(cli_bin, ["run", str(self._toml_path)] + extra)
+        self._proc.errorOccurred.connect(self._on_proc_error)
+        # Run the CLI via the current interpreter (`python -m cloud2section`).
+        # sys.executable always exists and can import the package; the console-
+        # script path is install-specific (/app/bin in Flatpak, .venv/bin in dev)
+        # and starting a missing binary fails *without* a finished() signal,
+        # which silently hung the progress dialog forever.
+        self._proc.start(sys.executable,
+                         ["-m", "cloud2section", "run", str(self._toml_path)] + extra)
         self._set_generating(True)
 
         try:
@@ -1468,6 +1601,21 @@ class MainWindow(QMainWindow):
         self._log_win.append(f"\n{'✓ Done' if code == 0 else f'✗ Exited {code}'}\n")
         self._set_generating(False)
         self._progress_dlg.hide()
+
+    def _on_proc_error(self, err):
+        # FailedToStart is the only error not followed by finished(), so it is the
+        # one that would otherwise hang the modal spinner indefinitely. Other
+        # errors (crash, etc.) still emit finished() and are cleaned up there.
+        if err != QProcess.ProcessError.FailedToStart:
+            return
+        self._log_win.append("\n✗ Could not start the cloud2section CLI.\n")
+        self._set_generating(False)
+        self._progress_dlg.hide()
+        QMessageBox.critical(
+            self, "Generation failed",
+            "Could not start the cloud2section CLI subprocess.\n\n"
+            f"Command: {sys.executable} -m cloud2section run …",
+        )
 
     # ── save / open / new ─────────────────────────────────────────────────────
 
@@ -1593,25 +1741,35 @@ class MainWindow(QMainWindow):
         self._update_title()
         self._reset_undo()
 
-        # Auto-load linked cloud
+        # Reopening a project: show the cached X-ray preview rather than
+        # re-reading the (multi-GB) cloud. Only fall back to the cloud if there is
+        # no cache, and even then leave it to the user to press Regenerate.
         las_file = state["project"].get("las_file", "")
-        if las_file:
-            las_path = Path(las_file) if Path(las_file).is_absolute() else path.parent / las_file
-            if las_path.exists():
-                self._cloud_lbl.setText(f"{las_path.name}  (loading…)")
-                self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
-                self._start_cloud_load(las_path)
-            else:
-                self._cloud_lbl.setText(f"{Path(las_file).name}  (not found)")
-                self._cloud_lbl.setStyleSheet("color: #e55; font-style: italic;")
-                QMessageBox.warning(
-                    self, "Cloud not found",
-                    f"The point cloud linked to this project was not found:\n  {las_file}\n\n"
-                    "Use File → Open Cloud… to locate it."
-                )
-        else:
+        if not las_file:
             self._cloud_lbl.setText("No cloud loaded")
             self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
+            self._regen_act.setEnabled(False)
+            return
+
+        las_path = Path(las_file) if Path(las_file).is_absolute() else path.parent / las_file
+        if self._load_preview_cache():
+            self._cloud_lbl.setText(f"{las_path.name}  (cached preview)")
+            self._cloud_lbl.setStyleSheet("color: #000; font-weight: bold;")
+            self._regen_act.setEnabled(True)
+            self._status.showMessage(f"Loaded cached preview for {las_path.name}", 4000)
+        elif las_path.exists():
+            self._cloud_lbl.setText(f"{las_path.name}  (no preview — click Regenerate)")
+            self._cloud_lbl.setStyleSheet("color: #c84; font-style: italic;")
+            self._regen_act.setEnabled(True)
+        else:
+            self._cloud_lbl.setText(f"{Path(las_file).name}  (not found)")
+            self._cloud_lbl.setStyleSheet("color: #e55; font-style: italic;")
+            self._regen_act.setEnabled(False)
+            QMessageBox.warning(
+                self, "Cloud not found",
+                f"The point cloud linked to this project was not found:\n  {las_file}\n\n"
+                "Use File → Open Cloud… to locate it."
+            )
 
     def _new_project(self):
         path, _ = QFileDialog.getSaveFileName(
@@ -1631,6 +1789,7 @@ class MainWindow(QMainWindow):
         self._props_stack.setCurrentIndex(0)
         self._cloud_lbl.setText("No cloud loaded")
         self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
+        self._regen_act.setEnabled(False)
         self._populate_tree()
         self._update_title()
         self._reset_undo()

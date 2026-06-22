@@ -70,7 +70,8 @@ cloud2section/          ← repo root (also used as a project here for testing)
 cloud2section init  "Name" scan.e57        # create TOML template
 cloud2section run   project.toml           # process all sections (parallel)
 cloud2section run   project.toml --only nord  # process one section
-cloud2section run   project.toml --jobs 1  # sequential (debug); 0=auto (cap 4)
+cloud2section run   project.toml           # sequential by default (1 image at a time)
+cloud2section run   project.toml --jobs 0  # opt-in parallel: auto, capped at 4 (more RAM)
 cloud2section probe project.toml <name>    # diagnose slab placement
 cloud2section info  project.toml           # print summary
 ```
@@ -188,7 +189,13 @@ The macro finishes by calling `viewTop()` + ViewFit so FreeCAD opens in top view
 - **Floor plans**: placed at their real-world XY centre. Multiple floors stacked (toggle visibility).
 - **Facades and sections**: row ABOVE the plans. Floor (Z=0) at the bottom, ceiling at the top.
   Same Y coordinate = same real-world elevation across every image.
-  A blue reference line marks y_zero (Z=0) across the full row.
+  A **black** reference line marks y_zero (Z=0) across the full row.
+
+**Top-level folders:** the macro creates three document-root groups —
+`FolderPlans`/`FolderFacades`/`FolderSections` (labels `Plans`/`Facades`/`Sections`),
+emitted only for types present — and files each per-image group under the folder
+matching its `type`. So the tree is `Sections > CC > (image + 2 datums)`. The
+global `Z0Line` stays at the document root (it spans all sections).
 
 Every group contains exactly **1 image + 2 datums**. A datum is a black circle
 with a single centre vertex — one clear, unambiguous snap point (no crossing
@@ -346,13 +353,13 @@ MainWindow:
   MenuBar: File | Process
   QSplitter(Horizontal):
     Left: QTabWidget (tabs at bottom, South position)
-      Tab 0 "Facades & Sections": TopViewCanvas (XY top-down X-ray)
-      Tab 1 "Plans":              SideViewCanvas (XZ elevation X-ray)
+      Tab 0 "Plans":              SideViewCanvas (XZ elevation X-ray)  ← default, leftmost
+      Tab 1 "Facades & Sections": TopViewCanvas (XY top-down X-ray)
     Right panel (min 320 px):
-      cloud name label
+      cloud name label (black) + separator bar
       "Parameters" title + QScrollArea(QStackedWidget — props forms)
-      "Sections" title + QTreeWidget
-      Context buttons: [+Facade][+Section][-]  or  [+Plan][-]
+      "Sections" title + QTreeWidget (roots ordered Plans, Facades, Sections)
+      Context buttons: [+Plan][-]  or  [+Facade][+Section][-]
   StatusBar
 ```
 
@@ -360,7 +367,12 @@ MainWindow:
 
 - **File**: New project / Open project / Save / Open Cloud (Ctrl+Shift+O) / Quit
 - **Edit**: Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z)
-- **Process**: Generate All (Ctrl+R) / Generate Selected (Ctrl+Shift+R)
+- **Process**: Process all (Ctrl+R) / Process selected (Ctrl+Shift+R) / Regenerate
+  Preview (`_regen_act`, enabled when a cloud is linked). "Process …" runs the CLI
+  to render section PNGs; "Regenerate Preview" only rebuilds the GUI top/side
+  preview — named distinctly to avoid confusion. The right-panel cloud label is
+  shown in **black** with a separator bar beneath it; there is no longer an
+  in-panel Regenerate button.
 - **Window**: Show Log (Ctrl+L) / About cloud2section
 
 ### Undo/redo (v0.4.1)
@@ -382,6 +394,28 @@ boxes show 2 decimals (`_SPIN_DECIMALS`) except pixel size (`cell_size`, 3 dp so
 0.005 works). `QLocale.setDefault(QLocale.c())` forces "." as the decimal
 separator regardless of system locale. Override spins have an inline "X" clear
 button (`_add_clear_button`) that resets them to blank (= project default).
+
+The per-section override fields **"Slab depth"**, **"Depth layers"** and
+**"Pixel size"** were removed from the props forms. Legacy `slab_depth` migrates
+into the `w_back` field on `load()` (explicit `w_back` wins); `get_state()`
+returns `slab_depth=None`, `cell_size=None` and `n_voxel_layers=None` so those
+keys are dropped from per-section overrides on the next save. The TOML keys still
+exist (project-level defaults, CLI, back-compat loader) — only the per-section UI
+controls are gone. `cell_size` and `n_voxel_layers` now always use the project
+defaults (0.005 / 64).
+
+Override fields differ by type (`FacadePropsWidget` branches on `sec_type`):
+- **Facades**: Render mode, Point size only (they render with the default depth
+  slab — 1 m front / full depth behind — so no depth controls are shown).
+- **Sections**: Depth in front (`w_front`), Depth behind (`w_back`), Render mode,
+  Point size, and **Point size cut** (`cut_point_size`) — the pixel width of the
+  bold black cut line (points within `cut_half_width` of the cut plane); blank =
+  3. Threaded through `project.SectionDef.cut_point_size` →
+  `cli._process_vertical` → `overlay_section_cut(point_size=…)`.
+
+Field labels carry **no parenthetical unit**; the unit is shown as a live suffix
+inside the field instead (`_OptSpin`/`_OptSpinInt`/`QDoubleSpinBox` `setSuffix`):
+metres show e.g. `1.00 m`, pixel counts `3 px`.
 
 ### Canvas items
 
@@ -441,18 +475,56 @@ confirmation dialog before emitting `cancel_requested`. The dialog is shown via
 
 ### Generate fix
 
-Uses `Path(sys.executable).parent / "cloud2section"` (the venv entry-point script),
-NOT `-m cloud2section` (no `__main__.py` exists).
+`_run_generate()` spawns the CLI as `sys.executable -m cloud2section run <toml>`
+via `QProcess`. A `cloud2section/__main__.py` makes `-m` work. **Do not** use
+`Path(sys.executable).parent / "cloud2section"` — that guesses the console-script
+location and is wrong in the Flatpak (`sys.executable` is `/usr/bin/python`, but
+the script is at `/app/bin/cloud2section`), so the process failed to start. A
+failed start emits `errorOccurred(FailedToStart)` but **not** `finished()`, which
+silently hung the modal progress dialog forever. `errorOccurred` is now connected
+(`_on_proc_error`) and handles `FailedToStart` so a launch failure can never hang.
 
 ### FCMacro naming fix
 
 `_save()` sets `project["name"] = toml_path.stem` if name is empty, preventing the
 macro from being written as `.FCMacro` (hidden file).
 
-### Auto-load cloud on project open
+### Preview cache (top/side X-ray)
 
-`_load_file()` resolves `las_file` relative to the TOML, checks existence, shows an
-error dialog if not found, starts `CloudLoader` automatically if file exists.
+The top/side X-ray previews are cached in the project's **sections folder**
+(`output_dir`) so reopening a project never re-reads the multi-GB cloud:
+
+- `preview_top.png`, `preview_side.png` — the rendered greyscale previews
+- `preview_meta.json` — `las_file` + `top_bounds`/`side_bounds` (so the
+  `WorldTransform` can be rebuilt on load)
+
+Helpers on `MainWindow`: `_output_dir()`, `_preview_cache_paths()`,
+`_save_preview_cache()`, `_load_preview_cache()`. The cache is keyed to
+`las_file`; if the linked cloud changed, `_load_preview_cache()` returns False
+and the user is prompted to Regenerate (stale cache is never shown).
+
+Flows:
+- **Open Cloud (first time)** — `_open_cloud_file()` calls
+  `_ensure_saved_location()` to prompt for the TOML location *before* rendering,
+  saves the project, then `_start_cloud_load()` renders and `_on_load_ready()`
+  writes the cache into the sections folder.
+- **Open Project** — `_load_file()` loads the cached preview (no cloud read). If
+  there's no cache it shows "no preview — click Regenerate" rather than
+  auto-loading the cloud; if the cloud is missing it warns.
+- **Regenerate preview** button (under the cloud-name label in the right panel,
+  `_regenerate_preview()`) re-reads the cloud, rebuilds the preview, and
+  re-caches it. Enabled whenever a cloud is linked.
+
+### Draw-preview lifetime (crash fix)
+
+The interactive draw preview (`_CloudCanvas._update_draw_preview` in the two
+canvas subclasses) reuses a **single** persistent `QGraphicsItem` updated via
+`setLine()`/`setRect()` per mouse-move, instead of remove+add churn. The old
+churn freed items still referenced by a pending `paintEvent`, causing a
+use-after-free segfault while drawing on a large/slow scene. `mouseReleaseEvent`
+tears the preview down (`_clear_draw_preview()`) *before* `_finish_draw()` emits
+its `*_draw_requested` signal, so no removed item lingers during the reentrant
+scene update.
 
 ## Packaging
 
@@ -473,7 +545,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.4.1**
+Current: **0.5.1**
 
 ## Image margin (v0.4.0)
 
@@ -483,15 +555,27 @@ project-level `padding` (metres) is now an *extra* absolute margin on top of tha
 and defaults to `0.0`. Shared helpers `_compute_grid_bounds()` /
 `_project_to_pixels()` are used by both `generate_xray()` and `generate_surface()`.
 
-## Parallel generation (v0.4.0)
+## Generation concurrency & memory (v0.5.0)
 
-`cloud2section run` generates images in parallel with a `ProcessPoolExecutor`.
-On Linux the pool uses the **fork** start method, so workers inherit the loaded
-cloud copy-on-write via module globals (`_WORKER_CLOUD` / `_WORKER_COLORS`) — no
-pickling of the multi-GB arrays. `--jobs 0` = auto (capped at 4), `--jobs 1` =
-sequential, `--jobs N` = N workers. Each worker writes its own PNG and returns a
-metadata dict; results are reassembled in definition order. Lower `--jobs` if
-memory-constrained (each worker allocates per-section intermediate arrays).
+`cloud2section run` defaults to **sequential** (`--jobs 1`) — one image at a time.
+The cloud is loaded **once** and shared, but each section's projection allocates
+several GB of *transient* per-section arrays (u/v/w, voxel indices). Running N
+sections at once multiplies that working set, which OOM-killed large clouds
+(225M points → ~15 GB/section × 4 workers ≫ RAM). Sequential bounds memory to one
+section's working set. The GUI's generate path passes no `--jobs`, so it inherits
+the sequential default.
+
+`--jobs 0` = auto (fork pool, capped at 4), `--jobs N` = N workers — opt in only
+for small clouds or high-RAM machines. The parallel path uses a
+`ProcessPoolExecutor` with the **fork** start method so workers inherit the cloud
+copy-on-write via module globals (`_WORKER_CLOUD` / `_WORKER_COLORS`) — no pickling
+of the multi-GB arrays. Each worker writes its own PNG and returns a metadata
+dict; results are reassembled in definition order.
+
+`geometry.project_to_plane` computes `points @ axis - (origin @ axis)` directly
+instead of materialising a `points - origin` (N, 3) copy, saving several GB of
+transient memory per section (helps both sequential generation and the GUI
+preview).
 
 ## Reordering elements (v0.4.0)
 

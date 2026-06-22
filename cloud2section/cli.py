@@ -172,6 +172,7 @@ def _process_vertical(
     output_dir: Path,
     padding_m: float = 0.0,
     apply_cut_overlay: bool = False,
+    cut_point_size: int = 3,
 ) -> dict:
     """
     Generate section image for a vertical section (facade or cut).
@@ -214,7 +215,7 @@ def _process_vertical(
         img = overlay_section_cut(
             img, cloud, origin, u_hat, v_hat, n_hat,
             u_min_m, v_min_m, cell_size,
-            cut_half_width=0.05, point_size=3,
+            cut_half_width=0.05, point_size=cut_point_size,
         )
 
     png_path = output_dir / f"{name}.png"
@@ -353,10 +354,12 @@ def main():
 )
 @click.option(
     "--jobs", "-j",
-    type=int, default=0,
+    type=int, default=1,
     help="Parallel worker processes for image generation "
-         "(0 = auto, capped at 4; 1 = sequential). "
-         "Each worker holds intermediate arrays — lower this if memory-constrained.",
+         "(1 = sequential, the default; 0 = auto, capped at 4; N = N workers). "
+         "Each worker holds its own multi-GB intermediate arrays, so parallel "
+         "generation multiplies peak memory — only raise this for small clouds "
+         "or machines with plenty of RAM.",
 )
 def run(project_file: Path, only: tuple[str, ...], jobs: int):
     """
@@ -432,6 +435,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
             point_size        = sec.point_size     or proj.point_size,
             output_dir        = proj.output_dir,
             apply_cut_overlay = True,
+            cut_point_size    = sec.cut_point_size or 3,
             padding_m         = proj.padding,
         ), sec.name))
 
