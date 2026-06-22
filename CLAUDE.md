@@ -197,9 +197,9 @@ emitted only for types present — and files each per-image group under the fold
 matching its `type`. So the tree is `Sections > CC > (image + 2 datums)`. The
 global `Z0Line` stays at the document root (it spans all sections).
 
-Every group contains exactly **1 image + 2 datums**. A datum is a black circle
-with a single centre vertex — one clear, unambiguous snap point (no crossing
-lines whose midpoint also reads as an intersection). Plans and facades/sections
+Every group contains exactly **1 image + 2 datums**. A datum is a black **cross**
+(one horizontal + one vertical line through the centre, each line 4 m long) with
+a single centre vertex as the snap point. Plans and facades/sections
 use the identical datum representation.
 
 **Naming** (no underscores anywhere — labels use spaces):
@@ -212,8 +212,8 @@ use the identical datum representation.
 
 *Plan groups:*
 - `Image::ImagePlane` — fully opaque, non-selectable in viewport
-- `<name> Datum A` — circle at plan bbox bottom-left outset
-- `<name> Datum B` — circle at plan bbox top-right outset
+- `<name> Datum A` — cross at plan bbox bottom-left outset
+- `<name> Datum B` — cross at plan bbox top-right outset
 
 *Facade/section groups:*
 - `Image::ImagePlane` — fully opaque, non-selectable in viewport
@@ -240,12 +240,20 @@ rotation that maps `A→A, B→B` is exactly the angle that levels this section'
 The macro is idempotent: re-running updates existing objects in place, adds new
 ones, never duplicates. Objects removed from TOML must be deleted manually.
 
+**`run --only <name>` (GUI "Process selected") merges, not replaces.**
+`cli._merge_images()` rebuilds the full image list in project order: freshly
+rendered metadata for the processed item(s), previous `sections.json` metadata
+for everything else. So the regenerated macro keeps every other image in place —
+processing one section no longer shifts it (the layout is computed from ALL
+images present, so a lone-image `sections.json` would reposition it). The GUI
+passes `--only` for "Process selected"; the cloud is still fully re-read.
+
 ### Macro structure (freecad_macro.py)
 
 Helpers in the generated macro:
 - `_upsert_group(name, label)` — document object group
 - `_upsert_plane(name, label, filepath, cx, cy, cz, xsize, ysize)` — image plane (flat, no rotation)
-- `_upsert_datum(name, label, cx, cy, cz, r_mm)` — black circle + centre vertex (single snap point)
+- `_upsert_datum(name, label, cx, cy, cz, arm_mm)` — black cross (2 lines, each 2·arm_mm long) + centre vertex (snap point)
 - `_upsert_line(name, label, x1, y1, x2, y2, cz, color, width)` — coloured line (Z=0 reference)
 - `_add_to_group(group, *objs)` — adds objects to their group
 
@@ -257,7 +265,7 @@ Layout constants in `freecad_macro.py` (generator side, not in generated code):
 - `_CROSS_OFFSET_MM = 800.0` — gap from plan bbox edge to datum centre
 - `_GAP_BETWEEN_MM = 1000.0` — horizontal gap between adjacent facade/section images
 - `_GAP_PLAN_MM = 3000.0` — vertical gap: plan top → bottom of facade row
-- `_DATUM_RADIUS_MM = 400.0` — radius of the datum circle
+- `_DATUM_ARM_MM = 2000.0` — half-length of each datum cross line (→ 4 m lines)
 
 ## FreeCAD drawing workflow
 
@@ -417,6 +425,20 @@ Field labels carry **no parenthetical unit**; the unit is shown as a live suffix
 inside the field instead (`_OptSpin`/`_OptSpinInt`/`QDoubleSpinBox` `setSuffix`):
 metres show e.g. `1.00 m`, pixel counts `3 px`.
 
+`PlanPropsWidget` connects **`render_combo` and `psize_spin` to `changed`** — they
+were previously unconnected, so a plan's render-mode / point-size change never
+marked the project dirty and was lost on save (facade/section forms always had
+these connections).
+
+**Cloud-name indicator** (`_set_cloud_label`): shows the cloud filename only (no
+parenthetical status). Black bold (`_CLOUD_LOADED_STYLE`) when a preview image is
+available; yellow italic (`_CLOUD_NO_PREVIEW_STYLE`) when linked but no preview;
+grey for the no-cloud placeholder. A separator `QFrame` sits below it.
+
+**Window geometry** is persisted via `QSettings` key `window_geometry`
+(`saveGeometry` in `closeEvent`, `restoreGeometry` in `__init__` after
+`_build_ui`); falls back to the 1400×860 default on first run.
+
 ### Canvas items
 
 **`FacadeItem`** (in `TopViewCanvas`):
@@ -545,7 +567,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.5.1**
+Current: **0.5.2**
 
 ## Image margin (v0.4.0)
 
@@ -600,7 +622,9 @@ across sessions via `QSettings` (`_last_dir` / `_remember_dir`).
   abandoned in v0.3.4. All images are now flat on the XY plane; the top working plane
   is always active. No per-section proxy, no cursor offset issue.
 - `--only` flag re-loads the full cloud; a bounding-box pre-filter would speed
-  this up for large clouds with many spatially separated sections
+  this up for large clouds with many spatially separated sections. (It does
+  **merge** into the existing `sections.json` via `_merge_images()` so untouched
+  images keep their placement — only the cloud read is unoptimised.)
 - Intensity channel not yet used as alternative X-ray accumulation source
 - `flip_y` option not yet implemented (may be needed for some FreeCAD versions)
 

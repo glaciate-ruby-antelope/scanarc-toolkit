@@ -84,6 +84,40 @@ def _safe_fc_name(name: str) -> str:
     return f"c2s_{safe}"
 
 
+def _merge_images(fresh_images: list[dict], meta_path: Path, proj) -> list[dict]:
+    """Merge freshly rendered images with the previous sections.json.
+
+    Used when only a subset was processed (``--only``). The FreeCAD macro layout
+    (X positions, y_zero, datum mapping) is computed from ALL images present, so
+    regenerating from a single image would reposition it. We rebuild the full
+    image list in project-definition order, taking the freshly rendered metadata
+    where available and falling back to the previous sections.json otherwise —
+    so every untouched image keeps its exact placement and only the selected
+    PNG(s) are refreshed. Images no longer in the TOML are dropped.
+    """
+    fresh = {(img["type"], img["name"]): img for img in fresh_images}
+    old: dict = {}
+    if meta_path.exists():
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                for img in json.load(f).get("images", []):
+                    old[(img["type"], img["name"])] = img
+        except (OSError, ValueError, KeyError):
+            old = {}
+    ordered_keys = (
+        [("facade", s.name)  for s in proj.facades]
+        + [("section", s.name) for s in proj.sections]
+        + [("plan", p.name)    for p in proj.plans]
+    )
+    merged = []
+    for key in ordered_keys:
+        if key in fresh:
+            merged.append(fresh[key])
+        elif key in old:
+            merged.append(old[key])
+    return merged
+
+
 def _load_points(las_file: Path) -> tuple[np.ndarray, np.ndarray | None]:
     """Load XYZ (and RGB if available) from a LAS/LAZ or E57 file.
 
@@ -494,13 +528,25 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
     # Macro lives at project root (next to TOML and .FCStd), not inside sections/
     macro_path = project_file.parent / f"{macro_name}.FCMacro"
 
+    # When only a subset was processed (--only), merge the freshly rendered images
+    # into the existing sections.json instead of replacing it (see _merge_images).
+    n_fresh = len(metadata["images"])
+    if filter_names is not None:
+        metadata["images"] = _merge_images(metadata["images"], meta_path, proj)
+
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2, ensure_ascii=False)
 
     generate_macro(meta_path, macro_path)
 
     n = len(metadata["images"])
-    click.echo(f"✓  {n} image(s) → {proj.output_dir.name}/")
+    if filter_names is not None:
+        click.echo(
+            f"✓  {n_fresh} image(s) re-rendered, {n} total in macro "
+            f"→ {proj.output_dir.name}/"
+        )
+    else:
+        click.echo(f"✓  {n} image(s) → {proj.output_dir.name}/")
     click.echo(f"✓  FreeCAD macro → {macro_path.name}  (project root)")
     click.echo()
     click.echo("Next step in FreeCAD:")

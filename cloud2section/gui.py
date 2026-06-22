@@ -328,6 +328,12 @@ class _OptCombo(QComboBox):
 
 _RENDER_MODES = ["xray", "surface"]
 
+# Cloud-name indicator styles. Black when a preview image is available, yellow
+# italic when the cloud is linked but has no usable preview, grey when no cloud.
+_CLOUD_LOADED_STYLE    = "color: #000; font-weight: bold;"
+_CLOUD_NO_PREVIEW_STYLE = "color: #c9a000; font-style: italic;"   # yellow
+_CLOUD_EMPTY_STYLE     = "color: #888; font-style: italic;"
+
 
 # ── Log window ────────────────────────────────────────────────────────────────
 
@@ -626,6 +632,10 @@ class PlanPropsWidget(_PropsBase):
         self.name_edit.textChanged.connect(self.changed)
         self.z_bottom.valueChanged.connect(self.changed)
         self.z_top.valueChanged.connect(self.changed)
+        # Without these, switching a plan's render mode / point size never marked
+        # the project dirty, so the change was silently lost on save/reopen.
+        self.render_combo.currentIndexChanged.connect(self.changed)
+        self.psize_spin.valueChanged.connect(self.changed)
 
     def load(self, d: dict):
         self.name_edit.blockSignals(True)
@@ -740,6 +750,10 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._status = QStatusBar()
         self.setStatusBar(self._status)
+        # Restore the last window size/position (falls back to the resize above).
+        geo = _settings().value("window_geometry")
+        if geo is not None:
+            self.restoreGeometry(geo)
 
     # ── menu ──────────────────────────────────────────────────────────────────
 
@@ -1502,6 +1516,14 @@ class MainWindow(QMainWindow):
         self._progress_dlg.set_message(msg)
         self._status.showMessage(msg)
 
+    def _set_cloud_label(self, name: str, has_preview: bool):
+        """Show the cloud name only (no parenthetical status): black when a
+        preview is available, yellow italic when linked but without a preview."""
+        self._cloud_lbl.setText(name)
+        self._cloud_lbl.setStyleSheet(
+            _CLOUD_LOADED_STYLE if has_preview else _CLOUD_NO_PREVIEW_STYLE
+        )
+
     def _on_load_ready(self, top_img, top_bounds, side_img, side_bounds, las_path: Path):
         self._progress_dlg.hide()
         xu_min, xu_max, xv_min, xv_max = top_bounds
@@ -1511,8 +1533,7 @@ class MainWindow(QMainWindow):
         self._top_canvas.set_image(top_img,  top_tf)
         self._side_canvas.set_image(side_img, side_tf)
         self._rebuild_canvas_items()
-        self._cloud_lbl.setText(las_path.name)
-        self._cloud_lbl.setStyleSheet("color: #000; font-weight: bold;")
+        self._set_cloud_label(las_path.name, has_preview=True)
         self._regen_act.setEnabled(True)
         self._status.showMessage(f"Cloud loaded: {las_path.name}", 4000)
         # Cache the rendered preview into the sections folder for fast reopen.
@@ -1753,17 +1774,16 @@ class MainWindow(QMainWindow):
 
         las_path = Path(las_file) if Path(las_file).is_absolute() else path.parent / las_file
         if self._load_preview_cache():
-            self._cloud_lbl.setText(f"{las_path.name}  (cached preview)")
-            self._cloud_lbl.setStyleSheet("color: #000; font-weight: bold;")
+            self._set_cloud_label(las_path.name, has_preview=True)
             self._regen_act.setEnabled(True)
             self._status.showMessage(f"Loaded cached preview for {las_path.name}", 4000)
         elif las_path.exists():
-            self._cloud_lbl.setText(f"{las_path.name}  (no preview — click Regenerate)")
-            self._cloud_lbl.setStyleSheet("color: #c84; font-style: italic;")
+            self._set_cloud_label(las_path.name, has_preview=False)
             self._regen_act.setEnabled(True)
+            self._status.showMessage(
+                f"No preview for {las_path.name} — use Process ▸ Regenerate Preview", 6000)
         else:
-            self._cloud_lbl.setText(f"{Path(las_file).name}  (not found)")
-            self._cloud_lbl.setStyleSheet("color: #e55; font-style: italic;")
+            self._set_cloud_label(Path(las_file).name, has_preview=False)
             self._regen_act.setEnabled(False)
             QMessageBox.warning(
                 self, "Cloud not found",
@@ -1802,13 +1822,13 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.Cancel,
             )
             if r == QMessageBox.StandardButton.Save:
-                self._save(); event.accept()
-            elif r == QMessageBox.StandardButton.Discard:
-                event.accept()
-            else:
+                self._save()
+            elif r == QMessageBox.StandardButton.Cancel:
                 event.ignore()
-        else:
-            event.accept()
+                return
+        # Remember the window size/position for next launch.
+        _settings().setValue("window_geometry", self.saveGeometry())
+        event.accept()
 
 
 # ── entry point ────────────────────────────────────────────────────────────────

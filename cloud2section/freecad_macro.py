@@ -23,10 +23,9 @@ Three default folders are created at the document root — "Plans", "Facades" an
 "Sections" — and every generated per-image group is filed under the folder that
 matches its type.
 
-Every group contains exactly one image and two datum points.  A datum is a
-small black circle with a single centre vertex — one clear, unambiguous snap
-target (no crossing lines).  Plans and facades/sections use the identical
-representation.
+Every group contains exactly one image and two datum points.  A datum is a black
+cross (two 4 m lines through the centre) with a single centre vertex as the snap
+target.  Plans and facades/sections use the identical representation.
 
 Plan groups:
   "<name> Datum A" — centre at plan bbox bottom-left outset (fixed reference)
@@ -59,7 +58,7 @@ _Z_FLAT_MM            =  -100.0   # Z=-10 cm for all flat images
 _CROSS_OFFSET_MM      =   800.0   # outset from plan bbox to datum centre
 _GAP_BETWEEN_MM       =  1000.0   # horizontal gap between adjacent facade images
 _GAP_PLAN_MM          =  3000.0   # vertical gap: plan top → bottom of facade row
-_DATUM_RADIUS_MM      =   400.0   # radius of the datum circle
+_DATUM_ARM_MM         =  2000.0   # half-length of each datum cross line (4 m line)
 
 
 _MACRO_HEADER = '''\
@@ -69,7 +68,7 @@ _MACRO_HEADER = '''\
 # Regenerate:  cloud2section run <project.toml>
 #
 # Each group has exactly 1 image and 2 datums.
-# A datum = a black circle with one centre vertex (the single snap point).
+# A datum = a black cross (two 4 m lines) with a centre vertex (the snap point).
 # Plans and facades/sections use the identical datum representation.
 #   Plans:            Datum A/B at the bbox corners (fixed reference).
 #   Facades/sections: Datum A/B = the plan's Datum A/B world points rigidly
@@ -139,16 +138,19 @@ def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
     return obj
 
 
-def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, r_mm={datum_r}):
-    """Black circle with one centre vertex — a single, unambiguous snap point.
-    Snap to the centre via endpoint snap (the lone vertex) or circle-centre snap.
-    No crossing lines, so the centre is never confused with an intersection."""
+def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_r}):
+    """Black cross (one horizontal + one vertical line through the centre) with a
+    centre vertex as the snap point. Each line is 2*arm_mm long. Snap to the centre
+    via endpoint snap (the lone vertex) or the lines' intersection."""
     c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
-    circle = Part.makeCircle(r_mm, c)
+    hx = FreeCAD.Vector(arm_mm, 0, 0)
+    vy = FreeCAD.Vector(0, arm_mm, 0)
+    hline = Part.makeLine(c.sub(hx), c.add(hx))
+    vline = Part.makeLine(c.sub(vy), c.add(vy))
     obj = doc.getObject(name)
     if obj is None:
         obj = doc.addObject("Part::Feature", name)
-    obj.Shape = Part.Compound([circle, Part.Vertex(c)])
+    obj.Shape = Part.Compound([hline, vline, Part.Vertex(c)])
     obj.Label = label
     try:
         obj.ViewObject.LineColor  = (0.0, 0.0, 0.0)
@@ -178,7 +180,7 @@ except Exception:
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — {n} section(s) loaded.\\n"
     "  Black line = Z=0 floor level.\\n"
-    "  Each group: 1 image + Datum A and Datum B (black circle, snap centre).\\n"
+    "  Each group: 1 image + Datum A and Datum B (black cross, snap centre).\\n"
     "  Align plan to section: copy plan -> Move Datum A -> Rotate Datum B.\\n"
 )
 '''
@@ -246,7 +248,7 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         z0_x1 = z0_x2 = z0_y = 0.0
 
     # ── Emit macro code ───────────────────────────────────────────────────────
-    header    = _MACRO_HEADER.replace("{datum_r}", f"{_DATUM_RADIUS_MM:.1f}")
+    header    = _MACRO_HEADER.replace("{datum_r}", f"{_DATUM_ARM_MM:.1f}")
     lines     = [header]
     vert_iter = iter(vert_centers)
 

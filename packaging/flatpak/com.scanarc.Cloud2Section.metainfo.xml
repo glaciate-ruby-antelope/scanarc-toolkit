@@ -43,6 +43,15 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.5.2" date="2026-06-22">
+      <description>
+        <p>Process selected now merges into the existing FreeCAD macro (keeps other
+           images in place instead of repositioning), datum markers are 4 m crosses
+           again, plan render mode persists, the window remembers its size/position,
+           and the cloud-name indicator is cleaner (black when loaded, yellow when
+           no preview).</p>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-06-22">
       <description>
         <p>Parameters panel cleanup (per-section cut-line point size, in-field
