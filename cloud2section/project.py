@@ -6,11 +6,21 @@ TOML schema
 
 [project]
 name        = "MyHouse"
-las_file    = "cloud.laz"         # relative to this TOML file
 output_dir  = "output"            # relative to this TOML file (default: "output")
 cell_size   = 0.005               # metres per pixel, default 5 mm
 slab_depth  = 0.30                # metres, default 30 cm (facades/sections only)
 n_voxel_layers = 64               # accumulation depth resolution
+
+# One or more aligned point clouds. Every render uses ALL clouds merged unless it
+# names a subset via `clouds = [...]`. The legacy single `las_file = "cloud.laz"`
+# under [project] is still accepted and becomes one cloud named after its stem.
+[[clouds]]
+name = "lidar"
+path = "cloud/lidar.laz"          # relative to this TOML file
+
+[[clouds]]
+name = "photo"
+path = "cloud/photo.e57"
 
 [[facades]]
 name   = "nord"
@@ -23,16 +33,24 @@ name   = "schnitt_A"
 points = [[5.0, 0.0], [5.0, 12.0]]
 
 [[plans]]
-name     = "EG"
-z_bottom = -0.10
-z_top    =  1.20
-cell_size = 0.010   # optional: coarser resolution for large plans
+name     = "roof"
+z_bottom = 3.00
+z_top    = 6.00
+render_mode = "surface"
+clouds   = ["photo"]   # render from only the sparse photogrammetry cloud
 """
 
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+
+
+@dataclass
+class CloudDef:
+    """A named point cloud file (the name is the user-facing tag)."""
+    name: str
+    path: Path   # resolved absolute path
 
 
 @dataclass
@@ -52,6 +70,7 @@ class SectionDef:
     # Section defaults: w_front=2.0m, w_back=0.0m  (2 m slab in front of the cut)
     w_front:     Optional[float] = None   # metres in front of plane (toward camera)
     w_back:      Optional[float] = None   # metres behind plane (into building/wall)
+    clouds:      Optional[list[str]] = None  # render from these cloud names; None = all
 
 
 @dataclass
@@ -64,12 +83,13 @@ class PlanDef:
     n_voxel_layers: Optional[int] = None
     render_mode: Optional[str] = None
     point_size:  Optional[int] = None
+    clouds:      Optional[list[str]] = None  # render from these cloud names; None = all
 
 
 @dataclass
 class Project:
     name:           str
-    las_file:       Path
+    clouds:         list[CloudDef]
     output_dir:     Path
     cell_size:      float
     slab_depth:     float
@@ -80,6 +100,10 @@ class Project:
     render_mode:    str = "xray"   # project-level default: "xray" or "surface"
     point_size:     int = 1        # project-level default pixels per point
     padding:        float = 0.0    # extra absolute margin (m); on top of the 10% proportional margin
+
+    @property
+    def cloud_names(self) -> list[str]:
+        return [c.name for c in self.clouds]
 
 
 def load_project(toml_path: Path) -> Project:
@@ -94,6 +118,27 @@ def load_project(toml_path: Path) -> Project:
 
     proj = data["project"]
     base = toml_path.parent
+
+    def _resolve_cloud(raw_path: str, label: str) -> Path:
+        p = (base / raw_path).resolve()
+        if p.suffix.lower() not in {".las", ".laz", ".e57"}:
+            raise ValueError(
+                f"{label}: unsupported point cloud format '{p.suffix}'. "
+                "Use .laz, .las, or .e57."
+            )
+        return p
+
+    def parse_clouds_field(d: dict, label: str) -> Optional[list[str]]:
+        """Per-section/plan cloud selection: non-empty list of names, or None = all."""
+        sel = d.get("clouds")
+        if sel is None:
+            return None
+        if not isinstance(sel, list) or len(sel) == 0:
+            raise ValueError(
+                f"{label}: 'clouds' must be a non-empty list of cloud names "
+                "(omit it entirely to render from all clouds)."
+            )
+        return [str(c) for c in sel]
 
     def parse_section(s: dict) -> SectionDef:
         pts = s["points"]
@@ -113,6 +158,7 @@ def load_project(toml_path: Path) -> Project:
             cut_point_size=s.get("cut_point_size"),
             w_front=s.get("w_front"),
             w_back=s.get("w_back"),
+            clouds=parse_clouds_field(s, f"Section '{s['name']}'"),
         )
 
     def parse_plan(p: dict) -> PlanDef:
@@ -129,25 +175,53 @@ def load_project(toml_path: Path) -> Project:
             n_voxel_layers=p.get("n_voxel_layers"),
             render_mode=p.get("render_mode"),
             point_size=p.get("point_size"),
+            clouds=parse_clouds_field(p, f"Plan '{p['name']}'"),
         )
 
-    cloud_path = (base / proj["las_file"]).resolve()
-    if cloud_path.suffix.lower() not in {".las", ".laz", ".e57"}:
+    # ── Clouds: new [[clouds]] list, or legacy single las_file ────────────────
+    raw_clouds = data.get("clouds")
+    if raw_clouds:
+        clouds = [
+            CloudDef(name=str(c["name"]), path=_resolve_cloud(c["path"], f"Cloud '{c.get('name')}'"))
+            for c in raw_clouds
+        ]
+    elif "las_file" in proj:
+        legacy = _resolve_cloud(proj["las_file"], "Project las_file")
+        clouds = [CloudDef(name=legacy.stem, path=legacy)]
+    else:
         raise ValueError(
-            f"Unsupported point cloud format '{cloud_path.suffix}'. "
-            "Use .laz, .las, or .e57."
+            "Project has no point clouds. Add one or more [[clouds]] tables "
+            "(name + path), or a legacy 'las_file' under [project]."
         )
+
+    names = [c.name for c in clouds]
+    if len(set(names)) != len(names):
+        raise ValueError(f"Duplicate cloud names: {names}. Cloud names must be unique.")
+
+    facades = [parse_section(s) for s in data.get("facades", [])]
+    sections = [parse_section(s) for s in data.get("sections", [])]
+    plans = [parse_plan(p) for p in data.get("plans", [])]
+
+    known = set(names)
+    for item in (*facades, *sections, *plans):
+        if item.clouds:
+            unknown = [n for n in item.clouds if n not in known]
+            if unknown:
+                raise ValueError(
+                    f"'{item.name}' references unknown cloud(s) {unknown}. "
+                    f"Known clouds: {sorted(known)}"
+                )
 
     return Project(
         name=proj["name"],
-        las_file=cloud_path,
+        clouds=clouds,
         output_dir=(base / proj.get("output_dir", "output")).resolve(),
         cell_size=float(proj.get("cell_size", 0.005)),
         slab_depth=float(proj.get("slab_depth", 0.30)),
         n_voxel_layers=int(proj.get("n_voxel_layers", 64)),
-        facades=[parse_section(s) for s in data.get("facades", [])],
-        sections=[parse_section(s) for s in data.get("sections", [])],
-        plans=[parse_plan(p) for p in data.get("plans", [])],
+        facades=facades,
+        sections=sections,
+        plans=plans,
         render_mode=proj.get("render_mode", "xray"),
         point_size=int(proj.get("point_size", 1)),
         padding=float(proj.get("padding", 0.5)),

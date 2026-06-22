@@ -43,6 +43,26 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.6.1" date="2026-06-22">
+      <description>
+        <p>Clouds panel polish: each cloud row now shows its point count (in
+           millions) instead of the filename, the preview is only computed when
+           you click the new "Generate preview" button (adding a cloud no longer
+           reads it), and new facades/sections/plans get an auto-incremented name
+           so they no longer overwrite each other.</p>
+      </description>
+    </release>
+    <release version="0.6.0" date="2026-06-22">
+      <description>
+        <p>Multiple aligned point clouds per project: add several clouds (e.g. a
+           LiDAR scan plus a photogrammetry mesh) and choose, per facade/section/
+           plan, which clouds to render from — every render uses all clouds by
+           default, or disable some (e.g. drop the dense LiDAR on a roof plan so
+           the sparse photogrammetry renders as a solid surface). Surface renders
+           also gained a depth-aware splat, interior hole-fill, and automatic
+           pixel sizing for clean output on sparse clouds.</p>
+      </description>
+    </release>
     <release version="0.5.2" date="2026-06-22">
       <description>
         <p>Process selected now merges into the existing FreeCAD macro (keeps other

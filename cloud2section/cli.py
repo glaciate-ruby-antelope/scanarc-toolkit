@@ -22,7 +22,7 @@ import numpy as np
 
 from .freecad_macro import generate_macro
 from .geometry import define_vertical_plane, facade_alpha_degrees
-from .project import Project, SectionDef, PlanDef, load_project
+from .project import CloudDef, Project, SectionDef, PlanDef, load_project
 from .projection import generate_xray, generate_surface, overlay_section_cut
 
 
@@ -33,18 +33,55 @@ _INF_DEPTH = 10_000.0  # practical "infinity" — further than any real building
 # Worker-process globals.  On Linux the pool uses the "fork" start method, so
 # child processes inherit the parent's loaded cloud copy-on-write — no pickling
 # of the (potentially multi-GB) arrays.  Set these BEFORE the pool is created.
-_WORKER_CLOUD: np.ndarray | None = None
+#
+# All project clouds are concatenated into ONE resident array set plus a parallel
+# `source` tag (which cloud each point came from).  A render that uses every cloud
+# passes the arrays through with no copy; a render that disables clouds masks by
+# `source` and copies only the (typically small) enabled subset.
+_WORKER_POINTS: np.ndarray | None = None
 _WORKER_COLORS: np.ndarray | None = None
+_WORKER_SOURCE: np.ndarray | None = None
+_WORKER_NAME_TO_IDX: dict[str, int] | None = None
+
+
+def _select_subset(
+    points: np.ndarray,
+    colors: np.ndarray | None,
+    source: np.ndarray,
+    name_to_idx: dict[str, int],
+    clouds: list[str] | None,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Pick the points belonging to the selected clouds.
+
+    ``clouds is None`` → all clouds: return the arrays unchanged (no copy).
+    Otherwise build a boolean mask over ``source`` and slice — copying only the
+    enabled subset.
+    """
+    if clouds is None:
+        return points, colors
+    idx = np.array([name_to_idx[n] for n in clouds], dtype=source.dtype)
+    mask = np.isin(source, idx)
+    sub_pts = points[mask]
+    sub_col = colors[mask] if colors is not None else None
+    return sub_pts, sub_col
 
 
 def _run_vertical_job(kw: dict) -> dict:
     """Pool entry point for a facade/section (reads the forked cloud globals)."""
-    return _process_vertical(cloud=_WORKER_CLOUD, colors=_WORKER_COLORS, **kw)
+    sel = kw.pop("clouds")
+    pts, col = _select_subset(
+        _WORKER_POINTS, _WORKER_COLORS, _WORKER_SOURCE, _WORKER_NAME_TO_IDX, sel
+    )
+    return _process_vertical(cloud=pts, colors=col, **kw)
 
 
 def _run_plan_job(kw: dict) -> dict:
     """Pool entry point for a plan (reads the forked cloud globals)."""
-    return _process_plan(cloud=_WORKER_CLOUD, colors=_WORKER_COLORS, **kw)
+    sel = kw.pop("clouds")
+    pts, col = _select_subset(
+        _WORKER_POINTS, _WORKER_COLORS, _WORKER_SOURCE, _WORKER_NAME_TO_IDX, sel
+    )
+    return _process_plan(cloud=pts, colors=col, **kw)
 
 
 def _vertical_bounds(sec: SectionDef, proj: Project, sec_type: str) -> tuple[float, float]:
@@ -191,6 +228,94 @@ def _load_e57(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
     return xyz, rgb
 
 
+def _cloud_point_count(path: Path) -> int | None:
+    """Best-effort point count from the file header (no point data read)."""
+    try:
+        if path.suffix.lower() == ".e57":
+            import pye57
+            e57 = pye57.E57(str(path))
+            return sum(int(e57.get_header(i).point_count) for i in range(e57.scan_count))
+        with laspy.open(path) as f:
+            return int(f.header.point_count)
+    except Exception:
+        return None
+
+
+def _load_all_clouds(
+    clouds: list[CloudDef],
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, dict[str, int]]:
+    """Load and concatenate all project clouds into one resident array set.
+
+    Returns (points, colors, source, name_to_idx):
+      points (N,3) float64, colors (N,3) uint8 or None (None only if NO cloud has
+      RGB), source (N,) uint8 = which cloud each point came from, and the
+      name→source-id map.  Concatenation is done into preallocated arrays sized
+      from the file headers, so peak memory stays near one resident set plus the
+      single largest cloud's transient read buffer (avoids the ~2× np.vstack
+      spike on the full undecimated scans).
+    """
+    name_to_idx = {c.name: i for i, c in enumerate(clouds)}
+
+    counts = [_cloud_point_count(c.path) for c in clouds]
+    if any(c is None for c in counts):
+        # Header counts unavailable for some cloud — fall back to load-then-concat.
+        return _load_all_clouds_fallback(clouds, name_to_idx)
+
+    n_total = sum(counts)
+    points = np.empty((n_total, 3), dtype=np.float64)
+    source = np.empty(n_total, dtype=np.uint8)
+    colors: np.ndarray | None = None   # allocated lazily on the first RGB cloud
+
+    off = 0
+    for i, cd in enumerate(clouds):
+        xyz, rgb = _load_points(cd.path)
+        n = len(xyz)
+        if off + n > n_total:
+            # Header undercounted — bail to the safe path with what we know.
+            return _load_all_clouds_fallback(clouds, name_to_idx)
+        points[off:off + n] = xyz
+        source[off:off + n] = i
+        if rgb is not None and colors is None:
+            colors = np.empty((n_total, 3), dtype=np.uint8)
+            colors[:off] = 128                      # earlier (no-RGB) clouds → grey
+        if colors is not None:
+            colors[off:off + n] = rgb if rgb is not None else 128
+        off += n
+
+    if off != n_total:                              # header overcounted — trim
+        points = points[:off]
+        source = source[:off]
+        if colors is not None:
+            colors = colors[:off]
+    return points, colors, source, name_to_idx
+
+
+def _load_all_clouds_fallback(
+    clouds: list[CloudDef], name_to_idx: dict[str, int],
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, dict[str, int]]:
+    """Concatenation path when header point counts are unavailable."""
+    xyz_parts: list[np.ndarray] = []
+    rgb_parts: list[np.ndarray | None] = []
+    src_parts: list[np.ndarray] = []
+    any_rgb = False
+    for i, cd in enumerate(clouds):
+        xyz, rgb = _load_points(cd.path)
+        xyz_parts.append(xyz)
+        rgb_parts.append(rgb)
+        src_parts.append(np.full(len(xyz), i, dtype=np.uint8))
+        any_rgb = any_rgb or rgb is not None
+    points = np.concatenate(xyz_parts, axis=0)
+    source = np.concatenate(src_parts, axis=0)
+    colors = None
+    if any_rgb:
+        colors = np.concatenate(
+            [r if r is not None else np.full((len(x), 3), 128, np.uint8)
+             for r, x in zip(rgb_parts, xyz_parts)],
+            axis=0,
+        )
+    return points, colors, source, name_to_idx
+
+
 def _process_vertical(
     name: str,
     sec_type: str,
@@ -225,7 +350,7 @@ def _process_vertical(
         render_mode = "xray"
 
     if render_mode == "surface":
-        img, u_min_m, u_max_m, v_min_m, v_max_m = generate_surface(
+        img, u_min_m, u_max_m, v_min_m, v_max_m, cell_size = generate_surface(
             cloud, colors,
             origin, u_hat, v_hat, n_hat,
             cell_size=cell_size,
@@ -233,6 +358,7 @@ def _process_vertical(
             w_max=w_max,
             point_size=point_size,
             padding_m=padding_m,
+            auto_cell=True,
         )
     else:
         img, u_min_m, u_max_m, v_min_m, v_max_m = generate_xray(
@@ -270,7 +396,8 @@ def _process_vertical(
     click.echo(
         f"    {name}: {img.width}×{img.height} px  |  "
         f"{width_m:.3f} × {height_m:.3f} m  |  "
-        f"α={alpha:.1f}°  |  w=[{'-'+w_back_disp}…+{w_front_disp}] m  |  {render_mode}"
+        f"α={alpha:.1f}°  |  w=[{'-'+w_back_disp}…+{w_front_disp}] m  |  "
+        f"{render_mode} @ {cell_size*1000:.1f} mm/px"
     )
 
     return {
@@ -317,7 +444,7 @@ def _process_plan(
     n_hat  = np.array([0.0, 0.0, 1.0])   # world Z (vertical)
 
     if render_mode == "surface":
-        img, u_min, u_max, v_min, v_max = generate_surface(
+        img, u_min, u_max, v_min, v_max, cell_size = generate_surface(
             cloud, colors,
             origin, u_hat, v_hat, n_hat,
             cell_size=cell_size,
@@ -325,6 +452,7 @@ def _process_plan(
             w_max=plan.z_top,
             point_size=point_size,
             padding_m=padding_m,
+            auto_cell=True,
         )
     else:
         img, u_min, u_max, v_min, v_max = generate_xray(
@@ -349,7 +477,8 @@ def _process_plan(
     click.echo(
         f"    {plan.name}: {img.width}×{img.height} px  |  "
         f"{width_m:.3f} × {height_m:.3f} m  |  "
-        f"Z {plan.z_bottom:.3f} → {plan.z_top:.3f} m  |  {render_mode}"
+        f"Z {plan.z_bottom:.3f} → {plan.z_top:.3f} m  |  "
+        f"{render_mode} @ {cell_size*1000:.1f} mm/px"
     )
 
     return {
@@ -423,10 +552,18 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
     def should_process(name: str) -> bool:
         return filter_names is None or name in filter_names
 
-    # Load point cloud once, then share it with workers via fork (see globals)
-    global _WORKER_CLOUD, _WORKER_COLORS
-    cloud, colors = _load_points(proj.las_file)
-    _WORKER_CLOUD, _WORKER_COLORS = cloud, colors
+    # Load all clouds once (concatenated + source-tagged), then share with workers
+    # via fork (see globals).  Per-render cloud selection masks this shared set.
+    global _WORKER_POINTS, _WORKER_COLORS, _WORKER_SOURCE, _WORKER_NAME_TO_IDX
+    points, colors, source, name_to_idx = _load_all_clouds(proj.clouds)
+    _WORKER_POINTS, _WORKER_COLORS = points, colors
+    _WORKER_SOURCE, _WORKER_NAME_TO_IDX = source, name_to_idx
+    for cd in proj.clouds:
+        n = int(np.count_nonzero(source == name_to_idx[cd.name]))
+        click.echo(f"  {cd.name}: {n:,} points")
+    if len(proj.clouds) > 1:
+        click.echo(f"  total: {len(points):,} points"
+                   + ("  (RGB)" if colors is not None else "  (no RGB)"))
     click.echo()
 
     metadata = {"project": proj.name, "images": []}
@@ -451,6 +588,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
             point_size     = sec.point_size     or proj.point_size,
             output_dir     = proj.output_dir,
             padding_m      = proj.padding,
+            clouds         = sec.clouds,
         ), sec.name))
 
     for sec in proj.sections:
@@ -471,6 +609,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
             apply_cut_overlay = True,
             cut_point_size    = sec.cut_point_size or 3,
             padding_m         = proj.padding,
+            clouds            = sec.clouds,
         ), sec.name))
 
     for plan in proj.plans:
@@ -484,6 +623,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
             point_size     = plan.point_size     or proj.point_size,
             output_dir     = proj.output_dir,
             padding_m      = proj.padding,
+            clouds         = plan.clouds,
         ), plan.name))
 
     # ── Resolve worker count ──────────────────────────────────────────────────
@@ -599,8 +739,14 @@ def init(project_name: str, las_file: str, output: str | None):
 
 [project]
 name        = {repr(project_name)}
-las_file    = {repr(las_file)}
 output_dir  = "sections"
+
+# One or more aligned point clouds. Every render uses ALL clouds merged unless it
+# names a subset with `clouds = [...]` (see the roof plan example below). Add more
+# [[clouds]] tables to merge e.g. a sparse photogrammetry roof onto a LiDAR scan.
+[[clouds]]
+name = {repr(Path(las_file).stem)}
+path = {repr(las_file)}
 
 # Pixel size in metres. 5 mm is good for detailed facades at 1:50.
 # Use 0.010 (10 mm) for large facades or plans to keep file sizes manageable.
@@ -718,7 +864,10 @@ def probe(project_file: Path, section_name: str):
         )
     sec, sec_type = match
 
-    cloud, _colors = _load_points(proj.las_file)
+    points, _colors, source, name_to_idx = _load_all_clouds(proj.clouds)
+    cloud, _ = _select_subset(points, None, source, name_to_idx, sec.clouds)
+    if sec.clouds:
+        click.echo(f"  (clouds: {', '.join(sec.clouds)})")
 
     origin, u_hat, v_hat, n_hat, pick_length = define_vertical_plane(
         sec.points[0], sec.points[1]
@@ -776,7 +925,9 @@ def info(project_file: Path):
     """Print a summary of the project without processing."""
     proj = load_project(project_file)
     click.echo(f"\nProject : {proj.name}")
-    click.echo(f"LAS file: {proj.las_file}")
+    click.echo(f"Clouds  ({len(proj.clouds)}):")
+    for c in proj.clouds:
+        click.echo(f"  {c.name}: {c.path}")
     click.echo(f"Output  : {proj.output_dir}")
     click.echo(f"Defaults: cell_size={proj.cell_size*1000:.0f} mm, "
                f"slab_depth={proj.slab_depth:.2f} m, "

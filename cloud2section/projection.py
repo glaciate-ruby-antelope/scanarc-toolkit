@@ -70,6 +70,32 @@ def _compute_grid_bounds(
     return u_min, u_max, v_min, v_max, n_cols, n_rows
 
 
+def _auto_cell_size(
+    u_f: np.ndarray,
+    v_f: np.ndarray,
+    base_cell: float,
+    target_pts_per_cell: float = 2.0,
+    max_cell: float = 0.10,
+) -> float:
+    """Pick a pixel size from in-slab point density for surface renders.
+
+    Sizes each pixel to hold ~``target_pts_per_cell`` points on average
+    (``cell ≈ sqrt(target · area / N)``), so a sparse photogrammetry roof gets
+    coarse pixels that the splat + hole-fill can connect into a solid surface,
+    while a dense facade stays fine.  Clamped to ``[base_cell, max_cell]`` — it
+    only ever *coarsens* relative to the configured ``base_cell``, so dense
+    surfaces are never blurred below the project default.
+    """
+    n = len(u_f)
+    du = float(u_f.max() - u_f.min())
+    dv = float(v_f.max() - v_f.min())
+    area = du * dv
+    if n < 2 or area <= 0.0:
+        return base_cell
+    spacing = np.sqrt(target_pts_per_cell * area / n)
+    return float(np.clip(spacing, base_cell, max_cell))
+
+
 def _project_to_pixels(
     u_f: np.ndarray,
     v_f: np.ndarray,
@@ -232,6 +258,110 @@ def render_side_view(
     return img, u_min, u_max, v_min, v_max
 
 
+def _shift2d(a: np.ndarray, dr: int, dc: int, fill) -> np.ndarray:
+    """Return ``a`` shifted by (dr, dc) rows/cols; cells shifted in = ``fill``."""
+    out = np.full_like(a, fill)
+    n_rows, n_cols = a.shape[0], a.shape[1]
+    tr0, tr1 = max(0, dr), n_rows + min(0, dr)
+    tc0, tc1 = max(0, dc), n_cols + min(0, dc)
+    sr0, sr1 = max(0, -dr), n_rows + min(0, -dr)
+    sc0, sc1 = max(0, -dc), n_cols + min(0, -dc)
+    out[tr0:tr1, tc0:tc1] = a[sr0:sr1, sc0:sc1]
+    return out
+
+
+def _depth_aware_splat(
+    pix_depth: np.ndarray, pix_rgb: np.ndarray, point_size: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Stamp each filled pixel over a (point_size)² footprint, depth-arbitrated.
+
+    A target pixel is overwritten only when the splatting point's w (depth) is
+    greater than whatever already occupies it, so a far point can never smear
+    over a nearer surface — the failure mode of the old last-write square kernel,
+    which produced horizontal streaks on sparse clouds.  The result is
+    order-independent: each target keeps the colour of the frontmost source point
+    in its footprint.  Returns (depth, rgb) 2D buffers.
+    """
+    out_d = pix_depth.copy()
+    out_c = pix_rgb.copy()
+    half = max(0, point_size // 2)
+    if half == 0:
+        return out_d, out_c
+    n_rows, n_cols = pix_depth.shape
+    for dr in range(-half, half + 1):
+        for dc in range(-half, half + 1):
+            if dr == 0 and dc == 0:
+                continue
+            tr0, tr1 = max(0, dr), n_rows + min(0, dr)
+            tc0, tc1 = max(0, dc), n_cols + min(0, dc)
+            sr0, sr1 = max(0, -dr), n_rows + min(0, -dr)
+            sc0, sc1 = max(0, -dc), n_cols + min(0, -dc)
+            src_d = pix_depth[sr0:sr1, sc0:sc1]
+            tgt_d = out_d[tr0:tr1, tc0:tc1]
+            take = src_d > tgt_d
+            tgt_d[take] = src_d[take]
+            out_c[tr0:tr1, tc0:tc1][take] = pix_rgb[sr0:sr1, sc0:sc1][take]
+    return out_d, out_c
+
+
+def _fill_interior_holes(out_d: np.ndarray, out_c: np.ndarray) -> None:
+    """Fill enclosed empty pixels from the nearest filled pixel, in place.
+
+    Empty pixels reachable from the image border are treated as exterior
+    background and left white; only interior holes (pinholes inside the rendered
+    surface) are filled.  Each hole pixel takes the colour of its nearest filled
+    neighbour, preferring the one in front (highest w) on ties — a depth-aware
+    grassfire.  Operates in place on out_d / out_c.
+    """
+    NEG = -np.inf
+    n_rows, n_cols = out_d.shape
+    empty = out_d == NEG
+    if not empty.any():
+        return
+
+    # Flood the exterior: empty pixels connected to the border (4-connectivity).
+    exterior = np.zeros((n_rows, n_cols), dtype=bool)
+    exterior[0, :] = exterior[-1, :] = True
+    exterior[:, 0] = exterior[:, -1] = True
+    exterior &= empty
+    max_iters = n_rows + n_cols
+    for _ in range(max_iters):
+        grown = exterior.copy()
+        grown[1:, :]  |= exterior[:-1, :]
+        grown[:-1, :] |= exterior[1:, :]
+        grown[:, 1:]  |= exterior[:, :-1]
+        grown[:, :-1] |= exterior[:, 1:]
+        grown &= empty
+        if np.array_equal(grown, exterior):
+            break
+        exterior = grown
+
+    work = empty & ~exterior        # interior holes only
+    if not work.any():
+        return
+
+    offsets = [(-1, 0), (1, 0), (0, -1), (0, 1),
+               (-1, -1), (-1, 1), (1, -1), (1, 1)]
+    for _ in range(max_iters):
+        if not work.any():
+            break
+        best_d = np.full((n_rows, n_cols), NEG)
+        best_c = np.zeros((n_rows, n_cols, 3), dtype=np.uint8)
+        for dr, dc in offsets:
+            nd = _shift2d(out_d, dr, dc, NEG)
+            cand = work & (nd > best_d)
+            if cand.any():
+                nc = _shift2d(out_c, dr, dc, 0)
+                best_d[cand] = nd[cand]
+                best_c[cand] = nc[cand]
+        fill_now = work & (best_d > NEG)
+        if not fill_now.any():
+            break                   # remaining holes have no filled neighbour
+        out_d[fill_now] = best_d[fill_now]
+        out_c[fill_now] = best_c[fill_now]
+        work &= ~fill_now
+
+
 def generate_surface(
     points: np.ndarray,
     colors: np.ndarray | None,
@@ -245,7 +375,8 @@ def generate_surface(
     point_size: int = 1,
     padding_m: float = 0.0,
     clip_percentile: float = 0.001,
-) -> tuple[Image.Image, float, float, float, float]:
+    auto_cell: bool = False,
+) -> tuple[Image.Image, float, float, float, float, float]:
     """
     Depth-buffer surface render: per pixel, keep the point with the highest w
     (outward normal = closest to the scanner / camera side).
@@ -254,13 +385,17 @@ def generate_surface(
         points     : (N, 3) float64 point cloud
         colors     : (N, 3) uint8 RGB, or None → mid-grey fallback
         origin/u_hat/v_hat/n_hat : plane geometry (same as generate_xray)
-        cell_size  : pixel size in metres
+        cell_size  : pixel size in metres (treated as the *minimum* when auto_cell)
         w_min/w_max: slab extent in n_hat direction
         point_size : square footprint per point in pixels (1 = single pixel)
+        auto_cell  : if True, coarsen cell_size to the in-slab point density so
+                     sparse clouds (e.g. photogrammetry roofs) fill in; never goes
+                     finer than the given cell_size
 
     Returns:
         img        : PIL Image, mode='RGB', white background
         u_min, u_max, v_min, v_max : image extents in metres
+        cell_size  : the effective pixel size used (may be coarser if auto_cell)
     """
     u, v, w = project_to_plane(points, origin, u_hat, v_hat, n_hat)
 
@@ -275,6 +410,9 @@ def generate_surface(
             f"No points found in slab (w_min={w_min:.3f}, w_max={w_max:.3f}). "
             "Check slab_depth and section placement."
         )
+
+    if auto_cell:
+        cell_size = _auto_cell_size(u_f, v_f, cell_size)
 
     u_min, u_max, v_min, v_max, n_cols, n_rows = _compute_grid_bounds(
         u_f, v_f, cell_size, clip_percentile, padding_m
@@ -295,24 +433,30 @@ def generate_surface(
     # Fallback to mid-grey when the cloud has no RGB data
     rgb_f = c_f if c_f is not None else np.full((len(w_f), 3), 128, dtype=np.uint8)
 
-    win_row = row_idx[winner_mask]
-    win_col = col_idx[winner_mask]
-    win_rgb = rgb_f[winner_mask]
+    # Per-pixel depth buffer (max w) and winner colour.  Empty pixels keep
+    # depth = -inf so they never win a splat or hole-fill comparison.
+    pix_depth = depth.reshape(n_rows, n_cols)
+    pix_rgb = np.zeros((n_rows * n_cols, 3), dtype=np.uint8)
+    pix_rgb[flat_idx[winner_mask]] = rgb_f[winner_mask]
+    pix_rgb = pix_rgb.reshape(n_rows, n_cols, 3)
 
-    # Paint: white background, write winner colours with optional square kernel
-    buf = np.full((n_rows * n_cols, 3), 255, dtype=np.uint8)
-    half = max(0, point_size // 2)
-    for dr in range(-half, half + 1):
-        for dc in range(-half, half + 1):
-            r_off = np.clip(win_row + dr, 0, n_rows - 1)
-            c_off = np.clip(win_col + dc, 0, n_cols - 1)
-            flat_off = r_off.astype(np.int64) * n_cols + c_off.astype(np.int64)
-            buf[flat_off] = win_rgb  # neighbour overlaps handled by last-write; acceptable
+    # Depth-aware splat: give each point a (point_size)² footprint, but a far
+    # point can never overwrite a nearer one (fixes the streaking from the old
+    # last-write square kernel).
+    out_d, out_c = _depth_aware_splat(pix_depth, pix_rgb, point_size)
+
+    # Close interior pinholes from the nearest filled pixel (depth-aware); the
+    # exterior background stays white.  Lets sparse photogrammetry roofs read as
+    # a solid surface once the splat has connected the points into a mass.
+    _fill_interior_holes(out_d, out_c)
+
+    # Compose: white where still empty (exterior + holes with no filled neighbour).
+    buf = np.where((out_d > -np.inf)[:, :, None], out_c, np.uint8(255))
 
     # Flip vertically: row 0 = top of image = max v
-    img_data = np.flipud(buf.reshape(n_rows, n_cols, 3))
-    img = Image.fromarray(img_data, mode="RGB")
-    return img, u_min, u_max, v_min, v_max
+    img_data = np.flipud(buf)
+    img = Image.fromarray(img_data.astype(np.uint8), mode="RGB")
+    return img, u_min, u_max, v_min, v_max, cell_size
 
 
 def overlay_section_cut(

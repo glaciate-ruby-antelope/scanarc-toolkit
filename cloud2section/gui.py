@@ -7,7 +7,7 @@ Layout:
   Bottom      : progress bar + log.
 
 Menus:
-  File    → New project / Open project / Save / Open Cloud / Quit
+  File    → New project / Open project / Save / Add Cloud / Quit
   Process → Process all (Ctrl+R) / Process selected (Ctrl+Shift+R) / Regenerate Preview
 """
 
@@ -23,7 +23,7 @@ from typing import Optional
 from PyQt6.QtCore import Qt, QLocale, QProcess, QSettings, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QFont, QKeySequence
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QDoubleSpinBox,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFormLayout,
     QFrame, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
@@ -90,7 +90,6 @@ def _write_toml(state: dict, path: Path) -> None:
     lines: list[str] = [
         "[project]",
         f'name           = {repr(p.get("name", ""))}',
-        f'las_file       = {repr(p.get("las_file", ""))}',
         f'output_dir     = {repr(p.get("output_dir", "sections"))}',
         f"cell_size      = {_fmt_float(p.get('cell_size', 0.005), 4)}",
         f"slab_depth     = {_fmt_float(p.get('slab_depth', 0.30), 4)}",
@@ -99,6 +98,11 @@ def _write_toml(state: dict, path: Path) -> None:
         f"point_size     = {p.get('point_size', 1)}",
         "",
     ]
+    for cloud in state.get("clouds", []):
+        lines.append("[[clouds]]")
+        lines.append(f'name = {repr(cloud.get("name", ""))}')
+        lines.append(f'path = {repr(cloud.get("path", ""))}')
+        lines.append("")
     for sec in state.get("facades", []):
         lines += _sec_lines(sec, "facades")
     for sec in state.get("sections", []):
@@ -112,8 +116,16 @@ def _write_toml(state: dict, path: Path) -> None:
             if plan.get(key) is not None:
                 v = plan[key]
                 lines.append(f"{key:14s} = {repr(v) if isinstance(v, str) else v}")
+        lines += _clouds_line(plan.get("clouds"))
         lines.append("")
     path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _clouds_line(clouds) -> list[str]:
+    """Emit a `clouds = [...]` line for a per-section selection, or nothing for None."""
+    if not clouds:
+        return []
+    return [f'clouds         = [{", ".join(repr(c) for c in clouds)}]']
 
 
 def _sec_lines(sec: dict, table: str) -> list[str]:
@@ -131,6 +143,7 @@ def _sec_lines(sec: dict, table: str) -> list[str]:
         if sec.get(key) is not None:
             v = sec[key]
             lines.append(f"{key:14s} = {repr(v) if isinstance(v, str) else v}")
+    lines += _clouds_line(sec.get("clouds"))
     lines.append("")
     return lines
 
@@ -140,6 +153,10 @@ def _load_state_from_toml(path: Path) -> dict:
     with open(path, "rb") as f:
         data = tomllib.load(f)
     proj = data["project"]
+
+    def _clouds(d: dict):
+        sel = d.get("clouds")
+        return [str(c) for c in sel] if sel else None
 
     def _sec(s: dict, strip_w_back: bool = False) -> dict:
         pts = s["points"]
@@ -158,6 +175,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "render_mode":    s.get("render_mode"),
             "point_size":     s.get("point_size"),
             "cut_point_size": s.get("cut_point_size"),
+            "clouds":         _clouds(s),
         }
 
     def _plan(p: dict) -> dict:
@@ -169,12 +187,22 @@ def _load_state_from_toml(path: Path) -> dict:
             "n_voxel_layers": p.get("n_voxel_layers"),
             "render_mode":    p.get("render_mode"),
             "point_size":     p.get("point_size"),
+            "clouds":         _clouds(p),
         }
+
+    # Clouds: new [[clouds]] tables, or a synthesized entry from legacy las_file.
+    raw_clouds = data.get("clouds")
+    if raw_clouds:
+        clouds = [{"name": str(c["name"]), "path": str(c["path"])} for c in raw_clouds]
+    elif proj.get("las_file"):
+        las = str(proj["las_file"])
+        clouds = [{"name": Path(las).stem, "path": las}]
+    else:
+        clouds = []
 
     return {
         "project": {
             "name":           proj.get("name", ""),
-            "las_file":       proj.get("las_file", ""),
             "output_dir":     proj.get("output_dir", "sections"),
             "cell_size":      float(proj.get("cell_size", 0.005)),
             "slab_depth":     float(proj.get("slab_depth", 0.30)),
@@ -182,6 +210,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "render_mode":    proj.get("render_mode", "xray"),
             "point_size":     int(proj.get("point_size", 1)),
         },
+        "clouds":   clouds,
         "facades":  [_sec(s, strip_w_back=True) for s in data.get("facades", [])],
         "sections": [_sec(s) for s in data.get("sections", [])],
         "plans":    [_plan(p) for p in data.get("plans", [])],
@@ -191,10 +220,11 @@ def _load_state_from_toml(path: Path) -> dict:
 def _default_state() -> dict:
     return {
         "project": {
-            "name": "", "las_file": "", "output_dir": "sections",
+            "name": "", "output_dir": "sections",
             "cell_size": 0.005, "slab_depth": 0.30, "n_voxel_layers": 64,
             "render_mode": "xray", "point_size": 1,
         },
+        "clouds": [],
         "facades": [], "sections": [], "plans": [],
     }
 
@@ -206,17 +236,24 @@ class CloudLoader(QThread):
     ready    = pyqtSignal(object, tuple, object, tuple)
     error    = pyqtSignal(str)
 
-    def __init__(self, las_file: Path):
+    def __init__(self, las_files: list[Path]):
         super().__init__()
-        self._las_file = las_file
+        # Accept a single Path for back-compat, but normally a list of clouds.
+        self._las_files = [las_files] if isinstance(las_files, Path) else list(las_files)
 
     def run(self):
         try:
+            import numpy as np
             from .cli import _load_points
             from .projection import render_top_view, render_side_view
 
-            self.progress.emit(5, f"Loading {self._las_file.name}…")
-            xyz, _rgb = _load_points(self._las_file)
+            parts = []
+            for i, f in enumerate(self._las_files):
+                self.progress.emit(5 + int(30 * i / max(1, len(self._las_files))),
+                                   f"Loading {f.name}…")
+                xyz, _rgb = _load_points(f)
+                parts.append(xyz)
+            xyz = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=0)
 
             self.progress.emit(40, "Rendering top view…")
             top_img, xu_min, xu_max, xv_min, xv_max = render_top_view(
@@ -482,6 +519,58 @@ def _make_form() -> QFormLayout:
     return f
 
 
+class _CloudCheckRow(QGroupBox):
+    """'Render from' group: one checkbox per project cloud.
+
+    All checked = render from every cloud (stored as None). Unchecking a cloud
+    excludes it from this render (e.g. disable LiDAR on the roof plan). The group
+    hides itself when the project has 0–1 clouds (no choice to make), and never
+    lets the user uncheck the last remaining box.
+    """
+    def __init__(self, on_changed, parent=None):
+        super().__init__("Render from", parent)
+        self._on_changed = on_changed
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(6, 4, 6, 4)
+        self._lay.setSpacing(2)
+        self._boxes: dict[str, QCheckBox] = {}
+
+    def set_clouds(self, names: list[str]):
+        """Rebuild the checkbox set for the current project clouds (all checked)."""
+        for b in self._boxes.values():
+            b.setParent(None)
+            b.deleteLater()
+        self._boxes.clear()
+        for n in names:
+            cb = QCheckBox(n)
+            cb.setChecked(True)
+            cb.toggled.connect(self._on_toggle)
+            self._lay.addWidget(cb)
+            self._boxes[n] = cb
+        self.setVisible(len(names) > 1)
+
+    def _on_toggle(self, _checked: bool):
+        # Never allow zero checked — re-check the box the user just cleared.
+        if self._boxes and not any(b.isChecked() for b in self._boxes.values()):
+            s = self.sender()
+            if isinstance(s, QCheckBox):
+                s.blockSignals(True); s.setChecked(True); s.blockSignals(False)
+            return
+        self._on_changed()
+
+    def load(self, sel):
+        for n, b in self._boxes.items():
+            b.blockSignals(True)
+            b.setChecked(sel is None or n in sel)
+            b.blockSignals(False)
+
+    def get_optional(self):
+        checked = [n for n, b in self._boxes.items() if b.isChecked()]
+        if not self._boxes or len(checked) == len(self._boxes):
+            return None          # all (or none defined) → omit = all clouds
+        return checked
+
+
 class FacadePropsWidget(_PropsBase):
     def __init__(self, sec_type: str, parent=None):
         super().__init__(parent)
@@ -546,8 +635,11 @@ class FacadePropsWidget(_PropsBase):
             gf.addRow(self._mk_label("Point size cut:"), self.cutsize_spin)
         self._finalize_labels()
 
+        self.cloud_row = _CloudCheckRow(self.changed.emit)
+
         layout.addLayout(form)
         layout.addWidget(grp)
+        layout.addWidget(self.cloud_row)
 
         self.name_edit.textChanged.connect(self.changed)
         for w in (self.p1_x, self.p1_y, self.p2_x, self.p2_y,
@@ -555,6 +647,9 @@ class FacadePropsWidget(_PropsBase):
                   self.psize_spin, self.cutsize_spin):
             w.valueChanged.connect(self.changed)
         self.render_combo.currentIndexChanged.connect(self.changed)
+
+    def set_clouds(self, names: list[str]):
+        self.cloud_row.set_clouds(names)
 
     def load(self, d: dict):
         self.name_edit.blockSignals(True)
@@ -572,6 +667,7 @@ class FacadePropsWidget(_PropsBase):
         self.render_combo.set_value_or_blank(d.get("render_mode"))
         self.psize_spin.set_value_or_blank(d.get("point_size"))
         self.cutsize_spin.set_value_or_blank(d.get("cut_point_size"))
+        self.cloud_row.load(d.get("clouds"))
 
     def get_state(self) -> dict:
         return {
@@ -589,6 +685,7 @@ class FacadePropsWidget(_PropsBase):
             "n_voxel_layers": None,
             "render_mode":    self.render_combo.get_optional(),
             "point_size":     self.psize_spin.get_optional(),
+            "clouds":         self.cloud_row.get_optional(),
         }
 
 
@@ -626,8 +723,11 @@ class PlanPropsWidget(_PropsBase):
         gf.addRow(self._mk_label("Point size:"),  self.psize_spin)
         self._finalize_labels()
 
+        self.cloud_row = _CloudCheckRow(self.changed.emit)
+
         layout.addLayout(form)
         layout.addWidget(grp)
+        layout.addWidget(self.cloud_row)
 
         self.name_edit.textChanged.connect(self.changed)
         self.z_bottom.valueChanged.connect(self.changed)
@@ -637,6 +737,9 @@ class PlanPropsWidget(_PropsBase):
         self.render_combo.currentIndexChanged.connect(self.changed)
         self.psize_spin.valueChanged.connect(self.changed)
 
+    def set_clouds(self, names: list[str]):
+        self.cloud_row.set_clouds(names)
+
     def load(self, d: dict):
         self.name_edit.blockSignals(True)
         self.name_edit.setText(d.get("name", ""))
@@ -645,6 +748,7 @@ class PlanPropsWidget(_PropsBase):
         self.z_top.setValue(d.get("z_top", 1.0))
         self.render_combo.set_value_or_blank(d.get("render_mode"))
         self.psize_spin.set_value_or_blank(d.get("point_size"))
+        self.cloud_row.load(d.get("clouds"))
 
     def get_state(self) -> dict:
         return {
@@ -656,6 +760,7 @@ class PlanPropsWidget(_PropsBase):
             "n_voxel_layers": None,
             "render_mode":    self.render_combo.get_optional(),
             "point_size":     self.psize_spin.get_optional(),
+            "clouds":         self.cloud_row.get_optional(),
         }
 
 
@@ -726,6 +831,7 @@ class MainWindow(QMainWindow):
         self._dirty = False
         self._loader: Optional[CloudLoader] = None
         self._canvas_items: dict[tuple, object] = {}
+        self._point_count_cache: dict[str, Optional[int]] = {}
         self._selected_key: Optional[tuple] = None
         self._block_prop_signals = False
         self._block_tree_signals = False
@@ -770,7 +876,7 @@ class MainWindow(QMainWindow):
             act = QAction(label, self); act.setShortcut(shortcut)
             act.triggered.connect(slot); fm.addAction(act)
         fm.addSeparator()
-        cloud_act = QAction("Open Cloud…", self)
+        cloud_act = QAction("Add Cloud…", self)
         cloud_act.setShortcut(QKeySequence("Ctrl+Shift+O"))
         cloud_act.triggered.connect(self._open_cloud_file)
         fm.addAction(cloud_act)
@@ -858,13 +964,24 @@ class MainWindow(QMainWindow):
         right_lay.setContentsMargins(4, 4, 4, 4)
         right_lay.setSpacing(4)
 
-        # Cloud source label
-        self._cloud_lbl = QLabel("No cloud loaded")
-        self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
-        self._cloud_lbl.setWordWrap(True)
-        right_lay.addWidget(self._cloud_lbl)
+        # ── Clouds panel ────────────────────────────────────────────────────────
+        right_lay.addWidget(_section_title("Clouds"))
+        # One row per cloud (name · point count · remove), rebuilt from state.
+        self._cloud_list_widget = QWidget()
+        self._cloud_list_lay = QVBoxLayout(self._cloud_list_widget)
+        self._cloud_list_lay.setContentsMargins(0, 0, 0, 0)
+        self._cloud_list_lay.setSpacing(2)
+        right_lay.addWidget(self._cloud_list_widget)
+        add_cloud_btn = QPushButton("Add point cloud")
+        add_cloud_btn.clicked.connect(self._open_cloud_file)
+        right_lay.addWidget(add_cloud_btn)
+        # Preview is only (re)computed on demand — adding a cloud never reads it.
+        self._gen_preview_btn = QPushButton("Generate preview")
+        self._gen_preview_btn.clicked.connect(self._regenerate_preview)
+        self._gen_preview_btn.setEnabled(False)
+        right_lay.addWidget(self._gen_preview_btn)
 
-        # Separator bar between the cloud label and the parameters.
+        # Separator bar between the clouds panel and the parameters.
         cloud_sep = QFrame()
         cloud_sep.setFrameShape(QFrame.Shape.HLine)
         cloud_sep.setFrameShadow(QFrame.Shadow.Sunken)
@@ -1290,12 +1407,22 @@ class MainWindow(QMainWindow):
             self._top_canvas.start_draw(mode)
             self._status.showMessage(f"Drag in top view to draw a new {mode}.", 4000)
 
+    def _unique_item_name(self, group: str, base: str) -> str:
+        """A name not already used in ``group`` (appends _2, _3, … on collision)."""
+        existing = {it.get("name") for it in self._state.get(group, [])}
+        if base not in existing:
+            return base
+        i = 2
+        while f"{base}_{i}" in existing:
+            i += 1
+        return f"{base}_{i}"
+
     def _on_facade_drawn(self, mode: str, p1: list, p2: list):
         sec_type = mode
         # Defaults: facades use surface render, sections use xray
         default_render = "surface" if sec_type == "facade" else "xray"
         new_item = {
-            "name":           f"new_{sec_type}",
+            "name":           self._unique_item_name(sec_type + "s", f"new_{sec_type}"),
             "p1":             p1, "p2": p2,
             # Section default: 2 m in front of the cut, 0 m behind.
             # Facade default: 1 m front, full depth behind (w_back=None=∞).
@@ -1306,6 +1433,7 @@ class MainWindow(QMainWindow):
             "render_mode":    default_render,
             "point_size":     None,
             "cut_point_size": None,
+            "clouds":         None,
         }
         self._state.setdefault(sec_type + "s", []).append(new_item)
         index = len(self._state[sec_type + "s"]) - 1
@@ -1316,9 +1444,10 @@ class MainWindow(QMainWindow):
 
     def _on_plan_drawn(self, z_bottom: float, z_top: float):
         new_plan = {
-            "name": "new_plan", "z_bottom": z_bottom, "z_top": z_top,
+            "name": self._unique_item_name("plans", "new_plan"),
+            "z_bottom": z_bottom, "z_top": z_top,
             "cell_size": None, "n_voxel_layers": None,
-            "render_mode": "xray", "point_size": None,
+            "render_mode": "xray", "point_size": None, "clouds": None,
         }
         self._state.setdefault("plans", []).append(new_plan)
         index = len(self._state["plans"]) - 1
@@ -1348,6 +1477,21 @@ class MainWindow(QMainWindow):
             return None
         return d / "preview_top.png", d / "preview_side.png", d / "preview_meta.json"
 
+    def _cloud_paths(self) -> list[Path]:
+        """Resolved paths of every project cloud (relative to the TOML)."""
+        base = self._toml_path.parent if self._toml_path else None
+        out = []
+        for c in self._state.get("clouds", []):
+            p = Path(c.get("path", ""))
+            if not p.is_absolute() and base is not None:
+                p = base / p
+            out.append(p)
+        return out
+
+    def _cloud_key(self) -> list[str]:
+        """Ordered list of cloud path strings used to key the preview cache."""
+        return [c.get("path", "") for c in self._state.get("clouds", [])]
+
     def _save_preview_cache(self, top_img, top_bounds, side_img, side_bounds):
         paths = self._preview_cache_paths()
         if paths is None:
@@ -1358,7 +1502,7 @@ class MainWindow(QMainWindow):
             top_img.save(top_p)
             side_img.save(side_p)
             meta = {
-                "las_file":    self._state.get("project", {}).get("las_file", ""),
+                "clouds":      self._cloud_key(),
                 "top_bounds":  [float(b) for b in top_bounds],
                 "side_bounds": [float(b) for b in side_bounds],
             }
@@ -1378,9 +1522,12 @@ class MainWindow(QMainWindow):
         try:
             from PIL import Image
             meta = json.loads(meta_p.read_text())
-            # Stale cache (linked cloud changed) → force a regenerate instead.
-            cur_las = self._state.get("project", {}).get("las_file", "")
-            if meta.get("las_file") and cur_las and meta["las_file"] != cur_las:
+            # Stale cache (cloud set/order changed) → force a regenerate instead.
+            cur = self._cloud_key()
+            cached = meta.get("clouds")
+            if cached is None and meta.get("las_file"):     # legacy single-cloud meta
+                cached = [meta["las_file"]]
+            if cached is not None and cur and cached != cur:
                 return False
             top_img = Image.open(top_p);  top_img.load()
             side_img = Image.open(side_p); side_img.load()
@@ -1416,26 +1563,108 @@ class MainWindow(QMainWindow):
         self._update_title()
         return True
 
+    # ── clouds panel ────────────────────────────────────────────────────────────
+
+    def _point_count_label(self, cloud: dict) -> str:
+        """'2.5 Mio.' point count from the file header (cached), or '' if unknown."""
+        base = self._toml_path.parent if self._toml_path else None
+        p = Path(cloud.get("path", ""))
+        if not p.is_absolute() and base is not None:
+            p = base / p
+        key = str(p)
+        if key not in self._point_count_cache:
+            from .cli import _cloud_point_count
+            self._point_count_cache[key] = _cloud_point_count(p) if p.exists() else None
+        n = self._point_count_cache[key]
+        if n is None:
+            return ""
+        return f"{n / 1e6:.1f} Mio.".replace(".0 ", " ")
+
+    def _rebuild_cloud_panel(self):
+        """Repopulate the clouds list (name · point count · remove) from state."""
+        while self._cloud_list_lay.count():
+            it = self._cloud_list_lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None); w.deleteLater()
+        for cloud in self._state.get("clouds", []):
+            row = QWidget()
+            hl = QHBoxLayout(row); hl.setContentsMargins(0, 0, 0, 0); hl.setSpacing(4)
+            nm = QLabel(cloud.get("name", "")); nm.setStyleSheet("font-weight: bold;")
+            cnt = QLabel(self._point_count_label(cloud)); cnt.setStyleSheet("color: #888;")
+            rm = QPushButton("−"); rm.setFixedWidth(24)
+            rm.setToolTip("Remove this cloud from the project")
+            rm.clicked.connect(lambda _=False, n=cloud.get("name"): self._remove_cloud(n))
+            hl.addWidget(nm); hl.addStretch(1); hl.addWidget(cnt); hl.addWidget(rm)
+            self._cloud_list_lay.addWidget(row)
+        if hasattr(self, "_gen_preview_btn"):
+            self._gen_preview_btn.setEnabled(bool(self._state.get("clouds")))
+        self._refresh_props_clouds()
+
+    def _refresh_props_clouds(self):
+        """Sync each props widget's 'Render from' checkboxes to the cloud list."""
+        names = [c.get("name", "") for c in self._state.get("clouds", [])]
+        for w in (self._facade_props, self._section_props, self._plan_props):
+            w.set_clouds(names)
+        self._reload_current_props()
+
+    def _reload_current_props(self):
+        """Re-load the selected item into its props form (restores checkbox state)."""
+        if self._selected_key is None:
+            return
+        sec_type, index = self._selected_key
+        items = self._state.get(sec_type + "s", [])
+        if not (0 <= index < len(items)):
+            return
+        self._block_prop_signals = True
+        if sec_type == "facade":    self._facade_props.load(items[index])
+        elif sec_type == "section": self._section_props.load(items[index])
+        elif sec_type == "plan":    self._plan_props.load(items[index])
+        self._block_prop_signals = False
+
+    def _unique_cloud_name(self, stem: str) -> str:
+        existing = {c.get("name") for c in self._state.get("clouds", [])}
+        if stem not in existing:
+            return stem
+        i = 2
+        while f"{stem}_{i}" in existing:
+            i += 1
+        return f"{stem}_{i}"
+
+    def _remove_cloud(self, name: str):
+        clouds = self._state.get("clouds", [])
+        self._state["clouds"] = [c for c in clouds if c.get("name") != name]
+        # Scrub the removed name from every section/plan selection.
+        for grp in ("facades", "sections", "plans"):
+            for item in self._state.get(grp, []):
+                sel = item.get("clouds")
+                if sel:
+                    sel = [n for n in sel if n != name]
+                    item["clouds"] = sel or None
+        self._rebuild_cloud_panel()
+        self._mark_dirty()
+        if self._state.get("clouds"):
+            self._save()
+        else:
+            self._status.showMessage("No clouds", 3000)
+
     def _regenerate_preview(self):
-        """Re-read the cloud and rebuild + re-cache the top/side X-ray preview."""
-        las_file = self._state.get("project", {}).get("las_file", "")
-        if not las_file:
+        """Re-read all clouds and rebuild + re-cache the merged top/side preview."""
+        if not self._state.get("clouds"):
             QMessageBox.information(
-                self, "No cloud",
-                "Open a point cloud first (File → Open Cloud…)."
+                self, "No cloud", "Add a point cloud first (Add point cloud)."
             )
             return
         if not self._ensure_saved_location():
             return
         self._save()
-        las_path = Path(las_file) if Path(las_file).is_absolute() \
-            else self._toml_path.parent / las_file
-        self._start_cloud_load(las_path)
+        self._start_cloud_load(self._cloud_paths())
 
     def _open_cloud_file(self):
+        """Add a cloud to the project (the panel's 'Add point cloud' action)."""
         start_dir = str(self._toml_path.parent) if self._toml_path else _last_dir()
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open point cloud", start_dir,
+            self, "Add point cloud", start_dir,
             "Point clouds (*.laz *.las *.e57);;All files (*)",
         )
         if not path:
@@ -1443,55 +1672,46 @@ class MainWindow(QMainWindow):
         las_path = Path(path)
         _remember_dir(las_path)
 
-        # First time opening a cloud with no project yet: ask where to save the
-        # TOML before generating, so the preview can be cached in its sections
-        # folder.
+        # First add with no project yet: ask where to save the TOML so the preview
+        # can be cached in its sections folder and paths can be made relative.
         if not self._ensure_saved_location():
             return
 
-        # Warn if this differs from the cloud already stored in the project
-        proj = self._state.setdefault("project", _default_state()["project"])
-        current_las = proj.get("las_file", "")
-        if current_las:
-            try:
-                cur_abs = Path(current_las) if Path(current_las).is_absolute() else \
-                          (self._toml_path.parent / current_las if self._toml_path else Path(current_las))
-                if cur_abs.resolve() != las_path.resolve():
-                    reply = QMessageBox.warning(
-                        self, "Different cloud",
-                        f"Project is linked to:\n  {current_las}\n\n"
-                        f"You are loading:\n  {las_path.name}\n\n"
-                        "Continue and update the link?",
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    )
-                    if reply != QMessageBox.StandardButton.Yes:
-                        return
-            except Exception:
-                pass
-
         try:
-            rel = las_path.relative_to(self._toml_path.parent)
-            proj["las_file"] = str(rel)
+            stored = str(las_path.relative_to(self._toml_path.parent))
         except (ValueError, AttributeError):
-            proj["las_file"] = str(las_path)
-        self._mark_dirty()
-        # Persist the project (and create the sections folder) before generating,
-        # so the freshly rendered preview is cached alongside it.
-        self._save()
-        self._start_cloud_load(las_path)
+            stored = str(las_path)
 
-    def _start_cloud_load(self, las_path: Path):
-        if not las_path.exists():
-            QMessageBox.warning(self, "File not found", str(las_path))
+        clouds = self._state.setdefault("clouds", [])
+        if any(Path(c.get("path", "")).name == las_path.name
+               and c.get("path") == stored for c in clouds):
+            return  # already present
+        clouds.append({"name": self._unique_cloud_name(las_path.stem), "path": stored})
+        self._rebuild_cloud_panel()
+        self._mark_dirty()
+        # Persist the new cloud. The preview is NOT rendered here — the user runs
+        # it explicitly with the "Generate preview" button.
+        self._save()
+        self._status.showMessage(
+            f"Added cloud '{clouds[-1]['name']}' — click Generate preview to view", 5000)
+
+    def _start_cloud_load(self, las_paths):
+        if isinstance(las_paths, Path):
+            las_paths = [las_paths]
+        missing = [p for p in las_paths if not p.exists()]
+        if missing:
+            QMessageBox.warning(self, "File not found",
+                                "\n".join(str(p) for p in missing))
             return
-        self._cloud_lbl.setText(f"Loading {las_path.name}…")
-        self._cloud_lbl.setStyleSheet("color: #aaa; font-style: italic;")
-        self._loader = CloudLoader(las_path)
+        label = (las_paths[0].name if len(las_paths) == 1
+                 else f"{len(las_paths)} clouds")
+        self._status.showMessage(f"Loading {label}…")
+        self._loader = CloudLoader(las_paths)
         self._loader.progress.connect(self._on_load_progress)
-        self._loader.ready.connect(lambda ti, tb, si, sb, _p=las_path:
-                                   self._on_load_ready(ti, tb, si, sb, _p))
-        self._loader.error.connect(lambda msg, _p=las_path:
-                                   self._on_load_error(msg, _p))
+        self._loader.ready.connect(lambda ti, tb, si, sb, _lbl=label:
+                                   self._on_load_ready(ti, tb, si, sb, _lbl))
+        self._loader.error.connect(lambda msg, _lbl=label:
+                                   self._on_load_error(msg, _lbl))
         self._loader.start()
 
         try:
@@ -1499,7 +1719,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._progress_dlg.cancel_requested.connect(self._cancel_load)
-        self._progress_dlg.set_message(f"Loading {las_path.name}…")
+        self._progress_dlg.set_message(f"Loading {label}…")
         self._progress_dlg.set_progress(0)
         self._progress_dlg.show()
 
@@ -1508,23 +1728,14 @@ class MainWindow(QMainWindow):
             self._loader.terminate()
             self._loader.wait()
         self._progress_dlg.hide()
-        self._cloud_lbl.setText("Loading cancelled")
-        self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
+        self._status.showMessage("Loading cancelled", 3000)
 
     def _on_load_progress(self, pct: int, msg: str):
         self._progress_dlg.set_progress(pct)
         self._progress_dlg.set_message(msg)
         self._status.showMessage(msg)
 
-    def _set_cloud_label(self, name: str, has_preview: bool):
-        """Show the cloud name only (no parenthetical status): black when a
-        preview is available, yellow italic when linked but without a preview."""
-        self._cloud_lbl.setText(name)
-        self._cloud_lbl.setStyleSheet(
-            _CLOUD_LOADED_STYLE if has_preview else _CLOUD_NO_PREVIEW_STYLE
-        )
-
-    def _on_load_ready(self, top_img, top_bounds, side_img, side_bounds, las_path: Path):
+    def _on_load_ready(self, top_img, top_bounds, side_img, side_bounds, label: str):
         self._progress_dlg.hide()
         xu_min, xu_max, xv_min, xv_max = top_bounds
         su_min, su_max, sv_min, sv_max = side_bounds
@@ -1533,16 +1744,14 @@ class MainWindow(QMainWindow):
         self._top_canvas.set_image(top_img,  top_tf)
         self._side_canvas.set_image(side_img, side_tf)
         self._rebuild_canvas_items()
-        self._set_cloud_label(las_path.name, has_preview=True)
         self._regen_act.setEnabled(True)
-        self._status.showMessage(f"Cloud loaded: {las_path.name}", 4000)
+        self._status.showMessage(f"Preview ready: {label}", 4000)
         # Cache the rendered preview into the sections folder for fast reopen.
         self._save_preview_cache(top_img, top_bounds, side_img, side_bounds)
 
-    def _on_load_error(self, msg: str, las_path: Path):
+    def _on_load_error(self, msg: str, label: str):
         self._progress_dlg.hide()
-        self._cloud_lbl.setText(f"Error loading {las_path.name}")
-        self._cloud_lbl.setStyleSheet("color: #e55; font-style: italic;")
+        self._status.showMessage(f"Error loading {label}", 5000)
         QMessageBox.critical(self, "Cloud load error", msg)
 
     # ── generate ──────────────────────────────────────────────────────────────
@@ -1556,7 +1765,7 @@ class MainWindow(QMainWindow):
         self._btn_plan_grp.setEnabled(not generating)
         self._gen_all_act.setEnabled(not generating)
         self._gen_sel_act.setEnabled(not generating and self._selected_key is not None)
-        has_cloud = bool(self._state.get("project", {}).get("las_file"))
+        has_cloud = bool(self._state.get("clouds"))
         self._regen_act.setEnabled(not generating and has_cloud)
 
     def _generate_all(self):
@@ -1691,6 +1900,7 @@ class MainWindow(QMainWindow):
         self._selected_key = None
         self._rebuild_canvas_items()
         self._populate_tree()
+        self._rebuild_cloud_panel()
         self._props_stack.setCurrentIndex(0)
         self._gen_sel_act.setEnabled(False)
         self._dirty = True
@@ -1759,36 +1969,36 @@ class MainWindow(QMainWindow):
         self._props_stack.setCurrentIndex(0)
         self._gen_sel_act.setEnabled(False)
         self._populate_tree()
+        self._rebuild_cloud_panel()
         self._update_title()
         self._reset_undo()
 
         # Reopening a project: show the cached X-ray preview rather than
-        # re-reading the (multi-GB) cloud. Only fall back to the cloud if there is
-        # no cache, and even then leave it to the user to press Regenerate.
-        las_file = state["project"].get("las_file", "")
-        if not las_file:
-            self._cloud_lbl.setText("No cloud loaded")
-            self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
+        # re-reading the (multi-GB) clouds. Only fall back to the clouds if there
+        # is no cache, and even then leave it to the user to press Regenerate.
+        clouds = state.get("clouds", [])
+        if not clouds:
             self._regen_act.setEnabled(False)
             return
 
-        las_path = Path(las_file) if Path(las_file).is_absolute() else path.parent / las_file
+        cloud_paths = self._cloud_paths()
+        label = (cloud_paths[0].name if len(cloud_paths) == 1
+                 else f"{len(cloud_paths)} clouds")
+        missing = [p for p in cloud_paths if not p.exists()]
         if self._load_preview_cache():
-            self._set_cloud_label(las_path.name, has_preview=True)
             self._regen_act.setEnabled(True)
-            self._status.showMessage(f"Loaded cached preview for {las_path.name}", 4000)
-        elif las_path.exists():
-            self._set_cloud_label(las_path.name, has_preview=False)
+            self._status.showMessage(f"Loaded cached preview for {label}", 4000)
+        elif not missing:
             self._regen_act.setEnabled(True)
             self._status.showMessage(
-                f"No preview for {las_path.name} — use Process ▸ Regenerate Preview", 6000)
+                f"No preview for {label} — click Generate preview", 6000)
         else:
-            self._set_cloud_label(Path(las_file).name, has_preview=False)
             self._regen_act.setEnabled(False)
             QMessageBox.warning(
                 self, "Cloud not found",
-                f"The point cloud linked to this project was not found:\n  {las_file}\n\n"
-                "Use File → Open Cloud… to locate it."
+                "These project clouds were not found:\n  "
+                + "\n  ".join(str(p) for p in missing)
+                + "\n\nUse Add point cloud to locate them."
             )
 
     def _new_project(self):
@@ -1807,10 +2017,9 @@ class MainWindow(QMainWindow):
         self._top_canvas.clear_items()
         self._side_canvas.clear_items()
         self._props_stack.setCurrentIndex(0)
-        self._cloud_lbl.setText("No cloud loaded")
-        self._cloud_lbl.setStyleSheet("color: #888; font-style: italic;")
         self._regen_act.setEnabled(False)
         self._populate_tree()
+        self._rebuild_cloud_panel()
         self._update_title()
         self._reset_undo()
 

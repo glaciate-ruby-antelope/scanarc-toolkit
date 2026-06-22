@@ -5,7 +5,8 @@ architectural survey workflows on Fedora Linux with FreeCAD output.
 
 ## What it does
 
-Reads a LiDAR point cloud (LAS, LAZ, or E57) and produces PNG X-ray images of
+Reads one or more aligned point clouds (LAS, LAZ, or E57 — e.g. a LiDAR scan plus
+a photogrammetry mesh) and produces PNG X-ray images of
 facades, cut sections, and floor plans — positioned in 3D space. Generates a
 FreeCAD Python macro (`.FCMacro`) that loads all images as `Image::ImagePlane`
 objects at correct coordinates inside organised group folders, ready for tracing
@@ -81,11 +82,21 @@ cloud2section info  project.toml           # print summary
 ```toml
 [project]
 name           = "My House"
-las_file       = "cloud/scan.e57"   # .laz also accepted; relative to TOML
 output_dir     = "sections"
 cell_size      = 0.005
 slab_depth     = 0.30
 n_voxel_layers = 64
+
+# One or more aligned clouds. Every render uses ALL clouds merged unless it names
+# a subset with `clouds = [...]`. Legacy single `las_file = "cloud/scan.e57"` under
+# [project] is still accepted and becomes one cloud named after its file stem.
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"
+
+[[clouds]]
+name = "photo"
+path = "cloud/photogrammetry.e57"
 
 [[facades]]
 name   = "nord"
@@ -93,6 +104,7 @@ points = [[x1, y1], [x2, y2]]      # XY only; pick left-to-right facing facade
 # w_front = 1.0   # metres in front of plane toward camera (default: 1.0)
 # w_back  = 20.0  # metres behind plane into building (default: all / ∞)
 # cell_size / n_voxel_layers / render_mode / point_size override project defaults
+# clouds = ["lidar"]   # optional: render this facade from a subset of clouds
 
 [[sections]]
 name       = "schnitt_AA"
@@ -102,11 +114,34 @@ points     = [[x1, y1], [x2, y2]]
 # w_front = 1.0     # optional: override the 2 m in front
 
 [[plans]]
-name     = "EG"
-z_bottom = -0.10
-z_top    =  1.20
-cell_size = 0.010
+name     = "roof"
+z_bottom = 3.00
+z_top    = 6.00
+render_mode = "surface"
+clouds   = ["photo"]   # disable the dense lidar → sparse roof renders solid
 ```
+
+### Multiple clouds
+
+`[[clouds]]` entries (each `name` + `path`, paths relative to the TOML) load
+aligned point clouds — alignment is the user's job (e.g. CloudCompare), the app
+never transforms them. Per facade/section/plan, `clouds = ["a", "b"]` restricts
+the render to that subset; **omitting the key renders from all clouds merged**
+(the default). Disabling a cloud is the supported fix for a sparse photogrammetry
+roof sitting above a dense LiDAR ceiling: the roof plan sets `clouds = ["photo"]`
+so `_auto_cell_size` (surface mode) sees only the sparse cloud and coarsens the
+pixel to a solid surface instead of seeing through to the dense floor below.
+
+Implementation: `project.CloudDef` + `SectionDef.clouds`/`PlanDef.clouds`;
+`load_project` parses `[[clouds]]` (or synthesizes one from legacy `las_file`),
+enforces unique names and valid references. The CLI loads all clouds **once** via
+`cli._load_all_clouds` into a single concatenated `points`/`colors` array plus a
+per-point `source` tag (uint8 cloud id); `cli._select_subset` returns the full
+arrays uncopied when `clouds is None`, else masks by `source` — so the all-clouds
+default keeps v0.5.0's single-resident-set memory profile and only a disabled-cloud
+render pays a (small) subset copy. The GUI shows a **Clouds** panel (add/remove)
+and a per-section **Render from** checkbox group (`_CloudCheckRow`); all checked =
+None = all.
 
 ### Facade slab model
 
@@ -146,7 +181,13 @@ Three effective modes in practice:
 3. **Xray + cut overlay** — sections: xray base + black thick points at the cut plane
 
 `point_size` (default `1`) sets the square footprint in pixels per point for surface
-mode. Use `2` or `3` to fill gaps in sparse clouds.
+mode. The splat is **depth-aware** (a far point never overwrites a nearer one) and a
+follow-up **interior hole-fill** closes enclosed gaps from the nearest surface pixel,
+so the result is a clean solid surface instead of horizontal streaks. The exterior
+background stays white. Because surface mode also **auto-sizes the pixel** to the
+point density (see `auto_cell` / `_auto_cell_size`), a sparse photogrammetry roof
+already renders solid at `point_size = 1`; raise `point_size` only to bridge larger
+local gaps.
 
 ```toml
 [project]
@@ -323,12 +364,28 @@ Depth-buffer render — shows only the outermost surface, not the interior.
 
 1. Project all cloud points onto section plane → local (u, v, w)
 2. Filter: `w_min ≤ w ≤ w_max` (slab)
+2b. **Auto cell size** (`_auto_cell_size`, when `auto_cell=True` — the CLI sets it
+    for every surface render): coarsen `cell_size` to the in-slab density so each
+    pixel holds ~2 points, clamped to `[project cell_size, 0.10 m]`. Returned to
+    the caller as a 6th value so the cut overlay + metadata use the same grid.
 3. Compute pixel indices `(row, col)` (same grid as xray)
 4. `np.maximum.at(depth, flat_idx, w_f)` — per-pixel maximum w
 5. Winner mask: `w_f == depth[flat_idx]` — one winner per pixel (frontmost point)
-6. Paint winner pixels with their RGB colour (or mid-grey if cloud has no RGB)
-7. For `point_size > 1`: expand each winner to a square kernel (Python loop, ≤ 9 iters)
-8. `np.flipud`, return 24-bit RGB PIL Image (`mode="RGB"`)
+6. Build per-pixel `pix_depth` (max w) + `pix_rgb` (winner colour, or mid-grey
+   if cloud has no RGB)
+7. **Depth-aware splat** (`_depth_aware_splat`): give each point a `point_size`²
+   footprint, but a target pixel is overwritten only when the splatting point's w
+   is greater than what already occupies it — so a far point can never smear over
+   a nearer surface. Order-independent (each target keeps the frontmost source in
+   its footprint). Replaces the old last-write square kernel, which produced
+   horizontal streaks on sparse clouds.
+8. **Interior hole-fill** (`_fill_interior_holes`): flood the exterior (empty
+   pixels reachable from the image border) and leave it white; fill only enclosed
+   interior holes from the nearest filled pixel via a depth-aware grassfire
+   (prefers the front/highest-w neighbour on ties). Closes pinholes so sparse
+   photogrammetry roofs read as a solid surface once the splat has connected the
+   points into a mass.
+9. Compose white where still empty, `np.flipud`, return 24-bit RGB (`mode="RGB"`)
 
 RGB loading: LAZ/LAS `las.red/green/blue` (16-bit → /256 → uint8);
 E57 `colorRed/Green/Blue` (float 0-1 or 0-255 → normalised to uint8).
@@ -409,8 +466,14 @@ into the `w_back` field on `load()` (explicit `w_back` wins); `get_state()`
 returns `slab_depth=None`, `cell_size=None` and `n_voxel_layers=None` so those
 keys are dropped from per-section overrides on the next save. The TOML keys still
 exist (project-level defaults, CLI, back-compat loader) — only the per-section UI
-controls are gone. `cell_size` and `n_voxel_layers` now always use the project
-defaults (0.005 / 64).
+controls are gone. `n_voxel_layers` always uses the project default (64). For
+**xray** renders `cell_size` is the project default (0.005); for **surface**
+renders the CLI passes `auto_cell=True`, so `cell_size` is auto-coarsened to the
+in-slab point density (`_auto_cell_size`, clamped to `[project cell_size, 0.10]`)
+— this is why there is no per-section "Pixel size" control: a sparse
+photogrammetry roof picks its own coarse pixel automatically, a dense facade
+stays at the project default. The effective value is logged (`… @ N mm/px`) and
+stored in `sections.json`.
 
 Override fields differ by type (`FacadePropsWidget` branches on `sec_type`):
 - **Facades**: Render mode, Point size only (they render with the default depth
@@ -430,10 +493,15 @@ were previously unconnected, so a plan's render-mode / point-size change never
 marked the project dirty and was lost on save (facade/section forms always had
 these connections).
 
-**Cloud-name indicator** (`_set_cloud_label`): shows the cloud filename only (no
-parenthetical status). Black bold (`_CLOUD_LOADED_STYLE`) when a preview image is
-available; yellow italic (`_CLOUD_NO_PREVIEW_STYLE`) when linked but no preview;
-grey for the no-cloud placeholder. A separator `QFrame` sits below it.
+**Clouds panel** (`_rebuild_cloud_panel`): one row per cloud — bold name + point
+count in millions (`_point_count_label`, header-only read via `cli._cloud_point_count`,
+cached in `self._point_count_cache`) + a "−" remove button. Below: an **Add point
+cloud** button (`_open_cloud_file`) and a **Generate preview** button
+(`_regenerate_preview`, enabled only when ≥1 cloud). Adding a cloud no longer
+renders the preview — that happens only on the Generate-preview button (or the
+Process ▸ Regenerate Preview action). There is no longer a status label under the
+title; loading/preview/error status goes to the status bar. The old
+`_set_cloud_label` / `_cloud_lbl` and the `_CLOUD_*_STYLE` constants are gone.
 
 **Window geometry** is persisted via `QSettings` key `window_geometry`
 (`saveGeometry` in `closeEvent`, `restoreGeometry` in `__init__` after
@@ -514,22 +582,26 @@ macro from being written as `.FCMacro` (hidden file).
 ### Preview cache (top/side X-ray)
 
 The top/side X-ray previews are cached in the project's **sections folder**
-(`output_dir`) so reopening a project never re-reads the multi-GB cloud:
+(`output_dir`) so reopening a project never re-reads the multi-GB clouds. The
+preview renders **all clouds merged** (xray; `CloudLoader` takes a list of paths
+and concatenates the xyz):
 
 - `preview_top.png`, `preview_side.png` — the rendered greyscale previews
-- `preview_meta.json` — `las_file` + `top_bounds`/`side_bounds` (so the
-  `WorldTransform` can be rebuilt on load)
+- `preview_meta.json` — `clouds` (ordered list of cloud paths) + `top_bounds`/
+  `side_bounds` (so the `WorldTransform` can be rebuilt on load)
 
 Helpers on `MainWindow`: `_output_dir()`, `_preview_cache_paths()`,
-`_save_preview_cache()`, `_load_preview_cache()`. The cache is keyed to
-`las_file`; if the linked cloud changed, `_load_preview_cache()` returns False
-and the user is prompted to Regenerate (stale cache is never shown).
+`_cloud_paths()`/`_cloud_key()`, `_save_preview_cache()`, `_load_preview_cache()`.
+The cache is keyed to the **ordered cloud-path list**; if the set or order changed
+(or a legacy `las_file`-keyed cache no longer matches), `_load_preview_cache()`
+returns False and the user is prompted to Regenerate (stale cache is never shown).
 
 Flows:
-- **Open Cloud (first time)** — `_open_cloud_file()` calls
+- **Add Cloud / first cloud** — `_open_cloud_file()` calls
   `_ensure_saved_location()` to prompt for the TOML location *before* rendering,
-  saves the project, then `_start_cloud_load()` renders and `_on_load_ready()`
-  writes the cache into the sections folder.
+  appends the cloud to `state["clouds"]`, saves, then `_start_cloud_load()`
+  renders the merged preview and `_on_load_ready()` writes the cache. Removing a
+  cloud (`_remove_cloud`) scrubs it from every section's `clouds` selection.
 - **Open Project** — `_load_file()` loads the cached preview (no cloud read). If
   there's no cache it shows "no preview — click Regenerate" rather than
   auto-loading the cloud; if the cloud is missing it warns.
@@ -567,7 +639,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.5.2**
+Current: **0.6.1**
 
 ## Image margin (v0.4.0)
 
