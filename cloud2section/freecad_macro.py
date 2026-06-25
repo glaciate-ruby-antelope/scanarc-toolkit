@@ -1,53 +1,54 @@
 """
-Generate a FreeCAD Python macro (.FCMacro) that imports all section images
-as Image::ImagePlane objects in a flat 2D drafting layout at Z=-10cm.
+Generate a FreeCAD Python macro (.FCMacro) that imports all section images as
+Image::ImagePlane objects inside a BIM (Arch) hierarchy, in a flat 2D drafting
+layout at Z=-10cm.
 
-All images are placed on the XY plane (top working plane) at Z=-100mm.
+BIM hierarchy
+-------------
+    Site
+     └ Building (<project name>)
+        ├ Plans     (group)
+        │   └ <Level per plan>     : image + 2 datums
+        ├ Facades   (group)
+        │   └ <Level per facade>   : image + 2 datums + section line
+        └ Sections  (group)
+            └ <Level per section>  : image + 2 datums + section line
 
-Three-band layout (top view, bottom -> top in Y)
-------------------------------------------------
+Each Level is an Arch ``BuildingPart``.  Double-clicking a Level activates it,
+so any Draft/BIM geometry the user draws afterwards is filed inside that Level
+automatically — this is the grouping benefit of the BIM workbench over Draft.
+Plans are flagged as IFC "Building Storey"; facades/sections stay generic Levels.
+
+The three intermediate groups (Plans / Facades / Sections) are plain
+``App::DocumentObjectGroup`` containers, emitted only for the types present.
+
+Flat layout (unchanged from the Draft version)
+----------------------------------------------
+All images are placed on the XY plane (top working plane) at Z=-100mm, in three
+bands (top view, bottom -> top in Y):
+
 Band 1 — Floor plans at their real-world XY centre, so the cloud origin (0,0)
-maps to FreeCAD (0,0).  Multiple plans stack on top of each other (toggle
-visibility).  Each plan carries its two corner datums.
+maps to FreeCAD (0,0).  Multiple plans stack (toggle visibility).  Each plan
+carries its two corner datums.
 
 Band 2 — For every facade/section: its two datum crosses (the plan's corner
 datums rigidly mapped into this element's frame) plus its section line (the
 P1->P2 pick laid horizontal on a shared centreline = the section-plane level).
-Columns are spaced by the full datum-cross extent so adjacent crosses never
-overlap.
 
 Band 3 — For every facade/section: the rendered image, sitting directly above
-its band-2 column (same X), with floor (Z=0) at the bottom and ceiling at the
-top.  All images share the same Z=0 level so the same Y is the same real-world
-height on every image.  A single black "Z0 Level" line marks Z=0 across the row.
+its band-2 column (same X), with floor (Z=0) at the bottom.  All images share
+the same Z=0 level so the same Y is the same real-world height on every image.
+A single black "Z0 Level" line marks Z=0 across the band.
 
-Top-level organisation
-----------------------
-Three default folders are created at the document root — "Plans", "Facades" and
-"Sections" — and every generated per-image group is filed under the folder that
-matches its type.
+Every Level contains exactly one image and two datum points (plans), plus a
+section line (facades/sections).  A datum is a black cross (two 4 m lines
+through the centre) with a single centre vertex as the snap target.  Because the
+mapping that lays a section line horizontal is rigid, |A-B| is identical on the
+plan and on the section, so the two datum pairs share separation and can be
+overlaid by rotation.
 
-Every group contains exactly one image and two datum points.  A datum is a black
-cross (two 4 m lines through the centre) with a single centre vertex as the snap
-target.  Plans and facades/sections use the identical representation.
-
-Plan groups:
-  "<name> Datum A" — centre at plan bbox bottom-left outset (fixed reference)
-  "<name> Datum B" — centre at plan bbox top-right outset (fixed reference)
-
-Facade/section groups:
-  "<name> Datum A" — the plan Datum A world point, rigidly mapped into this
-                     section's elevation frame
-  "<name> Datum B" — the plan Datum B world point, same mapping
-
-The mapping is the rigid transform that lays the section line horizontal at the
-Z=0 floor line (u_hat → +X).  Because it is rigid, |A−B| is identical on the
-plan and on the section, so the two datum pairs have the SAME separation and can
-be overlaid by rotation.  The section datums spread diagonally (one above the
-image, one below the floor line) — mirroring the plan's bbox diagonal.
-
-Workflow — align a plan copy to a facade/section:
-  1. Select the plan group → Duplicate (Ctrl+D).
+Workflow — align a plan Level to a facade/section:
+  1. Duplicate the plan Level (Ctrl+D).
   2. Draft Move: snap plan-copy "Datum A" onto the section's "Datum A".
   3. Draft Rotate around A: align plan-copy "Datum B" to the section's "Datum B".
   4. The plan copy lands exactly aligned to that section's plane.
@@ -72,36 +73,88 @@ _MIN_SCALE            =     0.15  # floor so tiny projects keep usable spacing
 
 _MACRO_HEADER = '''\
 #!/usr/bin/env python3
-# cloud2section — FreeCAD import macro
+# cloud2section — FreeCAD BIM import macro
 # Generated automatically — do not edit.
 # Regenerate:  cloud2section run <project.toml>
 #
-# Layout (viewed from TOP, bottom -> top in Y):
-#   Plans (at real-world XY, origin = cloud 0,0) + their datums.
-#   Section datums + section lines (the P1->P2 picks) for each facade/section.
-#   Section images + the Z0 Level line.
+# Builds a BIM (Arch) hierarchy:
+#   Site
+#    └ Building (<project>)
+#       ├ Plans      (group) → one Level per plan      (image + 2 datums)
+#       ├ Facades    (group) → one Level per facade    (image + 2 datums + line)
+#       └ Sections   (group) → one Level per section   (image + 2 datums + line)
 #
-# Plan groups have 1 image + 2 datums; facade/section groups have 1 image +
-# 2 datums + 1 section line.
-# A datum = a black cross (two 4 m lines) with a centre vertex (the snap point).
-#   Plans:            Datum A/B at the bbox corners (fixed reference).
-#   Facades/sections: Datum A/B = the plan's Datum A/B world points rigidly
-#                     mapped into this section's frame (same separation as the
-#                     plan pair, so they overlay); Section Line = the pick.
+# Each Level is an Arch BuildingPart: double-click it to activate, then draw —
+# your Draft/BIM lines land inside that Level automatically.
 #
-# Align plan copy to a facade:
-#   1. Copy plan group (Ctrl+D).
-#   2. Draft Move: snap plan "Datum A" -> section "Datum A".
-#   3. Draft Rotate around A: align plan "Datum B" -> section "Datum B".
+# Layout is unchanged from the Draft version: every image is flat on XY at
+# Z=-100 mm, in three bands (plans / datums+section-lines / images), with the
+# same real-world height on the same Y across all facades and sections.
+# A black "Z0 Level" line marks Z=0 across the image band.
+#
+# Align a plan Level to a facade/section (datum crosses share |A-B|):
+#   1. Duplicate the plan Level.  2. Draft Move: snap its Datum A -> section Datum A.
+#   3. Draft Rotate around A: align Datum B -> section Datum B.
 
 import os
 import Part
 import FreeCAD
 import FreeCADGui
 
+try:
+    import Arch
+except Exception as exc:                      # pragma: no cover - runs in FreeCAD
+    Arch = None
+    FreeCAD.Console.PrintError(
+        "[cloud2section] Arch/BIM workbench not available: %s\\n"
+        "  Enable the BIM workbench, then re-run this macro.\\n" % exc)
+
 doc = FreeCAD.activeDocument()
 if doc is None:
     doc = FreeCAD.newDocument("Sections")
+
+
+def _find_arch(label):
+    """An existing Arch container (Site/Building/Level) with this Label, if any.
+    Arch objects carry an IfcType property; images/datums/lines do not — so a
+    Level never collides with same-named geometry placed inside it."""
+    for o in doc.Objects:
+        if getattr(o, "Label", None) == label and hasattr(o, "IfcType"):
+            return o
+    return None
+
+
+def _upsert_site(label):
+    obj = _find_arch(label)
+    if obj is None and Arch is not None:
+        obj = Arch.makeSite()
+    if obj is not None:
+        obj.Label = label
+    return obj
+
+
+def _upsert_building(label):
+    obj = _find_arch(label)
+    if obj is None and Arch is not None:
+        obj = Arch.makeBuilding()
+    if obj is not None:
+        obj.Label = label
+    return obj
+
+
+def _upsert_level(label, storey=False):
+    """Arch BuildingPart used as a grouping/drawing container (a BIM Level)."""
+    obj = _find_arch(label)
+    if obj is None and Arch is not None:
+        obj = Arch.makeBuildingPart()
+    if obj is not None:
+        obj.Label = label
+        if storey:
+            try:
+                obj.IfcType = "Building Storey"
+            except Exception:
+                pass
+    return obj
 
 
 def _upsert_group(name, label):
@@ -176,10 +229,21 @@ def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_r}):
     return obj
 
 
-def _add_to_group(group, *objs):
-    for obj in objs:
-        if obj is not None and obj not in group.Group:
-            group.addObject(obj)
+def _nest(parent, *children):
+    """File children into a group-like parent (Site / Building / group / Level)."""
+    if parent is None:
+        return
+    for c in children:
+        if c is None:
+            continue
+        try:
+            if c not in parent.Group:
+                parent.addObject(c)
+        except Exception:
+            try:
+                Arch.addComponents(c, parent)
+            except Exception:
+                pass
 
 '''
 
@@ -192,11 +256,11 @@ try:
 except Exception:
     pass
 FreeCAD.Console.PrintMessage(
-    "[cloud2section] Done — {n} section(s) loaded.\\n"
-    "  Layout (top view, bottom->top): plans -> datums + section lines -> images.\\n"
+    "[cloud2section] Done — {n} image(s) loaded into Site > Building.\\n"
+    "  Plans / Facades / Sections groups, each holding Level objects (BuildingParts).\\n"
+    "  Double-click a Level to activate it, then draw — your lines land inside it.\\n"
     "  Z0 Level line = Z=0 across the image band.\\n"
-    "  Each group: 1 image + Datum A and Datum B (black cross) + Section Line.\\n"
-    "  Align plan to section: copy plan -> Move Datum A -> Rotate Datum B.\\n"
+    "  Align plan to section: duplicate plan Level -> Move Datum A -> Rotate Datum B.\\n"
 )
 '''
 
@@ -208,11 +272,12 @@ def _ident(name: str) -> str:
 
 
 def generate_macro(metadata_path: Path, macro_path: Path) -> None:
-    """Read sections.json and write a FreeCAD macro to macro_path."""
+    """Read sections.json and write a FreeCAD BIM macro to macro_path."""
     with open(metadata_path) as f:
         meta = json.load(f)
 
     images    = meta["images"]
+    proj_name = (meta.get("project") or "").strip() or "Building"
     plans     = [img for img in images if img["type"] == "plan"]
     verticals = [img for img in images if img["type"] in ("facade", "section")]
 
@@ -331,20 +396,27 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
     lines     = [header]
     vert_iter = iter(vert_layout)
 
-    # ── Top-level type folders ────────────────────────────────────────────────
-    # Plans / Facades / Sections groups at the document root; each per-image group
-    # is filed under the one matching its type. Only emit folders that have members.
+    # ── BIM hierarchy: Site > Building > type groups ──────────────────────────
+    lines.append("# ── Site > Building")
+    lines.append(f"_site = _upsert_site('Site')")
+    lines.append(f"_building = _upsert_building({repr(proj_name)})")
+    lines.append("_nest(_site, _building)")
+    lines.append("")
+
+    # Plans / Facades / Sections groups under the Building; each Level (one per
+    # image) is filed under the group matching its type. Only emit folders present.
     _FOLDERS = {
         "plan":    ("FolderPlans",    "Plans",    "_folder_plans"),
         "facade":  ("FolderFacades",  "Facades",  "_folder_facades"),
         "section": ("FolderSections", "Sections", "_folder_sections"),
     }
     present_types = {img["type"] for img in images}
-    lines.append("# ── Top-level folders (Plans / Facades / Sections)")
+    lines.append("# ── Type groups under the Building (Plans / Facades / Sections)")
     for t in ("plan", "facade", "section"):
         if t in present_types:
             gname, glabel, gvar = _FOLDERS[t]
             lines.append(f"{gvar} = _upsert_group({repr(gname)}, {repr(glabel)})")
+            lines.append(f"_nest(_building, {gvar})")
     lines.append("")
 
     for item in images:
@@ -355,23 +427,26 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         xs    = item["xsize_mm"]
         ys    = item["ysize_mm"]
 
-        grp_name = base + "Group"
-        img_name = base + "Image"
-        da_name  = base + "DatumA"
-        db_name  = base + "DatumB"
-        sl_name  = base + "SectionLine"
-        da_label = f"{name} Datum A"
-        db_label = f"{name} Datum B"
-        sl_label = f"{name} Section Line"
+        img_name  = base + "Image"
+        da_name   = base + "DatumA"
+        db_name   = base + "DatumB"
+        sl_name   = base + "SectionLine"
+        img_label = f"{name} Image"
+        da_label  = f"{name} Datum A"
+        db_label  = f"{name} Datum B"
+        sl_label  = f"{name} Section Line"
 
         lines.append(f"# ── {name}")
-        lines.append(f"_grp = _upsert_group({repr(grp_name)}, {repr(name)})")
+        # The Level (BuildingPart) is the per-element container the user draws into.
+        lines.append(
+            f"_level = _upsert_level({repr(name)}, storey={is_plan})"
+        )
 
         if is_plan:
             cx = item["center_mm"][0]
             cy = item["center_mm"][1]
             lines.append(
-                f"_img = _upsert_plane({repr(img_name)}, {repr(name)}, {fp}, "
+                f"_img = _upsert_plane({repr(img_name)}, {repr(img_label)}, {fp}, "
                 f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
                 f"{xs:.3f}, {ys:.3f})"
             )
@@ -383,7 +458,7 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"_db = _upsert_datum({repr(db_name)}, {repr(db_label)}, "
                 f"{p2x:.3f}, {p2y:.3f}, {_Z_FLAT_MM:.1f})"
             )
-            lines.append(f"_add_to_group(_grp, _img, _da, _db)")
+            lines.append(f"_nest(_level, _img, _da, _db)")
 
         else:
             e      = next(vert_iter)   # consume this element's layout
@@ -392,7 +467,7 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
             cx = fp1_x + (e["u_min"] + e["u_max"]) / 2 * 1000
             cy = image_zero + e["cz"]   # floor at Z=0 (image_zero), grows up
             lines.append(
-                f"_img = _upsert_plane({repr(img_name)}, {repr(name)}, {fp}, "
+                f"_img = _upsert_plane({repr(img_name)}, {repr(img_label)}, {fp}, "
                 f"{cx:.3f}, {cy:.3f}, {_Z_FLAT_MM:.1f}, "
                 f"{xs:.3f}, {ys:.3f})"
             )
@@ -422,14 +497,14 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
                 f"{sl_x1:.3f}, {datum_zero_y:.3f}, {sl_x2:.3f}, {datum_zero_y:.3f}, "
                 f"{_Z_FLAT_MM:.1f}, (0.0, 0.0, 0.0), 3.0)"
             )
-            lines.append(f"_add_to_group(_grp, _img, _da, _db, _sl)")
+            lines.append(f"_nest(_level, _img, _da, _db, _sl)")
 
-        # File this group under its top-level type folder.
+        # File this Level under its type group.
         _parent_var = _FOLDERS[item["type"]][2]
-        lines.append(f"_add_to_group({_parent_var}, _grp)")
+        lines.append(f"_nest({_parent_var}, _level)")
         lines.append("")
 
-    # Global Z=0 reference line (not in any group — stays fixed as global datum)
+    # Global Z=0 reference line (kept at the document root — spans all sections).
     if verticals:
         lines.append("# ── Z0 Level: global Z=0 reference line (runs across the image band)")
         lines.append(

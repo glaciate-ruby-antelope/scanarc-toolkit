@@ -43,6 +43,19 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.8.0" date="2026-06-25">
+      <description>
+        <p>The generated FreeCAD macro now builds a BIM (Arch) hierarchy instead
+           of plain Draft groups: a Site contains a Building, which holds Plans,
+           Facades and Sections groups; inside each group every element (plan,
+           facade or section) is an Arch Level (BuildingPart) named after the
+           element. Each Level holds its image, two datum crosses and (for
+           facades/sections) its section line. Double-clicking a Level activates
+           it, so Draft/BIM geometry drawn afterwards is filed inside that Level
+           automatically. The flat three-band layout (images at Z=-100mm, aligned
+           heights, Z0 Level line) is unchanged.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-06-25">
       <description>
         <p>FreeCAD macro layout reworked into three bands (viewed from Top): the

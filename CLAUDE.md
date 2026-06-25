@@ -255,33 +255,56 @@ datums (datums in Band 2, image in Band 3) so the section line never overlaps an
 image; they stay in one vertical column so it's clear which image owns which
 datum set.
 
-**Top-level folders:** the macro creates three document-root groups —
-`FolderPlans`/`FolderFacades`/`FolderSections` (labels `Plans`/`Facades`/`Sections`),
-emitted only for types present — and files each per-image group under the folder
-matching its `type`. So the tree is `Sections > AA > (image + 2 datums + section
-line)`. The global `Z0Line` stays at the document root (it spans all sections).
+**BIM (Arch) hierarchy (v0.8.0).** The macro no longer uses plain Draft groups; it
+builds an Arch tree:
 
-Plan groups contain **1 image + 2 datums**; facade/section groups contain
+```
+Site
+ └ Building (<project name>)
+    ├ Plans      (group, FolderPlans)    → one Level per plan
+    ├ Facades    (group, FolderFacades)  → one Level per facade
+    └ Sections   (group, FolderSections) → one Level per section
+```
+
+The three intermediate `Plans`/`Facades`/`Sections` containers are still plain
+`App::DocumentObjectGroup`s (`FolderPlans` etc., labels `Plans`/`Facades`/`Sections`,
+emitted only for types present). Each **element** (plan, facade or section) is now an
+**Arch Level** (`Arch.makeBuildingPart`) named after the element (`UG`, `EG`, `1. OG`,
+`FN`, `AA`, …), filed under the group matching its `type`. So the tree is
+`Sections > AA > (image + 2 datums + section line)`. The global `Z0Line` stays at the
+document root (it spans all sections).
+
+**Why a Level (BuildingPart) per element:** double-clicking a Level activates it as the
+current container, so any Draft/BIM geometry the user draws afterwards is filed inside
+that Level automatically — the BIM grouping benefit that replaced the old Draft-group
+workflow. Plans are flagged IFC `Building Storey`; facades/sections are generic Levels.
+
+Plan Levels contain **1 image + 2 datums**; facade/section Levels contain
 **1 image + 2 datums + 1 section line**. A datum is a black **cross** (one
 horizontal + one vertical line through the centre, each line 4 m long) with a
 single centre vertex as the snap point. Plans and facades/sections use the
 identical datum representation.
 
 **Naming** (no underscores anywhere — labels use spaces):
-- Group label = image name (e.g. `FW`, `Slab OG`); no "Plan/Section/Facade" prefix
-- Image (`Image::ImagePlane`) label = image name
+- Level label = element name (e.g. `FW`, `Slab OG`); no "Plan/Section/Facade" prefix
+- Site label = `Site`; Building label = project name (fallback `Building`)
+- Image (`Image::ImagePlane`) label = `<name> Image` (suffixed so it never collides
+  with its same-named parent Level — Levels are matched by Label, see `_find_arch`)
 - Datum labels = `<name> Datum A`, `<name> Datum B`
 - Section line label = `<name> Section Line`
-- Internal object Names are alphanumeric, no spaces/underscores
-  (`FWGroup`, `FWImage`, `FWDatumA`, `FWDatumB`, `FWSectionLine`); the Z=0 line
-  is `Z0Line` / label `Z0 Level`
+- Internal Names of the geometry are alphanumeric, no spaces/underscores
+  (`FWImage`, `FWDatumA`, `FWDatumB`, `FWSectionLine`); the Z=0 line is `Z0Line` /
+  label `Z0 Level`. Arch container Names (Site/Building/Levels) are FreeCAD-assigned
+  (not controllable), so those objects are upserted by **Label** via `_find_arch`,
+  which only matches objects carrying an `IfcType` property (never the geometry inside
+  a Level).
 
-*Plan groups:*
+*Plan Levels:*
 - `Image::ImagePlane` — fully opaque, non-selectable in viewport
 - `<name> Datum A` — cross at plan bbox bottom-left outset
 - `<name> Datum B` — cross at plan bbox top-right outset
 
-*Facade/section groups:*
+*Facade/section Levels:*
 - `Image::ImagePlane` — fully opaque, non-selectable in viewport (Band 3)
 - `<name> Datum A` — the plan's Datum A world point, rigidly mapped into this
   section's frame (Band 2)
@@ -300,7 +323,7 @@ rotation that maps `A→A, B→B` is exactly the angle that levels this section'
 `u_hat`. So snap-move + snap-rotate aligns the plan copy precisely.
 
 **Workflow — align plan to a facade/section:**
-1. Copy the plan group (Ctrl+D → Duplicate).
+1. Copy the plan Level (Ctrl+D → Duplicate).
 2. Draft Move: snap plan-copy Datum A onto the section's Datum A.
 3. Draft Rotate around A: align plan-copy Datum B to the section's Datum B.
 4. The plan copy lands exactly aligned to that section's plane.
@@ -319,11 +342,24 @@ passes `--only` for "Process selected"; the cloud is still fully re-read.
 ### Macro structure (freecad_macro.py)
 
 Helpers in the generated macro:
-- `_upsert_group(name, label)` — document object group
+- `_find_arch(label)` — find an existing Arch container (Site/Building/Level) by
+  Label; only matches objects with an `IfcType` property (so it never grabs the
+  geometry inside a Level). Used for idempotent upserts of Arch objects, whose
+  internal Names FreeCAD assigns and we can't control.
+- `_upsert_site(label)` / `_upsert_building(label)` — `Arch.makeSite` / `makeBuilding`
+- `_upsert_level(label, storey=False)` — `Arch.makeBuildingPart`; `storey=True` sets
+  IfcType `Building Storey` (plans)
+- `_upsert_group(name, label)` — plain `App::DocumentObjectGroup` (the type folders)
 - `_upsert_plane(name, label, filepath, cx, cy, cz, xsize, ysize)` — image plane (flat, no rotation)
 - `_upsert_datum(name, label, cx, cy, cz, arm_mm)` — black cross (2 lines, each 2·arm_mm long) + centre vertex (snap point)
 - `_upsert_line(name, label, x1, y1, x2, y2, cz, color, width)` — coloured line (used for both the Z0 Level line and per-element section lines)
-- `_add_to_group(group, *objs)` — adds objects to their group
+- `_nest(parent, *children)` — file children into a group-like parent (Site / Building
+  / type group / Level) via `addObject`, falling back to `Arch.addComponents`. Replaces
+  the old `_add_to_group`. Container placements are left at identity so the flat layout
+  is preserved (a BuildingPart would otherwise offset its children by its placement).
+
+The macro `import Arch` is wrapped in try/except: if the BIM workbench is unavailable
+it prints an error and the Arch upserts become no-ops (geometry still imports).
 
 `_ident(name)` (generator side) strips a name to alphanumerics for FreeCAD-safe
 internal object Names.
@@ -349,9 +385,11 @@ the generated `_upsert_datum` default so plan and section crosses share it
 
 1. **Run macro** — all images appear flat in top view at Z=-10cm
 2. **Work in Top view** (View → Standard Views → Top, or numpad 2)
-3. **Double-click the group folder** in model tree (activates it — shown bold)
-4. Draw with Draft tools → objects go into the group at Z=0 (or set WP manually)
-5. **Double-click document root** when done (deactivates group)
+3. **Double-click the element's Level (BuildingPart)** in the model tree (activates
+   it — shown bold). It lives under `Building > Plans/Facades/Sections`.
+4. Draw with Draft/BIM tools → objects are filed inside that Level at Z=0 (or set WP
+   manually)
+5. **Double-click document root** when done (deactivates the Level)
 
 The ImagePlane has `Selectable = False` — it is click-through in the viewport.
 Use the model tree to hide/show it (Space key).
@@ -689,7 +727,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.7.0**
+Current: **0.8.0**
 
 ## Image margin (v0.4.0)
 
