@@ -196,7 +196,7 @@ def _load_state_from_toml(path: Path) -> dict:
         clouds = [{"name": str(c["name"]), "path": str(c["path"])} for c in raw_clouds]
     elif proj.get("las_file"):
         las = str(proj["las_file"])
-        clouds = [{"name": Path(las).stem, "path": las}]
+        clouds = [{"name": Path(las).name, "path": las}]
     else:
         clouds = []
 
@@ -1477,16 +1477,22 @@ class MainWindow(QMainWindow):
             return None
         return d / "preview_top.png", d / "preview_side.png", d / "preview_meta.json"
 
+    def _resolve_cloud_path(self, cloud: dict) -> Path:
+        """Absolute path of one cloud, resolving a TOML-relative path."""
+        base = self._toml_path.parent if self._toml_path else None
+        p = Path(cloud.get("path", ""))
+        if not p.is_absolute() and base is not None:
+            p = base / p
+        return p
+
     def _cloud_paths(self) -> list[Path]:
         """Resolved paths of every project cloud (relative to the TOML)."""
-        base = self._toml_path.parent if self._toml_path else None
-        out = []
-        for c in self._state.get("clouds", []):
-            p = Path(c.get("path", ""))
-            if not p.is_absolute() and base is not None:
-                p = base / p
-            out.append(p)
-        return out
+        return [self._resolve_cloud_path(c) for c in self._state.get("clouds", [])]
+
+    def _missing_clouds(self) -> list[dict]:
+        """Cloud entries whose resolved file does not exist on disk."""
+        return [c for c in self._state.get("clouds", [])
+                if not self._resolve_cloud_path(c).exists()]
 
     def _cloud_key(self) -> list[str]:
         """Ordered list of cloud path strings used to key the preview cache."""
@@ -1567,17 +1573,14 @@ class MainWindow(QMainWindow):
 
     def _point_count_label(self, cloud: dict) -> str:
         """'2.5 Mio.' point count from the file header (cached), or '' if unknown."""
-        base = self._toml_path.parent if self._toml_path else None
-        p = Path(cloud.get("path", ""))
-        if not p.is_absolute() and base is not None:
-            p = base / p
+        p = self._resolve_cloud_path(cloud)
         key = str(p)
         if key not in self._point_count_cache:
             from .cli import _cloud_point_count
             self._point_count_cache[key] = _cloud_point_count(p) if p.exists() else None
         n = self._point_count_cache[key]
         if n is None:
-            return ""
+            return "missing" if not p.exists() else ""
         return f"{n / 1e6:.1f} Mio.".replace(".0 ", " ")
 
     def _rebuild_cloud_panel(self):
@@ -1590,12 +1593,23 @@ class MainWindow(QMainWindow):
         for cloud in self._state.get("clouds", []):
             row = QWidget()
             hl = QHBoxLayout(row); hl.setContentsMargins(0, 0, 0, 0); hl.setSpacing(4)
-            nm = QLabel(cloud.get("name", "")); nm.setStyleSheet("font-weight: bold;")
-            cnt = QLabel(self._point_count_label(cloud)); cnt.setStyleSheet("color: #888;")
+            missing = not self._resolve_cloud_path(cloud).exists()
+            nm = QLabel(cloud.get("name", ""))
+            nm.setStyleSheet("font-weight: bold;" +
+                             (" color: #c0392b;" if missing else ""))
+            if missing:
+                nm.setToolTip(f"File not found:\n{self._resolve_cloud_path(cloud)}")
+            cnt = QLabel(self._point_count_label(cloud))
+            cnt.setStyleSheet("color: #c0392b;" if missing else "color: #888;")
+            relink = QPushButton("⚙"); relink.setFixedWidth(24)
+            relink.setToolTip("Re-link this cloud to a different file")
+            relink.clicked.connect(
+                lambda _=False, n=cloud.get("name"): self._relink_cloud_dialog(n))
             rm = QPushButton("−"); rm.setFixedWidth(24)
             rm.setToolTip("Remove this cloud from the project")
             rm.clicked.connect(lambda _=False, n=cloud.get("name"): self._remove_cloud(n))
-            hl.addWidget(nm); hl.addStretch(1); hl.addWidget(cnt); hl.addWidget(rm)
+            hl.addWidget(nm); hl.addStretch(1); hl.addWidget(cnt)
+            hl.addWidget(relink); hl.addWidget(rm)
             self._cloud_list_lay.addWidget(row)
         if hasattr(self, "_gen_preview_btn"):
             self._gen_preview_btn.setEnabled(bool(self._state.get("clouds")))
@@ -1648,6 +1662,88 @@ class MainWindow(QMainWindow):
         else:
             self._status.showMessage("No clouds", 3000)
 
+    def _relink_cloud(self, name: str) -> bool:
+        """Point the cloud called `name` at a new file (keeping its name).
+
+        Opens a file picker; updates the cloud's stored path (relative to the TOML
+        when possible) and invalidates the cached point count. Returns True if a new
+        file was chosen, False if the picker was cancelled. Does not save or rebuild
+        the panel — the caller does that once for a batch of re-links.
+        """
+        cloud = next((c for c in self._state.get("clouds", [])
+                      if c.get("name") == name), None)
+        if cloud is None:
+            return False
+        cur = self._resolve_cloud_path(cloud)
+        start_dir = (str(cur.parent) if cur.parent.exists()
+                     else (str(self._toml_path.parent) if self._toml_path
+                           else _last_dir()))
+        path, _ = QFileDialog.getOpenFileName(
+            self, f"Re-link cloud '{name}'", start_dir,
+            "Point clouds (*.laz *.las *.e57);;All files (*)",
+        )
+        if not path:
+            return False
+        new_path = Path(path)
+        _remember_dir(new_path)
+        # Drop the stale point-count cache entry for the old location.
+        self._point_count_cache.pop(str(cur), None)
+        try:
+            stored = str(new_path.relative_to(self._toml_path.parent))
+        except (ValueError, AttributeError):
+            stored = str(new_path)
+        cloud["path"] = stored
+        self._point_count_cache.pop(str(self._resolve_cloud_path(cloud)), None)
+        return True
+
+    def _relink_cloud_dialog(self, name: str):
+        """Cogwheel-button handler: re-link a single cloud, then save."""
+        if not self._relink_cloud(name):
+            return
+        self._rebuild_cloud_panel()
+        self._mark_dirty()
+        self._save()
+        self._status.showMessage(f"Re-linked cloud '{name}'", 4000)
+
+    def _ensure_clouds_present(self) -> bool:
+        """Verify every cloud file exists, offering to re-link any that are missing.
+
+        Returns True if all clouds are present (possibly after re-linking), or
+        False if the user declined or some remained missing — the caller should
+        abort preview/image generation in that case.
+        """
+        missing = self._missing_clouds()
+        if not missing:
+            return True
+        detail = "\n".join(f"• {c.get('name')}: {self._resolve_cloud_path(c)}"
+                           for c in missing)
+        resp = QMessageBox.question(
+            self, "Point cloud(s) not found",
+            "These point cloud files could not be found:\n\n" + detail +
+            "\n\nWould you like to re-link them now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if resp != QMessageBox.StandardButton.Yes:
+            return False
+        relinked_any = False
+        for cloud in missing:
+            if self._relink_cloud(cloud.get("name", "")):
+                relinked_any = True
+        if relinked_any:
+            self._rebuild_cloud_panel()
+            self._mark_dirty()
+            self._save()
+        still = self._missing_clouds()
+        if still:
+            QMessageBox.warning(
+                self, "Still missing",
+                "These clouds are still missing and cannot be processed:\n\n"
+                + "\n".join(f"• {c.get('name')}" for c in still),
+            )
+            return False
+        return True
+
     def _regenerate_preview(self):
         """Re-read all clouds and rebuild + re-cache the merged top/side preview."""
         if not self._state.get("clouds"):
@@ -1656,6 +1752,8 @@ class MainWindow(QMainWindow):
             )
             return
         if not self._ensure_saved_location():
+            return
+        if not self._ensure_clouds_present():
             return
         self._save()
         self._start_cloud_load(self._cloud_paths())
@@ -1686,7 +1784,7 @@ class MainWindow(QMainWindow):
         if any(Path(c.get("path", "")).name == las_path.name
                and c.get("path") == stored for c in clouds):
             return  # already present
-        clouds.append({"name": self._unique_cloud_name(las_path.stem), "path": stored})
+        clouds.append({"name": self._unique_cloud_name(las_path.name), "path": stored})
         self._rebuild_cloud_panel()
         self._mark_dirty()
         # Persist the new cloud. The preview is NOT rendered here — the user runs
@@ -1789,6 +1887,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Loading", "Wait for the cloud to finish loading.")
             return
         if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        if not self._ensure_clouds_present():
             return
         self._save()
         self._log_win.append(f"\n▶ cloud2section run {self._toml_path.name} {' '.join(extra)}\n")

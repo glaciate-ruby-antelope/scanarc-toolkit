@@ -136,11 +136,17 @@ Output:
 
 1. Open FreeCAD (any document, or let the macro create one).
 2. **Macro > Macros... > My_House.FCMacro > Execute**.
-3. All images appear **flat on the XY plane at Z=−10 cm** in a 2D drafting layout:
-   - **Floor plans** at their real-world XY centre (stacked — toggle visibility).
-   - **Facades and sections** in a horizontal row above the plans, floor (Z=0) at
-     the bottom (width along X, height = real-world Z along Y).
-4. A **blue horizontal line** marks Z=0 (world floor level) across the row.
+3. All images appear **flat on the XY plane at Z=−10 cm** in a 2D drafting layout
+   of three bands (bottom → top, viewed from Top):
+   - **Floor plans** at their real-world XY centre (cloud origin = FreeCAD origin;
+     stacked — toggle visibility), each with its corner datums.
+   - **Section datums + section lines** — one column per facade/section: its two
+     datum crosses and its section line (the picked cut line), spaced so the
+     crosses never overlap.
+   - **Facades and sections** images, directly above their datum column, floor
+     (Z=0) at the bottom (width along X, height = real-world Z along Y).
+4. A **black horizontal "Z0 Level" line** marks Z=0 (world floor level) across the
+   image row.
 5. Use the **Draft workbench** to trace over the images.
 
 ### 5. Draw over a facade or section in FreeCAD
@@ -285,23 +291,31 @@ All images are placed **flat on the XY plane at Z=−10 cm**. Work in Top view.
 Image planes are fully opaque and click-through (`Selectable = False`) — toggle
 visibility from the model tree with Space.
 
-Every group holds exactly **one image and two datum points**. A datum is a small
-black circle with a single snappable centre vertex (one clear snap target — no
-crossing lines whose midpoint also reads as an intersection). Object labels use
-spaces, not underscores.
+Plan groups hold **one image and two datums**; facade/section groups hold **one
+image, two datums and one section line**. A datum is a black cross with a single
+snappable centre vertex. Object labels use spaces, not underscores. The macro
+lays everything out in three bands (bottom → top, viewed from Top).
 
-**Floor plans** — at their real-world XY centre, stacked (toggle visibility):
+**Floor plans** (Band 1) — at their real-world XY centre, stacked (toggle
+visibility), so the cloud origin maps to the FreeCAD origin:
 - `<name>` — the image plane.
-- `<name> Datum A` — circle at the plan bounding-box bottom-left.
-- `<name> Datum B` — circle at the plan bounding-box top-right.
+- `<name> Datum A` — cross at the plan bounding-box bottom-left.
+- `<name> Datum B` — cross at the plan bounding-box top-right.
 
-**Facades and sections** — in a row above the plans, floor (Z=0) at the bottom:
-- `<name>` — the image plane.
+**Section datums + section lines** (Band 2) — one column per facade/section,
+spaced so the datum crosses never overlap:
 - `<name> Datum A` / `<name> Datum B` — the plan's Datum A/B world points rigidly
   mapped into this elevation. They keep the **same separation** as the plan pair,
   so the two can be overlaid by rotation (see *Aligning a plan to a facade*).
+- `<name> Section Line` — the picked cut line (P1→P2) laid horizontal on the
+  band's shared centreline.
 
-**Z=0 line** — a blue horizontal reference at floor level across the whole row.
+**Facades and sections** images (Band 3) — directly above their Band-2 column,
+floor (Z=0) at the bottom:
+- `<name>` — the image plane.
+
+**Z0 Level line** — a black horizontal reference at floor level (Z=0) across the
+whole image row.
 
 The macro is idempotent: re-running updates existing objects in place, adds new
 ones, never duplicates, and leaves traced geometry untouched. Objects removed

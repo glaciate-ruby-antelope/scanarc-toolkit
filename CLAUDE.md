@@ -89,7 +89,8 @@ n_voxel_layers = 64
 
 # One or more aligned clouds. Every render uses ALL clouds merged unless it names
 # a subset with `clouds = [...]`. Legacy single `las_file = "cloud/scan.e57"` under
-# [project] is still accepted and becomes one cloud named after its file stem.
+# [project] is still accepted and becomes one cloud named after its filename
+# (including extension, e.g. "scan.e57").
 [[clouds]]
 name = "lidar"
 path = "cloud/scan.laz"
@@ -142,6 +143,14 @@ default keeps v0.5.0's single-resident-set memory profile and only a disabled-cl
 render pays a (small) subset copy. The GUI shows a **Clouds** panel (add/remove)
 and a per-section **Render from** checkbox group (`_CloudCheckRow`); all checked =
 None = all.
+
+**Auto-derived cloud names use the filename including extension** (e.g.
+`scan.laz`), not the stem. This applies everywhere a name is generated from a
+file: GUI add (`_open_cloud_file` → `_unique_cloud_name(las_path.name)`), GUI and
+`project.py` legacy `las_file` synthesis, and the CLI `init` template. The cloud
+`name` is the identifier used by the panel label, the **Render from** checkboxes
+and the per-section `clouds = [...]` references, so they all stay consistent.
+Explicit `[[clouds]]` names a user chose are preserved verbatim.
 
 ### Facade slab model
 
@@ -226,30 +235,46 @@ project folder requires re-running `cloud2section run` to regenerate the macro.
 All images are imported **flat on the XY plane at Z = -10 cm** (Z = -100 mm).
 The macro finishes by calling `viewTop()` + ViewFit so FreeCAD opens in top view.
 
-**Layout in the flat plane:**
-- **Floor plans**: placed at their real-world XY centre. Multiple floors stacked (toggle visibility).
-- **Facades and sections**: row ABOVE the plans. Floor (Z=0) at the bottom, ceiling at the top.
-  Same Y coordinate = same real-world elevation across every image.
-  A **black** reference line marks y_zero (Z=0) across the full row.
+**Layout in the flat plane — three bands (top view, bottom → top in Y):**
+1. **Plans** (Band 1): placed at their real-world XY centre, so the cloud origin
+   `(0,0)` maps to FreeCAD `(0,0)`. Multiple floors stacked (toggle visibility).
+   Each plan carries its two corner datums.
+2. **Section datums + section lines** (Band 2): for each facade/section, its two
+   datum crosses plus its **section line** (the P1→P2 pick laid horizontal). All
+   section lines sit on one shared centreline (= the section-plane / Z-irrelevant
+   reference); datum crosses spread diagonally around it. Columns are spaced by
+   the **full datum-cross extent** so adjacent crosses never overlap.
+3. **Section images + Z0 Level line** (Band 3): for each facade/section, the
+   rendered image, sitting directly above its Band-2 column (same X anchor
+   `fp1_x` = where P1/u=0 lands). Floor (Z=0) at the bottom, ceiling at the top;
+   the same Y = the same real-world elevation across every image. A single
+   **black** `Z0 Level` line marks Z=0 across the whole image row.
+
+The two inter-band gaps each use `_GAP_PLAN_MM`. Images are decoupled from their
+datums (datums in Band 2, image in Band 3) so the section line never overlaps an
+image; they stay in one vertical column so it's clear which image owns which
+datum set.
 
 **Top-level folders:** the macro creates three document-root groups —
 `FolderPlans`/`FolderFacades`/`FolderSections` (labels `Plans`/`Facades`/`Sections`),
 emitted only for types present — and files each per-image group under the folder
-matching its `type`. So the tree is `Sections > CC > (image + 2 datums)`. The
-global `Z0Line` stays at the document root (it spans all sections).
+matching its `type`. So the tree is `Sections > AA > (image + 2 datums + section
+line)`. The global `Z0Line` stays at the document root (it spans all sections).
 
-Every group contains exactly **1 image + 2 datums**. A datum is a black **cross**
-(one horizontal + one vertical line through the centre, each line 4 m long) with
-a single centre vertex as the snap point. Plans and facades/sections
-use the identical datum representation.
+Plan groups contain **1 image + 2 datums**; facade/section groups contain
+**1 image + 2 datums + 1 section line**. A datum is a black **cross** (one
+horizontal + one vertical line through the centre, each line 4 m long) with a
+single centre vertex as the snap point. Plans and facades/sections use the
+identical datum representation.
 
 **Naming** (no underscores anywhere — labels use spaces):
 - Group label = image name (e.g. `FW`, `Slab OG`); no "Plan/Section/Facade" prefix
 - Image (`Image::ImagePlane`) label = image name
 - Datum labels = `<name> Datum A`, `<name> Datum B`
+- Section line label = `<name> Section Line`
 - Internal object Names are alphanumeric, no spaces/underscores
-  (`FWGroup`, `FWImage`, `FWDatumA`, `FWDatumB`); the Z=0 line is `Z0Line` /
-  label `Z0 Floor Line`
+  (`FWGroup`, `FWImage`, `FWDatumA`, `FWDatumB`, `FWSectionLine`); the Z=0 line
+  is `Z0Line` / label `Z0 Level`
 
 *Plan groups:*
 - `Image::ImagePlane` — fully opaque, non-selectable in viewport
@@ -257,16 +282,18 @@ use the identical datum representation.
 - `<name> Datum B` — cross at plan bbox top-right outset
 
 *Facade/section groups:*
-- `Image::ImagePlane` — fully opaque, non-selectable in viewport
+- `Image::ImagePlane` — fully opaque, non-selectable in viewport (Band 3)
 - `<name> Datum A` — the plan's Datum A world point, rigidly mapped into this
-  section's elevation frame
-- `<name> Datum B` — the plan's Datum B world point, same mapping
+  section's frame (Band 2)
+- `<name> Datum B` — the plan's Datum B world point, same mapping (Band 2)
+- `<name> Section Line` — the P1→P2 pick laid horizontal on the Band-2 centreline
+  (black, width 3), from P1 (u=0) to P2 (u=pick length)
 
-The mapping is the rigid transform that lays the section line horizontal at the
-Z=0 floor line (`u_hat` → +X). Being rigid, `|A−B|` is identical on the plan and
+The mapping is the rigid transform that lays the section line horizontal
+(`u_hat` → +X, P1 at perp=0). Being rigid, `|A−B|` is identical on the plan and
 on the section, so the two datum pairs have the **same separation** and can be
-overlaid by rotation. The section datums spread diagonally (one above the image,
-one below the floor line), mirroring the plan's bbox diagonal.
+overlaid by rotation. The section datums spread diagonally around the section
+line, mirroring the plan's bbox diagonal.
 
 **Geometric guarantee:** `|plan.A − plan.B| = |section.A − section.B|`, and the
 rotation that maps `A→A, B→B` is exactly the angle that levels this section's
@@ -295,7 +322,7 @@ Helpers in the generated macro:
 - `_upsert_group(name, label)` — document object group
 - `_upsert_plane(name, label, filepath, cx, cy, cz, xsize, ysize)` — image plane (flat, no rotation)
 - `_upsert_datum(name, label, cx, cy, cz, arm_mm)` — black cross (2 lines, each 2·arm_mm long) + centre vertex (snap point)
-- `_upsert_line(name, label, x1, y1, x2, y2, cz, color, width)` — coloured line (Z=0 reference)
+- `_upsert_line(name, label, x1, y1, x2, y2, cz, color, width)` — coloured line (used for both the Z0 Level line and per-element section lines)
 - `_add_to_group(group, *objs)` — adds objects to their group
 
 `_ident(name)` (generator side) strips a name to alphanumerics for FreeCAD-safe
@@ -303,10 +330,20 @@ internal object Names.
 
 Layout constants in `freecad_macro.py` (generator side, not in generated code):
 - `_Z_FLAT_MM = -100.0` — Z elevation of all images
-- `_CROSS_OFFSET_MM = 800.0` — gap from plan bbox edge to datum centre
-- `_GAP_BETWEEN_MM = 1000.0` — horizontal gap between adjacent facade/section images
-- `_GAP_PLAN_MM = 3000.0` — vertical gap: plan top → bottom of facade row
+- `_CROSS_OFFSET_MM = 800.0` — gap from plan/image bbox edge to datum centre
+- `_GAP_BETWEEN_MM = 1000.0` — horizontal gap between adjacent facade/section columns (full datum-cross extent so crosses never overlap)
+- `_GAP_PLAN_MM = 3000.0` — vertical gap between each band (plans → datums, datums → images)
 - `_DATUM_ARM_MM = 2000.0` — half-length of each datum cross line (→ 4 m lines)
+
+**All four spacing constants scale with project size.** At generation time
+`generate_macro` computes `char_size` = the largest content dimension (plan bbox
+extents + every image's width/height, in mm) and `scale = char_size / _REF_SIZE_MM`
+(clamped to `_MIN_SCALE = 0.15`); the four constants above are then multiplied by
+`scale`. So they are calibrated for a project ~`_REF_SIZE_MM = 30000` mm (30 m)
+across (scale = 1) and a small room renders compact while a large site spreads out
+by the same proportions. The datum-cross arm is the scaled `arm` value, baked into
+the generated `_upsert_datum` default so plan and section crosses share it
+(preserving the `|A−B|` separation guarantee).
 
 ## FreeCAD drawing workflow
 
@@ -495,13 +532,26 @@ these connections).
 
 **Clouds panel** (`_rebuild_cloud_panel`): one row per cloud — bold name + point
 count in millions (`_point_count_label`, header-only read via `cli._cloud_point_count`,
-cached in `self._point_count_cache`) + a "−" remove button. Below: an **Add point
-cloud** button (`_open_cloud_file`) and a **Generate preview** button
-(`_regenerate_preview`, enabled only when ≥1 cloud). Adding a cloud no longer
-renders the preview — that happens only on the Generate-preview button (or the
-Process ▸ Regenerate Preview action). There is no longer a status label under the
-title; loading/preview/error status goes to the status bar. The old
+cached in `self._point_count_cache`) + a "⚙" **re-link** button + a "−" remove
+button. Below: an **Add point cloud** button (`_open_cloud_file`) and a **Generate
+preview** button (`_regenerate_preview`, enabled only when ≥1 cloud). Adding a
+cloud no longer renders the preview — that happens only on the Generate-preview
+button (or the Process ▸ Regenerate Preview action). There is no longer a status
+label under the title; loading/preview/error status goes to the status bar. The old
 `_set_cloud_label` / `_cloud_lbl` and the `_CLOUD_*_STYLE` constants are gone.
+
+**Re-linking a missing cloud.** Paths are resolved by `_resolve_cloud_path`
+(TOML-relative → absolute); `_missing_clouds()` returns the cloud entries whose
+file is absent. A missing cloud's row is shown in red ("missing" instead of a
+count). The ⚙ button calls `_relink_cloud_dialog` → `_relink_cloud(name)`, which
+opens a file picker (starting at the old folder if it exists) and repoints that
+cloud's `path` **without changing its name**, dropping the stale point-count cache
+entry and re-storing the path relative to the TOML when possible. `_relink_cloud`
+does not save/rebuild itself so it can be batched. Before any cloud read —
+`_regenerate_preview` (preview) and `_run_generate` (image generation) —
+`_ensure_clouds_present()` runs: if any cloud is missing it asks the user whether
+to re-link, then opens a picker for each missing cloud **one after another**;
+returns False (aborting the operation) if the user declines or any remain missing.
 
 **Window geometry** is persisted via `QSettings` key `window_geometry`
 (`saveGeometry` in `closeEvent`, `restoreGeometry` in `__init__` after
@@ -639,7 +689,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.6.1**
+Current: **0.7.0**
 
 ## Image margin (v0.4.0)
 

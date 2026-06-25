@@ -745,7 +745,7 @@ output_dir  = "sections"
 # names a subset with `clouds = [...]` (see the roof plan example below). Add more
 # [[clouds]] tables to merge e.g. a sparse photogrammetry roof onto a LiDAR scan.
 [[clouds]]
-name = {repr(Path(las_file).stem)}
+name = {repr(Path(las_file).name)}
 path = {repr(las_file)}
 
 # Pixel size in metres. 5 mm is good for detailed facades at 1:50.

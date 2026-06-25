@@ -187,7 +187,7 @@ def load_project(toml_path: Path) -> Project:
         ]
     elif "las_file" in proj:
         legacy = _resolve_cloud(proj["las_file"], "Project las_file")
-        clouds = [CloudDef(name=legacy.stem, path=legacy)]
+        clouds = [CloudDef(name=legacy.name, path=legacy)]
     else:
         raise ValueError(
             "Project has no point clouds. Add one or more [[clouds]] tables "

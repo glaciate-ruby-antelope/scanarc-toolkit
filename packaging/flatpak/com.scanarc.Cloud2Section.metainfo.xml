@@ -43,6 +43,20 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.7.0" date="2026-06-25">
+      <description>
+        <p>FreeCAD macro layout reworked into three bands (viewed from Top): the
+           floor plans at the cloud origin, then each facade/section's datum
+           crosses plus a new section line (the picked cut line), then the images
+           with the Z0 Level line — moved up so datum crosses no longer overlap and
+           the section line never collides with the image. All layout spacing now
+           scales with project size, so small rooms stay compact and large sites
+           spread out by the same proportions. Point clouds can now be re-linked:
+           each cloud row has a re-link (cogwheel) button, missing files are
+           flagged in red, and generating a preview or images now offers to
+           re-link any missing clouds via a file picker before processing.</p>
+      </description>
+    </release>
     <release version="0.6.1" date="2026-06-22">
       <description>
         <p>Clouds panel polish: each cloud row now shows its point count (in
