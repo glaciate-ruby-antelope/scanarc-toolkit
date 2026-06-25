@@ -271,8 +271,9 @@ The three intermediate `Plans`/`Facades`/`Sections` containers are still plain
 emitted only for types present). Each **element** (plan, facade or section) is now an
 **Arch Level** (`Arch.makeBuildingPart`) named after the element (`UG`, `EG`, `1. OG`,
 `FN`, `AA`, …), filed under the group matching its `type`. So the tree is
-`Sections > AA > (image + 2 datums + section line)`. The global `Z0Line` stays at the
-document root (it spans all sections).
+`Sections > AA > (image + 2 datums + section line)`. The global `Z0Line` is filed
+directly under the `Building` (it spans all sections, so it sits alongside the type
+groups rather than inside any one Level).
 
 **Why a Level (BuildingPart) per element:** double-clicking a Level activates it as the
 current container, so any Draft/BIM geometry the user draws afterwards is filed inside

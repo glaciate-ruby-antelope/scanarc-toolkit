@@ -504,14 +504,15 @@ def generate_macro(metadata_path: Path, macro_path: Path) -> None:
         lines.append(f"_nest({_parent_var}, _level)")
         lines.append("")
 
-    # Global Z=0 reference line (kept at the document root — spans all sections).
+    # Global Z=0 reference line — filed under the Building (spans all sections).
     if verticals:
         lines.append("# ── Z0 Level: global Z=0 reference line (runs across the image band)")
         lines.append(
-            f"_upsert_line('Z0Line', 'Z0 Level', "
+            f"_z0 = _upsert_line('Z0Line', 'Z0 Level', "
             f"{z0_x1:.3f}, {z0_y:.3f}, {z0_x2:.3f}, {z0_y:.3f}, "
             f"{_Z_FLAT_MM:.1f})"
         )
+        lines.append("_nest(_building, _z0)")
         lines.append("")
 
     lines.append(_MACRO_FOOTER.format(n=len(images)))
