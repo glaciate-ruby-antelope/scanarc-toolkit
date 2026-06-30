@@ -852,6 +852,7 @@ class MainWindow(QMainWindow):
         self._about_dlg    = AboutDialog(self)
         self.setWindowTitle("cloud2section")
         self.resize(1400, 860)
+        self.setAcceptDrops(True)  # drop a .toml file anywhere to open it
         self._build_menu()
         self._build_ui()
         self._status = QStatusBar()
@@ -869,9 +870,10 @@ class MainWindow(QMainWindow):
         # File
         fm = mb.addMenu("File")
         for label, shortcut, slot in (
-            ("New project…",  QKeySequence.StandardKey.New,  self._new_project),
-            ("Open project…", QKeySequence.StandardKey.Open, self._open_project),
-            ("Save",          QKeySequence.StandardKey.Save, self._save),
+            ("New project…",  QKeySequence.StandardKey.New,    self._new_project),
+            ("Open project…", QKeySequence.StandardKey.Open,   self._open_project),
+            ("Save",          QKeySequence.StandardKey.Save,   self._save),
+            ("Save As…",      QKeySequence.StandardKey.SaveAs, self._save_as),
         ):
             act = QAction(label, self); act.setShortcut(shortcut)
             act.triggered.connect(slot); fm.addAction(act)
@@ -1485,6 +1487,26 @@ class MainWindow(QMainWindow):
             p = base / p
         return p
 
+    def _store_cloud_path(self, abs_path: Path) -> str:
+        """Path string to persist for a cloud, relative to the TOML's folder.
+
+        Uses ``..`` segments to reach clouds that live outside the TOML folder
+        (the real layout keeps clouds in a sibling of the Cloud2Section folder,
+        e.g. ``ProjectFolder/LidarAndDrawings/cloud/scan.laz`` while the TOML is
+        under ``…/LidarAndDrawings/Cloud2SectionFolder/``). A *relative* path
+        keeps the project portable: the same ProjectFolder synced to a different
+        absolute root (NAS vs Syncthing on the laptop) still resolves its clouds
+        as long as the internal folder structure is unchanged. Falls back to an
+        absolute path only when no relative path exists (no TOML yet, or a
+        different Windows drive).
+        """
+        if self._toml_path is None:
+            return str(abs_path)
+        try:
+            return os.path.relpath(abs_path, self._toml_path.parent)
+        except (ValueError, OSError):
+            return str(abs_path)
+
     def _cloud_paths(self) -> list[Path]:
         """Resolved paths of every project cloud (relative to the TOML)."""
         return [self._resolve_cloud_path(c) for c in self._state.get("clouds", [])]
@@ -1688,11 +1710,7 @@ class MainWindow(QMainWindow):
         _remember_dir(new_path)
         # Drop the stale point-count cache entry for the old location.
         self._point_count_cache.pop(str(cur), None)
-        try:
-            stored = str(new_path.relative_to(self._toml_path.parent))
-        except (ValueError, AttributeError):
-            stored = str(new_path)
-        cloud["path"] = stored
+        cloud["path"] = self._store_cloud_path(new_path)
         self._point_count_cache.pop(str(self._resolve_cloud_path(cloud)), None)
         return True
 
@@ -1775,10 +1793,7 @@ class MainWindow(QMainWindow):
         if not self._ensure_saved_location():
             return
 
-        try:
-            stored = str(las_path.relative_to(self._toml_path.parent))
-        except (ValueError, AttributeError):
-            stored = str(las_path)
+        stored = self._store_cloud_path(las_path)
 
         clouds = self._state.setdefault("clouds", [])
         if any(Path(c.get("path", "")).name == las_path.name
@@ -2017,15 +2032,8 @@ class MainWindow(QMainWindow):
         path_s = f" — {self._toml_path}" if self._toml_path else ""
         self.setWindowTitle(f"cloud2section — {name}{path_s}{' *' if self._dirty else ''}")
 
-    def _save(self):
-        if self._toml_path is None:
-            path, _ = QFileDialog.getSaveFileName(
-                self, "Save project", _last_dir(), "TOML files (*.toml)"
-            )
-            if not path:
-                return
-            self._toml_path = _ensure_toml_suffix(path)
-            _remember_dir(self._toml_path)
+    def _write_current(self):
+        """Write the project to the current `_toml_path` (assumed set)."""
         # Ensure project name is set so the FCMacro gets a proper filename
         proj = self._state.setdefault("project", _default_state()["project"])
         if not proj.get("name"):
@@ -2035,17 +2043,57 @@ class MainWindow(QMainWindow):
         self._update_title()
         self._status.showMessage(f"Saved {self._toml_path.name}", 3000)
 
-    def _open_project(self):
-        if self._dirty:
-            r = QMessageBox.question(
-                self, "Unsaved changes", "Save before opening?",
-                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard |
-                QMessageBox.StandardButton.Cancel,
+    def _save(self):
+        if self._toml_path is None:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Save project", _last_dir(), "TOML files (*.toml)"
             )
-            if r == QMessageBox.StandardButton.Save:
-                self._save()
-            elif r == QMessageBox.StandardButton.Cancel:
+            if not path:
                 return
+            self._toml_path = _ensure_toml_suffix(path)
+            _remember_dir(self._toml_path)
+        self._write_current()
+
+    def _save_as(self):
+        """Save the project to a new location, keeping cloud links intact.
+
+        Cloud paths are stored relative to the TOML folder, so they are resolved
+        against the OLD location and re-stored relative to the NEW one — the
+        clouds keep pointing at the same files after a Save As to another folder.
+        """
+        start = str(self._toml_path) if self._toml_path else _last_dir()
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save project as", start, "TOML files (*.toml)"
+        )
+        if not path:
+            return
+        abs_clouds = [self._resolve_cloud_path(c)
+                      for c in self._state.get("clouds", [])]
+        self._toml_path = _ensure_toml_suffix(path)
+        _remember_dir(self._toml_path)
+        for cloud, abs_p in zip(self._state.get("clouds", []), abs_clouds):
+            cloud["path"] = self._store_cloud_path(abs_p)
+        self._write_current()
+        self._rebuild_cloud_panel()
+
+    def _prompt_save_if_dirty(self) -> bool:
+        """Offer to save pending edits. Returns False only if the user cancels."""
+        if not self._dirty:
+            return True
+        r = QMessageBox.question(
+            self, "Unsaved changes", "Save before opening?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard |
+            QMessageBox.StandardButton.Cancel,
+        )
+        if r == QMessageBox.StandardButton.Save:
+            self._save()
+        elif r == QMessageBox.StandardButton.Cancel:
+            return False
+        return True
+
+    def _open_project(self):
+        if not self._prompt_save_if_dirty():
+            return
         path, _ = QFileDialog.getOpenFileName(
             self, "Open project", _last_dir(), "TOML files (*.toml);;All files (*)"
         )
@@ -2122,6 +2170,38 @@ class MainWindow(QMainWindow):
         self._rebuild_cloud_panel()
         self._update_title()
         self._reset_undo()
+
+    # ── drag-and-drop a project file to open it ─────────────────────────────────
+
+    @staticmethod
+    def _dropped_toml(event) -> Optional[Path]:
+        """The first local ``.toml`` file in a drag event, or None."""
+        md = event.mimeData()
+        if not md.hasUrls():
+            return None
+        for url in md.urls():
+            if url.isLocalFile():
+                p = Path(url.toLocalFile())
+                if p.suffix.lower() == ".toml":
+                    return p
+        return None
+
+    def dragEnterEvent(self, event):
+        if self._dropped_toml(event) is not None:
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        path = self._dropped_toml(event)
+        if path is None:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        if not self._prompt_save_if_dirty():
+            return
+        _remember_dir(path)
+        self._load_file(path)
 
     def closeEvent(self, event):
         if self._dirty:

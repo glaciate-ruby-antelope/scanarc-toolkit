@@ -592,6 +592,31 @@ does not save/rebuild itself so it can be batched. Before any cloud read —
 to re-link, then opens a picker for each missing cloud **one after another**;
 returns False (aborting the operation) if the user declines or any remain missing.
 
+**Portable cloud paths (v0.9.0).** All cloud paths are stored **relative to the
+TOML folder** via `_store_cloud_path` (`os.path.relpath`, so it emits `../…`
+segments for clouds living outside the project subfolder — the real layout keeps
+clouds in a sibling of the `Cloud2SectionFolder`, e.g.
+`ProjectFolder/LidarAndDrawings/cloud/scan.laz` while the TOML sits under
+`…/LidarAndDrawings/Cloud2SectionFolder/`). This keeps a project portable: the
+same ProjectFolder synced to a different absolute root (NAS vs Syncthing on the
+laptop) still resolves its clouds as long as the internal structure is unchanged.
+Previously a cloud outside the TOML folder fell back to an **absolute** path and
+was lost on the other machine. `_store_cloud_path` is used by `_open_cloud_file`,
+`_relink_cloud` and `_save_as`; it falls back to an absolute path only when there
+is no TOML yet or no relative path exists (different Windows drive). The CLI loader
+(`project.load_project`) already resolves with `(base / raw_path).resolve()`, which
+handles the `..` segments.
+
+**Save As** (`_save_as`, File menu, `Ctrl+Shift+S`) saves to a new location and
+**re-relativises** every cloud path (resolve against the old TOML folder, re-store
+relative to the new one) so the clouds keep pointing at the same files. `_save` and
+`_save_as` share `_write_current()`.
+
+**Drag-and-drop open.** The main window has `setAcceptDrops(True)`; dropping a
+local `.toml` file anywhere on the window opens it (`dragEnterEvent`/`dropEvent` →
+`_dropped_toml` → `_prompt_save_if_dirty` + `_load_file`). The dirty-state prompt
+was factored out of `_open_project` into `_prompt_save_if_dirty()`.
+
 **Window geometry** is persisted via `QSettings` key `window_geometry`
 (`saveGeometry` in `closeEvent`, `restoreGeometry` in `__init__` after
 `_build_ui`); falls back to the 1400×860 default on first run.
@@ -728,7 +753,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.8.0**
+Current: **0.9.0**
 
 ## Image margin (v0.4.0)
 

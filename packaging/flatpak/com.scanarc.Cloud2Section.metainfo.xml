@@ -43,6 +43,18 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.9.0" date="2026-06-30">
+      <description>
+        <p>Point-cloud links are now stored relative to the project file, so a
+           project synced to a different absolute path (NAS vs Syncthing on the
+           laptop) keeps finding its clouds as long as the folder structure is
+           unchanged — previously clouds outside the project folder were stored
+           with an absolute path and lost on the other machine. Added a
+           <em>Save As…</em> menu item (re-relativising cloud links to the new
+           location) and the ability to open a project by dragging its .toml file
+           onto the window.</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-06-25">
       <description>
         <p>The generated FreeCAD macro now builds a BIM (Arch) hierarchy instead
