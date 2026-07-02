@@ -18,7 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 gui = ["PyQt6>=6.4"]
-dev = ["build>=1.0", "twine>=5.0"]
+dev = ["build>=1.0", "twine>=5.0", "pytest>=8.0"]
 
 [project.scripts]
 cloud2section    = "cloud2section.cli:main"

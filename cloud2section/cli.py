@@ -9,7 +9,6 @@ Commands
 """
 
 import json
-import math
 import multiprocessing as mp
 import os
 import sys
@@ -115,12 +114,6 @@ def _vertical_bounds(sec: SectionDef, proj: Project, sec_type: str) -> tuple[flo
     return (-w_back, +w_front)
 
 
-def _safe_fc_name(name: str) -> str:
-    """Convert section name to a valid FreeCAD object name (alphanumeric + _)."""
-    safe = "".join(c if c.isalnum() or c == "_" else "_" for c in name)
-    return f"c2s_{safe}"
-
-
 def _merge_images(fresh_images: list[dict], meta_path: Path, proj) -> list[dict]:
     """Merge freshly rendered images with the previous sections.json.
 
@@ -175,7 +168,9 @@ def _load_points(las_file: Path) -> tuple[np.ndarray, np.ndarray | None]:
 def _load_las(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
     with laspy.open(path) as f:
         las = f.read()
-    xyz = las.xyz.astype(np.float64)
+    # las.xyz already builds a fresh float64 array; asarray avoids the second
+    # full-size copy that .astype() made (a multi-GB transient on big clouds).
+    xyz = np.asarray(las.xyz, dtype=np.float64)
     try:
         # laspy returns 16-bit colour; scale to 8-bit
         r = (np.asarray(las.red,   dtype=np.float32) / 256).astype(np.uint8)
@@ -255,6 +250,12 @@ def _load_all_clouds(
       spike on the full undecimated scans).
     """
     name_to_idx = {c.name: i for i, c in enumerate(clouds)}
+
+    if len(clouds) == 1:
+        # Single cloud (the common case): use the loaded arrays directly —
+        # no concatenation buffer, no full-size copy.
+        xyz, rgb = _load_points(clouds[0].path)
+        return xyz, rgb, np.zeros(len(xyz), dtype=np.uint8), name_to_idx
 
     counts = [_cloud_point_count(c.path) for c in clouds]
     if any(c is None for c in counts):
@@ -403,7 +404,6 @@ def _process_vertical(
     return {
         "type":        sec_type,
         "name":        name,
-        "fc_name":     _safe_fc_name(name),
         "filepath":    str(png_path.resolve()),
         "center_mm":   [cx * 1000, cy * 1000, cz * 1000],
         "xsize_mm":    width_m  * 1000,
@@ -484,7 +484,6 @@ def _process_plan(
     return {
         "type":        "plan",
         "name":        plan.name,
-        "fc_name":     _safe_fc_name(plan.name),
         "filepath":    str(png_path.resolve()),
         "center_mm":   [cx * 1000, cy * 1000, cz * 1000],
         "xsize_mm":    width_m  * 1000,
@@ -572,45 +571,29 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
     # Each job is (worker_fn, kwargs, name) where kwargs excludes the big cloud.
     jobs_list: list[tuple] = []
 
-    for sec in proj.facades:
-        if not should_process(sec.name):
-            continue
-        w_min, w_max = _vertical_bounds(sec, proj, "facade")
-        jobs_list.append((_run_vertical_job, dict(
-            name           = sec.name,
-            sec_type       = "facade",
-            points_xy      = sec.points,
-            cell_size      = sec.cell_size      or proj.cell_size,
-            w_min          = w_min,
-            w_max          = w_max,
-            n_voxel_layers = sec.n_voxel_layers or proj.n_voxel_layers,
-            render_mode    = sec.render_mode    or proj.render_mode,
-            point_size     = sec.point_size     or proj.point_size,
-            output_dir     = proj.output_dir,
-            padding_m      = proj.padding,
-            clouds         = sec.clouds,
-        ), sec.name))
-
-    for sec in proj.sections:
-        if not should_process(sec.name):
-            continue
-        w_min, w_max = _vertical_bounds(sec, proj, "section")
-        jobs_list.append((_run_vertical_job, dict(
-            name              = sec.name,
-            sec_type          = "section",
-            points_xy         = sec.points,
-            cell_size         = sec.cell_size      or proj.cell_size,
-            w_min             = w_min,
-            w_max             = w_max,
-            n_voxel_layers    = sec.n_voxel_layers or proj.n_voxel_layers,
-            render_mode       = sec.render_mode    or proj.render_mode,
-            point_size        = sec.point_size     or proj.point_size,
-            output_dir        = proj.output_dir,
-            apply_cut_overlay = True,
-            cut_point_size    = sec.cut_point_size or 3,
-            padding_m         = proj.padding,
-            clouds            = sec.clouds,
-        ), sec.name))
+    for sec_type, secs in (("facade", proj.facades), ("section", proj.sections)):
+        for sec in secs:
+            if not should_process(sec.name):
+                continue
+            w_min, w_max = _vertical_bounds(sec, proj, sec_type)
+            kw = dict(
+                name           = sec.name,
+                sec_type       = sec_type,
+                points_xy      = sec.points,
+                cell_size      = sec.cell_size      or proj.cell_size,
+                w_min          = w_min,
+                w_max          = w_max,
+                n_voxel_layers = sec.n_voxel_layers or proj.n_voxel_layers,
+                render_mode    = sec.render_mode    or proj.render_mode,
+                point_size     = sec.point_size     or proj.point_size,
+                output_dir     = proj.output_dir,
+                padding_m      = proj.padding,
+                clouds         = sec.clouds,
+            )
+            if sec_type == "section":
+                kw["apply_cut_overlay"] = True
+                kw["cut_point_size"]    = sec.cut_point_size or 3
+            jobs_list.append((_run_vertical_job, kw, sec.name))
 
     for plan in proj.plans:
         if not should_process(plan.name):
@@ -651,6 +634,8 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
                         click.echo(f"    [WARNING] {name}: {e}", err=True)
         except (OSError, ValueError) as e:
             click.echo(f"  [parallel pool unavailable: {e} — running sequentially]")
+            # Drop any partial results so the sequential rerun can't duplicate them.
+            metadata["images"] = []
             n_jobs = 1
 
     if n_jobs == 1:
@@ -956,7 +941,6 @@ def ui(project_file: Path | None):
         click.echo("PyQt6 is required for the GUI. Install it with:")
         click.echo("  pip install 'cloud2section[gui]'")
         raise SystemExit(1)
-    import sys
     args = [str(project_file)] if project_file else []
     sys.argv = [sys.argv[0]] + args
     gui_main()

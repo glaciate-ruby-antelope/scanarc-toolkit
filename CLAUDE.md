@@ -19,8 +19,11 @@ column, not raw point count) + sqrt tone mapping. Matches PointCab output.
 
 - **Python**: 3.14 in `.venv/`
 - **Activate**: `source .venv/bin/activate`
-- **Run CLI**: `.venv/bin/cloud2section` (or activate venv / use alias)
-- **Install/update**: `.venv/bin/pip install -e .`
+- **Run CLI**: `.venv/bin/python -m cloud2section` (the `.venv/bin/*` console
+  scripts have stale shebangs from before the repo folder was moved — always go
+  through `.venv/bin/python -m …`)
+- **Install/update**: `.venv/bin/python -m pip install -e .`
+- **Run tests**: `.venv/bin/python -m pytest tests/`
 - **Platform**: Fedora Linux
 
 ## Repository layout
@@ -37,6 +40,7 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── freecad_macro.py .FCMacro generator (groups, image planes, alignment faces)
 │   ├── gui.py           PyQt6 main window, TOML I/O, cloud loader thread
 │   └── canvas.py        QGraphicsView canvases + interactive items
+├── tests/              ← pytest suite (geometry/projection/project/CLI helpers/GUI TOML I/O)
 ├── example/
 │   └── example_project.toml
 └── TestProject/        ← live test project (not committed)
@@ -146,7 +150,7 @@ None = all.
 
 **Auto-derived cloud names use the filename including extension** (e.g.
 `scan.laz`), not the stem. This applies everywhere a name is generated from a
-file: GUI add (`_open_cloud_file` → `_unique_cloud_name(las_path.name)`), GUI and
+file: GUI add (`_open_cloud_file` → `_unique_item_name("clouds", las_path.name)`), GUI and
 `project.py` legacy `las_file` synthesis, and the CLI `init` template. The cloud
 `name` is the identifier used by the panel label, the **Render from** checkboxes
 and the per-section `clouds = [...]` references, so they all stay consistent.
@@ -628,6 +632,10 @@ was factored out of `_open_project` into `_prompt_save_if_dirty()`.
 - `sec_type="section"`: rectangle with fill + all 4 handles (P1, P2, front, back)
 - Body drag (click+drag on item body, NOT a handle) translates P1+P2 together
 - Direction triangle (orange, z=12): click reverses P1/P2 → flips n_hat
+- Canvas normal = `u_hat × ẑ` = `(uy, -ux)` — the SAME outward/camera side the
+  CLI renders as +w (`FacadeItem._uvn` matches `geometry.define_vertical_plane`).
+  Before v0.9.1 the canvas used the CCW normal, so the triangle and a section's
+  w_front/w_back rectangle were mirrored relative to the rendered slab.
 - On `set_selected(True)`: `setZValue(20)` to bring selected item on top of stack
 - Default render_mode: "surface" for facades, "xray" for sections
 - New sections default to `w_back=1.0` m so the back handle is immediately reachable
@@ -706,9 +714,13 @@ and concatenates the xyz):
 
 Helpers on `MainWindow`: `_output_dir()`, `_preview_cache_paths()`,
 `_cloud_paths()`/`_cloud_key()`, `_save_preview_cache()`, `_load_preview_cache()`.
-The cache is keyed to the **ordered cloud-path list**; if the set or order changed
-(or a legacy `las_file`-keyed cache no longer matches), `_load_preview_cache()`
-returns False and the user is prompted to Regenerate (stale cache is never shown).
+The cache is keyed to the **ordered cloud-path list**, compared as **files
+resolved against the TOML folder** (`_same_cloud_files`), not as raw strings —
+so the same project opened from a different sync root (NAS mount vs Syncthing
+copy) or a path that migrated absolute → relative keeps its cache. If the
+resolved set or order changed (or a legacy `las_file`-keyed cache no longer
+matches), `_load_preview_cache()` returns False and the user is prompted to
+Regenerate (stale cache is never shown).
 
 Flows:
 - **Add Cloud / first cloud** — `_open_cloud_file()` calls
@@ -753,7 +765,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.9.0**
+Current: **0.9.1**
 
 ## Image margin (v0.4.0)
 
@@ -784,6 +796,35 @@ dict; results are reassembled in definition order.
 instead of materialising a `points - origin` (N, 3) copy, saving several GB of
 transient memory per section (helps both sequential generation and the GUI
 preview).
+
+### RAM-bounded chunked projection (v0.9.1)
+
+Every render in `projection.py` now projects + slab-filters the cloud in
+**chunks** instead of whole-cloud arrays:
+
+- `_chunk_pts()` sizes the chunk from `MemAvailable` in `/proc/meminfo`
+  (~10% of available RAM, clamped to 2M–64M points; 16M fallback off-Linux).
+  Smaller chunks do the same total work — a low-RAM machine just iterates more.
+- `_project_filter()` returns only the **in-slab** points as **float32**
+  (u, v, w [+ colors]). Plane-relative distances are metres-scale, so float32
+  error is < 0.01 mm — irrelevant at ≥ 1 mm pixels. Used by `generate_xray`,
+  `generate_surface` and `overlay_section_cut` (which no longer import
+  `geometry.project_to_plane`; probe still uses it).
+- `generate_xray` builds voxel ids and runs `np.unique` **per chunk**, merging
+  the per-chunk unique sets at the end, so no full-cloud int64 array ever exists.
+- `generate_surface` fills the depth buffer with chunked `np.maximum.at`
+  passes (buffer is float32; winner test is exact float32 equality).
+- `render_side_view` passes its Z-outlier clip as `generate_xray(v_clip=…)`
+  instead of copying the whole cloud through a boolean mask.
+- `_load_all_clouds` short-circuits the single-cloud case (no concat buffer);
+  `_load_las` avoids the duplicate `.astype` copy of `las.xyz`.
+
+Net effect: per-section transients went from ~80–100 B/point (whole-cloud
+float64 u/v/w + filtered copies + int64 voxel ids ⇒ ~25 GB peak on a 225M-point
+cloud, which OOM-killed 32 GB machines) to ~12 B/point retained float32 plus
+one chunk of transients. The remaining peak is the resident cloud + laspy's own
+load-time buffers. `tests/test_projection.py` asserts the chunked pipeline is
+bit-identical to a single-pass run.
 
 ## Reordering elements (v0.4.0)
 

@@ -45,11 +45,25 @@ flatpak-builder --user --force-clean --repo="$REPO_DIR" "$BUILD_DIR" "$MANIFEST"
 flatpak build-bundle "$REPO_DIR" "$BUNDLE" "$APP_ID"
 
 echo ""
-echo "Done! Bundle written to:"
+echo "Bundle written to:"
 echo "  $BUNDLE"
+
+# --- Install/update on this machine so the script leaves you ready to run ---
+if flatpak info --user "$APP_ID" >/dev/null 2>&1; then
+    echo ""
+    echo "Updating existing install..."
+    flatpak install --user -y --reinstall "$BUNDLE"
+else
+    echo ""
+    echo "Installing..."
+    flatpak install --user -y "$BUNDLE"
+fi
+
 echo ""
-echo "Install on this or any other Linux machine:"
-echo "  flatpak install --user \"$BUNDLE\""
+echo "Done! Installed on this machine."
+echo ""
+echo "To update another machine, copy the bundle over and run:"
+echo "  flatpak install --user --reinstall \"cloud2section-$VERSION.flatpak\""
 echo ""
 echo "Run the GUI:"
 echo "  flatpak run $APP_ID"

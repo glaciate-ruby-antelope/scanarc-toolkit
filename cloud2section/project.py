@@ -41,7 +41,7 @@ clouds   = ["photo"]   # render from only the sparse photogrammetry cloud
 """
 
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -224,5 +224,5 @@ def load_project(toml_path: Path) -> Project:
         plans=plans,
         render_mode=proj.get("render_mode", "xray"),
         point_size=int(proj.get("point_size", 1)),
-        padding=float(proj.get("padding", 0.5)),
+        padding=float(proj.get("padding", 0.0)),
     )

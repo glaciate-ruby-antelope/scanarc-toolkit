@@ -31,9 +31,7 @@ from PyQt6.QtWidgets import (
     QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .canvas import (
-    FacadeItem, PlanBandItem, SideViewCanvas, TopViewCanvas, WorldTransform,
-)
+from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
 
 
 # ── settings / path helpers ─────────────────────────────────────────────────
@@ -58,6 +56,29 @@ def _ensure_toml_suffix(path: str) -> Path:
     if p.suffix.lower() != ".toml":
         p = p.with_name(p.name + ".toml")
     return p
+
+
+def _same_cloud_files(cached: list[str], current: list[str],
+                      base: Optional[Path]) -> bool:
+    """True when two stored cloud-path lists reference the same files.
+
+    Paths are compared *resolved against the TOML folder* (``base``), not as
+    raw strings. Raw-string comparison invalidated the preview cache whenever
+    the representation changed even though the files were identical — e.g. an
+    absolute path re-saved as relative by v0.9, or the same relative path in a
+    project opened from a different sync root (NAS mount vs Syncthing copy) —
+    which forced a needless multi-GB cloud re-read to regenerate the preview.
+    """
+    def _norm(raw: str) -> str:
+        p = Path(raw)
+        if not p.is_absolute() and base is not None:
+            p = base / p
+        try:
+            return str(p.resolve())
+        except OSError:
+            return str(p)
+
+    return [_norm(r) for r in cached] == [_norm(r) for r in current]
 
 
 def _effective_slab(sec: dict, sec_type: str, proj_slab: float) -> tuple[float, float]:
@@ -96,8 +117,11 @@ def _write_toml(state: dict, path: Path) -> None:
         f"n_voxel_layers = {p.get('n_voxel_layers', 64)}",
         f'render_mode    = {repr(p.get("render_mode", "xray"))}',
         f"point_size     = {p.get('point_size', 1)}",
-        "",
     ]
+    # padding has no GUI control; preserve a hand-edited value across saves.
+    if p.get("padding"):
+        lines.append(f"padding        = {_fmt_float(p['padding'], 4)}")
+    lines.append("")
     for cloud in state.get("clouds", []):
         lines.append("[[clouds]]")
         lines.append(f'name = {repr(cloud.get("name", ""))}')
@@ -209,6 +233,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "n_voxel_layers": int(proj.get("n_voxel_layers", 64)),
             "render_mode":    proj.get("render_mode", "xray"),
             "point_size":     int(proj.get("point_size", 1)),
+            "padding":        float(proj.get("padding", 0.0)),
         },
         "clouds":   clouds,
         "facades":  [_sec(s, strip_w_back=True) for s in data.get("facades", [])],
@@ -222,7 +247,7 @@ def _default_state() -> dict:
         "project": {
             "name": "", "output_dir": "sections",
             "cell_size": 0.005, "slab_depth": 0.30, "n_voxel_layers": 64,
-            "render_mode": "xray", "point_size": 1,
+            "render_mode": "xray", "point_size": 1, "padding": 0.0,
         },
         "clouds": [],
         "facades": [], "sections": [], "plans": [],
@@ -292,60 +317,63 @@ def _add_clear_button(spin):
     act.triggered.connect(spin.reset_to_blank)
 
 
-class _OptSpin(QDoubleSpinBox):
+class _OptBlankMixin:
+    """Shared blank-value handling for the optional spin boxes.
+
+    The range minimum doubles as the blank sentinel: it sits below every valid
+    value and is displayed as " " (specialValueText). A user edit that lands on
+    the sentinel re-blanks the field, so the visual state (" ") and the stored
+    state (None = project default) can never diverge — the failure mode of the
+    old implementation, where e.g. typing 1 into a spin whose minimum was 1
+    fired no valueChanged and silently stayed blank.
+    """
+
+    def _init_blank(self, suffix: str):
+        self._blank = True
+        self.setSpecialValueText(" ")
+        self.setValue(self.minimum())
+        if suffix:
+            self.setSuffix(f" {suffix}")
+        self.valueChanged.connect(self._on_value_changed)
+        _add_clear_button(self)
+
+    def _on_value_changed(self, v):
+        self._blank = v == self.minimum()
+
+    def set_value_or_blank(self, v):
+        # Programmatic load: no valueChanged → the parent form's `changed`
+        # signal stays quiet (loads must never mark the project dirty).
+        self.blockSignals(True)
+        self._blank = v is None
+        self.setValue(self.minimum() if v is None else self._coerce(v))
+        self.blockSignals(False)
+
+    def reset_to_blank(self):
+        """Clear the override → revert to the project default (blank field)."""
+        self.set_value_or_blank(None)
+        # The clear button is a user edit: propagate it to the parent form.
+        self.valueChanged.emit(self.value())
+
+    def get_optional(self):
+        return None if self._blank else self.value()
+
+
+class _OptSpin(_OptBlankMixin, QDoubleSpinBox):
+    _coerce = staticmethod(float)
+
     def __init__(self, suffix="", parent=None):
         super().__init__(parent)
         self.setDecimals(_SPIN_DECIMALS); self.setRange(-99999, 99999); self.setSingleStep(0.1)
-        if suffix:
-            self.setSuffix(f" {suffix}")
-        self._blank = True
-        self.valueChanged.connect(self._on_value_changed)
-        _add_clear_button(self)
-
-    def _on_value_changed(self, v):
-        # A real edit (away from the blank sentinel = minimum) marks it as set.
-        if v != self.minimum():
-            self._blank = False
-
-    def set_value_or_blank(self, v):
-        if v is None:
-            self._blank = True; self.setSpecialValueText(" "); self.setValue(self.minimum())
-        else:
-            self._blank = False; self.setSpecialValueText(""); self.setValue(float(v))
-
-    def reset_to_blank(self):
-        """Clear the override → revert to the project default (blank field)."""
-        self.set_value_or_blank(None)
-
-    def get_optional(self):
-        return None if self._blank else self.value()
+        self._init_blank(suffix)
 
 
-class _OptSpinInt(QSpinBox):
+class _OptSpinInt(_OptBlankMixin, QSpinBox):
+    _coerce = staticmethod(int)
+
     def __init__(self, suffix="", parent=None):
         super().__init__(parent)
-        self.setRange(1, 9999); self._blank = True
-        if suffix:
-            self.setSuffix(f" {suffix}")
-        self.valueChanged.connect(self._on_value_changed)
-        _add_clear_button(self)
-
-    def _on_value_changed(self, v):
-        if v != self.minimum():
-            self._blank = False
-
-    def set_value_or_blank(self, v):
-        if v is None:
-            self._blank = True; self.setSpecialValueText(" "); self.setValue(self.minimum())
-        else:
-            self._blank = False; self.setSpecialValueText(""); self.setValue(int(v))
-
-    def reset_to_blank(self):
-        """Clear the override → revert to the project default (blank field)."""
-        self.set_value_or_blank(None)
-
-    def get_optional(self):
-        return None if self._blank else self.value()
+        self.setRange(0, 9999)   # 0 = blank sentinel; valid values start at 1
+        self._init_blank(suffix)
 
 
 class _OptCombo(QComboBox):
@@ -364,12 +392,6 @@ class _OptCombo(QComboBox):
 
 
 _RENDER_MODES = ["xray", "surface"]
-
-# Cloud-name indicator styles. Black when a preview image is available, yellow
-# italic when the cloud is linked but has no usable preview, grey when no cloud.
-_CLOUD_LOADED_STYLE    = "color: #000; font-weight: bold;"
-_CLOUD_NO_PREVIEW_STYLE = "color: #c9a000; font-style: italic;"   # yellow
-_CLOUD_EMPTY_STYLE     = "color: #888; font-style: italic;"
 
 
 # ── Log window ────────────────────────────────────────────────────────────────
@@ -1156,11 +1178,7 @@ class MainWindow(QMainWindow):
             ci.set_name(new_name)
         self._update_tree_label(sec_type, index, new_name)
         if self._selected_key == (sec_type, index):
-            self._block_prop_signals = True
-            if sec_type == "facade":    self._facade_props.load(items[index])
-            elif sec_type == "section": self._section_props.load(items[index])
-            elif sec_type == "plan":    self._plan_props.load(items[index])
-            self._block_prop_signals = False
+            self._load_props(sec_type, items[index])
         self._mark_dirty()
 
     def _on_tree_reordered(self, sec_type: str, from_idx: int, to_idx: int):
@@ -1220,6 +1238,20 @@ class MainWindow(QMainWindow):
 
     # ── selection ─────────────────────────────────────────────────────────────
 
+    def _props_for(self, sec_type: str):
+        """(props widget, stack index) for a section type."""
+        return {
+            "facade":  (self._facade_props,  1),
+            "section": (self._section_props, 2),
+            "plan":    (self._plan_props,    3),
+        }[sec_type]
+
+    def _load_props(self, sec_type: str, item: dict):
+        """Load an item into its props form without firing change signals."""
+        self._block_prop_signals = True
+        self._props_for(sec_type)[0].load(item)
+        self._block_prop_signals = False
+
     def _select_item(self, sec_type: str, index: int,
                      from_tree=False, from_canvas=False):
         self._selected_key = (sec_type, index)
@@ -1238,20 +1270,12 @@ class MainWindow(QMainWindow):
         if not from_tree:
             self._tree_select_item(sec_type, index)
 
-        self._block_prop_signals = True
-        key_s = sec_type + "s"
-        items = self._state.get(key_s, [])
+        items = self._state.get(sec_type + "s", [])
         name = items[index].get("name", "") if 0 <= index < len(items) else ""
-        if sec_type == "facade":
-            if 0 <= index < len(items): self._facade_props.load(items[index])
-            self._props_stack.setCurrentIndex(1)
-        elif sec_type == "section":
-            if 0 <= index < len(items): self._section_props.load(items[index])
-            self._props_stack.setCurrentIndex(2)
-        elif sec_type == "plan":
-            if 0 <= index < len(items): self._plan_props.load(items[index])
-            self._props_stack.setCurrentIndex(3)
-        self._block_prop_signals = False
+        _widget, stack_idx = self._props_for(sec_type)
+        if 0 <= index < len(items):
+            self._load_props(sec_type, items[index])
+        self._props_stack.setCurrentIndex(stack_idx)
 
         self._gen_sel_act.setText(f"Process {name}" if name else "Process selected")
         self._gen_sel_act.setEnabled(True)
@@ -1293,10 +1317,7 @@ class MainWindow(QMainWindow):
             items[index]["w_front"] = w_front
             items[index]["w_back"]  = w_back
         if self._selected_key == key:
-            self._block_prop_signals = True
-            form = self._facade_props if sec_type == "facade" else self._section_props
-            form.load(items[index])
-            self._block_prop_signals = False
+            self._load_props(sec_type, items[index])
         self._mark_dirty()
 
     def _canvas_plan_changed(self, key, z_bottom, z_top):
@@ -1307,9 +1328,7 @@ class MainWindow(QMainWindow):
         plans[index]["z_bottom"] = z_bottom
         plans[index]["z_top"]    = z_top
         if self._selected_key == key:
-            self._block_prop_signals = True
-            self._plan_props.load(plans[index])
-            self._block_prop_signals = False
+            self._load_props("plan", plans[index])
         self._mark_dirty()
 
     # ── properties callbacks ──────────────────────────────────────────────────
@@ -1324,8 +1343,7 @@ class MainWindow(QMainWindow):
             items = self._state.get(sec_type + "s", [])
             if not (0 <= index < len(items)):
                 return
-            form = self._facade_props if sec_type == "facade" else self._section_props
-            d = form.get_state()
+            d = self._props_for(sec_type)[0].get_state()
             items[index].update(d)
             ci = self._canvas_items.get((sec_type, index))
             if ci:
@@ -1410,7 +1428,8 @@ class MainWindow(QMainWindow):
             self._status.showMessage(f"Drag in top view to draw a new {mode}.", 4000)
 
     def _unique_item_name(self, group: str, base: str) -> str:
-        """A name not already used in ``group`` (appends _2, _3, … on collision)."""
+        """A name not already used in state ``group`` ("facades", "sections",
+        "plans" or "clouds"); appends _2, _3, … on collision."""
         existing = {it.get("name") for it in self._state.get(group, [])}
         if base not in existing:
             return base
@@ -1551,11 +1570,15 @@ class MainWindow(QMainWindow):
             from PIL import Image
             meta = json.loads(meta_p.read_text())
             # Stale cache (cloud set/order changed) → force a regenerate instead.
+            # Compared as files resolved against the TOML folder, not as raw
+            # strings, so opening the project from a different root (NAS vs
+            # Syncthing) or migrating absolute → relative paths keeps the cache.
             cur = self._cloud_key()
             cached = meta.get("clouds")
             if cached is None and meta.get("las_file"):     # legacy single-cloud meta
                 cached = [meta["las_file"]]
-            if cached is not None and cur and cached != cur:
+            base = self._toml_path.parent if self._toml_path else None
+            if cached is not None and cur and not _same_cloud_files(cached, cur, base):
                 return False
             top_img = Image.open(top_p);  top_img.load()
             side_img = Image.open(side_p); side_img.load()
@@ -1650,22 +1673,8 @@ class MainWindow(QMainWindow):
             return
         sec_type, index = self._selected_key
         items = self._state.get(sec_type + "s", [])
-        if not (0 <= index < len(items)):
-            return
-        self._block_prop_signals = True
-        if sec_type == "facade":    self._facade_props.load(items[index])
-        elif sec_type == "section": self._section_props.load(items[index])
-        elif sec_type == "plan":    self._plan_props.load(items[index])
-        self._block_prop_signals = False
-
-    def _unique_cloud_name(self, stem: str) -> str:
-        existing = {c.get("name") for c in self._state.get("clouds", [])}
-        if stem not in existing:
-            return stem
-        i = 2
-        while f"{stem}_{i}" in existing:
-            i += 1
-        return f"{stem}_{i}"
+        if 0 <= index < len(items):
+            self._load_props(sec_type, items[index])
 
     def _remove_cloud(self, name: str):
         clouds = self._state.get("clouds", [])
@@ -1799,7 +1808,7 @@ class MainWindow(QMainWindow):
         if any(Path(c.get("path", "")).name == las_path.name
                and c.get("path") == stored for c in clouds):
             return  # already present
-        clouds.append({"name": self._unique_cloud_name(las_path.name), "path": stored})
+        clouds.append({"name": self._unique_item_name("clouds", las_path.name), "path": stored})
         self._rebuild_cloud_panel()
         self._mark_dirty()
         # Persist the new cloud. The preview is NOT rendered here — the user runs
@@ -2101,15 +2110,9 @@ class MainWindow(QMainWindow):
             _remember_dir(Path(path))
             self._load_file(Path(path))
 
-    def _load_file(self, path: Path):
-        try:
-            state = _load_state_from_toml(path)
-        except Exception as e:
-            QMessageBox.critical(self, "Error loading project", str(e))
-            return
-        self._toml_path = path
-        self._state = state
-        self._dirty = False
+    def _reset_project_view(self, dirty: bool):
+        """Rebuild the whole UI after `self._state` was replaced wholesale."""
+        self._dirty = dirty
         self._selected_key = None
         self._canvas_items.clear()
         self._top_canvas.clear_items()
@@ -2120,6 +2123,16 @@ class MainWindow(QMainWindow):
         self._rebuild_cloud_panel()
         self._update_title()
         self._reset_undo()
+
+    def _load_file(self, path: Path):
+        try:
+            state = _load_state_from_toml(path)
+        except Exception as e:
+            QMessageBox.critical(self, "Error loading project", str(e))
+            return
+        self._toml_path = path
+        self._state = state
+        self._reset_project_view(dirty=False)
 
         # Reopening a project: show the cached X-ray preview rather than
         # re-reading the (multi-GB) clouds. Only fall back to the clouds if there
@@ -2159,17 +2172,8 @@ class MainWindow(QMainWindow):
         _remember_dir(self._toml_path)
         self._state = _default_state()
         self._state["project"]["name"] = self._toml_path.stem
-        self._dirty = True
-        self._selected_key = None
-        self._canvas_items.clear()
-        self._top_canvas.clear_items()
-        self._side_canvas.clear_items()
-        self._props_stack.setCurrentIndex(0)
         self._regen_act.setEnabled(False)
-        self._populate_tree()
-        self._rebuild_cloud_panel()
-        self._update_title()
-        self._reset_undo()
+        self._reset_project_view(dirty=True)
 
     # ── drag-and-drop a project file to open it ─────────────────────────────────
 

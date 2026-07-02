@@ -41,7 +41,9 @@ def define_vertical_plane(
     u_hat = d / length                          # along section, horizontal
     v_hat = np.array([0.0, 0.0, 1.0])          # up, always
     n_hat = np.cross(u_hat, v_hat)             # normal: right of u when looking in u direction
-    # n_hat = (-u_hat[1], u_hat[0], 0) -- 90° counter-clockwise from u_hat in XY
+    # n_hat = (u_hat[1], -u_hat[0], 0) -- u_hat rotated 90° clockwise in XY
+    # (viewed from above). With picks made left-to-right while facing the
+    # facade from outside, n_hat points outward, toward the camera (+w side).
 
     return p1, u_hat, v_hat, n_hat, length
 

@@ -17,16 +17,113 @@ Efficiency:
   The key trick: encode each point as a 3D voxel index (row, col, layer),
   then np.unique() deduplicates within each voxel, then np.bincount()
   counts occupied layers per 2D cell -- all in O(N log N).
+
+Memory:
+  The cloud is projected and slab-filtered in CHUNKS (see _chunk_pts /
+  _project_filter), so the float64 projection transients are bounded by the
+  chunk size — sized from the machine's available RAM — instead of the whole
+  cloud. Only the in-slab points are retained, as float32 (plane-relative
+  distances are metres-scale, so float32 stays far below one pixel of error).
+  The voxel encoding + dedup and the surface depth buffer are also chunked.
+  This is what lets a 200M-point cloud render on a 32 GB laptop: the old
+  whole-cloud pipeline peaked at ~80-100 bytes/point of transients per
+  section; the chunked one at ~12 bytes/point (the retained float32 u/v/w)
+  plus one chunk of transients.
 """
 
 import numpy as np
 from PIL import Image
 
-from .geometry import project_to_plane
-
 
 _MARGIN_FRAC = 0.10  # proportional margin added to EACH side of the image
 _MAX_GRID_CELLS = 400_000_000  # guard against pathologically large grids
+
+# ── RAM-adaptive chunking ─────────────────────────────────────────────────────
+
+_MIN_CHUNK_PTS = 2_000_000
+_MAX_CHUNK_PTS = 64_000_000
+_FALLBACK_CHUNK_PTS = 16_000_000
+# Per-point transient bytes inside one chunk of _project_filter: three float64
+# projections + mask + the float32 outputs, plus slack for numpy temporaries.
+_CHUNK_BYTES_PER_PT = 64
+_CHUNK_RAM_FRACTION = 0.10
+
+
+def _chunk_pts() -> int:
+    """Points per processing chunk, sized to ~10% of the RAM available NOW.
+
+    Reads MemAvailable from /proc/meminfo (Linux); on any failure falls back
+    to a fixed chunk that keeps transients under ~1 GB. The chunk size only
+    bounds *transient* memory — smaller chunks do the same total work, so a
+    low-RAM machine just iterates more times instead of getting OOM-killed.
+    """
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    avail = int(line.split()[1]) * 1024
+                    break
+            else:
+                return _FALLBACK_CHUNK_PTS
+    except (OSError, ValueError):
+        return _FALLBACK_CHUNK_PTS
+    n = int(avail * _CHUNK_RAM_FRACTION / _CHUNK_BYTES_PER_PT)
+    return max(_MIN_CHUNK_PTS, min(n, _MAX_CHUNK_PTS))
+
+
+def _project_filter(
+    points: np.ndarray,
+    colors: np.ndarray | None,
+    origin: np.ndarray,
+    u_hat: np.ndarray,
+    v_hat: np.ndarray,
+    n_hat: np.ndarray,
+    w_min: float,
+    w_max: float,
+    v_clip: tuple[float, float] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+    """Project onto the plane and slab-filter, in RAM-bounded chunks.
+
+    Returns (u_f, v_f, w_f, c_f): float32 plane coordinates of the in-slab
+    points, plus their colors (or None). ``v_clip`` optionally also filters on
+    the in-plane vertical coordinate (used by render_side_view to drop Z
+    outliers without copying the cloud).
+
+    (points - origin) @ axis is computed as points @ axis - origin @ axis so
+    no (N, 3) shifted copy is ever materialised; per chunk only three float64
+    vectors + a mask exist at once.
+    """
+    ou = float(origin @ u_hat)
+    ov = float(origin @ v_hat)
+    ow = float(origin @ n_hat)
+    chunk = _chunk_pts()
+    us: list[np.ndarray] = []
+    vs: list[np.ndarray] = []
+    ws: list[np.ndarray] = []
+    cs: list[np.ndarray] = []
+    for s in range(0, len(points), chunk):
+        c = points[s:s + chunk]
+        w = c @ n_hat; w -= ow
+        m = (w >= w_min) & (w <= w_max)
+        v = c @ v_hat; v -= ov
+        if v_clip is not None:
+            m &= (v >= v_clip[0]) & (v <= v_clip[1])
+        ws.append(w[m].astype(np.float32)); del w
+        vs.append(v[m].astype(np.float32)); del v
+        u = c @ u_hat; u -= ou
+        us.append(u[m].astype(np.float32)); del u
+        if colors is not None:
+            cs.append(colors[s:s + chunk][m])
+    if not us:
+        empty = np.empty(0, dtype=np.float32)
+        return empty, empty.copy(), empty.copy(), None
+    u_f = us[0] if len(us) == 1 else np.concatenate(us)
+    v_f = vs[0] if len(vs) == 1 else np.concatenate(vs)
+    w_f = ws[0] if len(ws) == 1 else np.concatenate(ws)
+    c_f = None
+    if colors is not None:
+        c_f = cs[0] if len(cs) == 1 else np.concatenate(cs)
+    return u_f, v_f, w_f, c_f
 
 
 def _compute_grid_bounds(
@@ -123,6 +220,7 @@ def generate_xray(
     n_voxel_layers: int = 64,
     padding_m: float = 0.0,
     clip_percentile: float = 0.001,
+    v_clip: tuple[float, float] | None = None,
 ) -> tuple[Image.Image, float, float, float, float]:
     """
     Generate an X-ray orthographic image from a point cloud projection.
@@ -138,6 +236,8 @@ def generate_xray(
                         For facades: -slab_depth/2 .. +slab_depth/2
                         For plans:   z_bottom .. z_top
         n_voxel_layers: number of depth voxel layers for accumulation
+        v_clip        : optional (v_min, v_max) filter on the in-plane vertical
+                        coordinate (drops outliers without copying the cloud)
 
     Returns:
         img           : PIL Image, mode='L', 8-bit greyscale
@@ -149,13 +249,10 @@ def generate_xray(
     Raises:
         ValueError if no points are found in the slab.
     """
-    u, v, w = project_to_plane(points, origin, u_hat, v_hat, n_hat)
-
-    # --- Slab filter ---
-    mask = (w >= w_min) & (w <= w_max)
-    u_f = u[mask]
-    v_f = v[mask]
-    w_f = w[mask]
+    # --- Chunked project + slab filter (RAM-bounded, see _project_filter) ---
+    u_f, v_f, w_f, _ = _project_filter(
+        points, None, origin, u_hat, v_hat, n_hat, w_min, w_max, v_clip
+    )
 
     if len(u_f) == 0:
         raise ValueError(
@@ -168,32 +265,34 @@ def generate_xray(
         u_f, v_f, cell_size, clip_percentile, padding_m
     )
 
-    # --- Pixel indices for each filtered point ---
-    col_idx, row_idx = _project_to_pixels(
-        u_f, v_f, u_min, v_min, cell_size, n_cols, n_rows
-    )
-
-    # --- Voxel layer index ---
-    depth_range = w_max - w_min
-    if depth_range < 1e-9:
-        layer_idx = np.zeros(len(w_f), dtype=np.int32)
-    else:
-        layer_idx = np.clip(
-            ((w_f - w_min) / depth_range * n_voxel_layers).astype(np.int32),
-            0, n_voxel_layers - 1,
-        )
-
-    # --- Vectorised voxel accumulation ---
-    # Encode each point as a unique 3D voxel integer:
+    # --- Vectorised voxel accumulation, chunked ---
+    # Encode each point as a unique 3D voxel integer
     #   vox = (row * n_cols + col) * n_voxel_layers + layer
-    flat_2d = row_idx.astype(np.int64) * n_cols + col_idx.astype(np.int64)
-    vox_3d  = flat_2d * np.int64(n_voxel_layers) + layer_idx.astype(np.int64)
-
-    # Deduplicate: each voxel counted at most once regardless of point density
-    unique_3d = np.unique(vox_3d)
+    # and deduplicate per chunk (each voxel counted at most once regardless of
+    # point density); the final np.unique merges the per-chunk unique sets, so
+    # the int64 index transients never span the whole filtered cloud.
+    depth_range = w_max - w_min
+    chunk = _chunk_pts()
+    uniq_parts: list[np.ndarray] = []
+    for s in range(0, len(u_f), chunk):
+        col_idx, row_idx = _project_to_pixels(
+            u_f[s:s + chunk], v_f[s:s + chunk],
+            u_min, v_min, cell_size, n_cols, n_rows,
+        )
+        vox = row_idx.astype(np.int64) * n_cols + col_idx
+        vox *= n_voxel_layers
+        if depth_range >= 1e-9:
+            vox += np.clip(
+                ((w_f[s:s + chunk] - w_min) / depth_range * n_voxel_layers)
+                .astype(np.int64),
+                0, n_voxel_layers - 1,
+            )
+        uniq_parts.append(np.unique(vox))
+    unique_3d = (uniq_parts[0] if len(uniq_parts) == 1
+                 else np.unique(np.concatenate(uniq_parts)))
 
     # 2D cell index for each unique voxel
-    unique_2d = (unique_3d // n_voxel_layers).astype(np.int64)
+    unique_2d = unique_3d // n_voxel_layers
 
     # Count occupied voxel layers per 2D cell
     accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
@@ -248,12 +347,13 @@ def render_side_view(
     y_min  = float(points[:, 1].min())
     y_max  = float(points[:, 1].max())
     # Clip Z to 99.99th percentile to exclude outlier points (birds, scanner targets)
-    # that would otherwise create large empty areas above the building.
+    # that would otherwise create large empty areas above the building. Passed as
+    # a v_clip filter instead of copying the (multi-GB) cloud.
     z_lo = float(np.quantile(points[:, 2], 0.0001))
     z_hi = float(np.quantile(points[:, 2], 0.9999))
-    pts  = points[(points[:, 2] >= z_lo) & (points[:, 2] <= z_hi)]
     img, u_min, u_max, v_min, v_max = generate_xray(
-        pts, origin, u_hat, v_hat, n_hat, cell_size, y_min, y_max, n_voxel_layers
+        points, origin, u_hat, v_hat, n_hat, cell_size, y_min, y_max,
+        n_voxel_layers, v_clip=(z_lo, z_hi),
     )
     return img, u_min, u_max, v_min, v_max
 
@@ -397,13 +497,10 @@ def generate_surface(
         u_min, u_max, v_min, v_max : image extents in metres
         cell_size  : the effective pixel size used (may be coarser if auto_cell)
     """
-    u, v, w = project_to_plane(points, origin, u_hat, v_hat, n_hat)
-
-    mask = (w >= w_min) & (w <= w_max)
-    u_f = u[mask]
-    v_f = v[mask]
-    w_f = w[mask]
-    c_f = colors[mask] if colors is not None else None
+    # Chunked project + slab filter (RAM-bounded, see _project_filter)
+    u_f, v_f, w_f, c_f = _project_filter(
+        points, colors, origin, u_hat, v_hat, n_hat, w_min, w_max
+    )
 
     if len(u_f) == 0:
         raise ValueError(
@@ -418,26 +515,34 @@ def generate_surface(
         u_f, v_f, cell_size, clip_percentile, padding_m
     )
 
-    col_idx, row_idx = _project_to_pixels(
-        u_f, v_f, u_min, v_min, cell_size, n_cols, n_rows
-    )
-    flat_idx = row_idx.astype(np.int64) * n_cols + col_idx.astype(np.int64)
+    # Depth buffer, chunked: pass 1 keeps the max w per pixel; pass 2 assigns
+    # the colour of each pixel's winner (any point equal to the stored max —
+    # exact float32 comparison, since maximum.at stored these same values).
+    # Empty pixels keep depth = -inf so they never win a splat or hole-fill.
+    chunk = _chunk_pts()
+    depth = np.full(n_rows * n_cols, -np.inf, dtype=np.float32)
+    for s in range(0, len(u_f), chunk):
+        col_idx, row_idx = _project_to_pixels(
+            u_f[s:s + chunk], v_f[s:s + chunk],
+            u_min, v_min, cell_size, n_cols, n_rows,
+        )
+        flat_idx = row_idx.astype(np.int64) * n_cols + col_idx
+        np.maximum.at(depth, flat_idx, w_f[s:s + chunk])
 
-    # Depth buffer: find the frontmost (max-w) point per pixel using maximum.at
-    depth = np.full(n_rows * n_cols, -np.inf, dtype=np.float64)
-    np.maximum.at(depth, flat_idx, w_f)
-
-    # Winner mask: each point that equals the max w at its pixel
-    winner_mask = w_f == depth[flat_idx]
-
-    # Fallback to mid-grey when the cloud has no RGB data
-    rgb_f = c_f if c_f is not None else np.full((len(w_f), 3), 128, dtype=np.uint8)
-
-    # Per-pixel depth buffer (max w) and winner colour.  Empty pixels keep
-    # depth = -inf so they never win a splat or hole-fill comparison.
-    pix_depth = depth.reshape(n_rows, n_cols)
     pix_rgb = np.zeros((n_rows * n_cols, 3), dtype=np.uint8)
-    pix_rgb[flat_idx[winner_mask]] = rgb_f[winner_mask]
+    for s in range(0, len(u_f), chunk):
+        col_idx, row_idx = _project_to_pixels(
+            u_f[s:s + chunk], v_f[s:s + chunk],
+            u_min, v_min, cell_size, n_cols, n_rows,
+        )
+        flat_idx = row_idx.astype(np.int64) * n_cols + col_idx
+        winner = w_f[s:s + chunk] == depth[flat_idx]
+        if c_f is not None:
+            pix_rgb[flat_idx[winner]] = c_f[s:s + chunk][winner]
+        else:
+            pix_rgb[flat_idx[winner]] = 128   # mid-grey when the cloud has no RGB
+
+    pix_depth = depth.reshape(n_rows, n_cols)
     pix_rgb = pix_rgb.reshape(n_rows, n_cols, 3)
 
     # Depth-aware splat: give each point a (point_size)² footprint, but a far
@@ -476,10 +581,11 @@ def overlay_section_cut(
 
     Creates a bold section-cut line effect for architectural cut sections.
     """
-    u, v, w = project_to_plane(points, origin, u_hat, v_hat, n_hat)
-    mask = np.abs(w) <= cut_half_width
-    u_c = u[mask]
-    v_c = v[mask]
+    # Only points within cut_half_width of the plane are kept (chunked filter).
+    u_c, v_c, _, _ = _project_filter(
+        points, None, origin, u_hat, v_hat, n_hat,
+        -cut_half_width, +cut_half_width,
+    )
     if len(u_c) == 0:
         return img
 

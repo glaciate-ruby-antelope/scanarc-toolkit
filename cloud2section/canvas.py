@@ -216,7 +216,11 @@ class FacadeItem(QGraphicsItem):
         if length < 1e-9:
             length = 1e-9
         u = d / length
-        n = np.array([-u[1], u[0]])  # 90° CCW = outward normal
+        # Outward normal = u_hat × ẑ = (uy, -ux), matching
+        # geometry.define_vertical_plane: positive w (w_front, camera side)
+        # is on THIS side of the line, so the rectangle and triangle show
+        # exactly the slab the CLI renders.
+        n = np.array([u[1], -u[0]])
         return u, n
 
     def _corners_scene(self):
