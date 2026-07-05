@@ -1245,11 +1245,19 @@ class MainWindow(QMainWindow):
         right_split.addWidget(params_box)
 
         # Initial proportions (all three remain freely resizable by dragging the
-        # handles between them): Clouds compact, Sections/Parameters share the rest.
+        # handles between them). Sections gets most of the growth on a taller
+        # window: it directly benefits from extra room (more facades/sections/
+        # plans visible without scrolling), whereas Parameters' content is a
+        # handful of fixed rows that stops getting more useful past roughly its
+        # own content height -- giving it an equal stretch share left visible
+        # dead space below the props form on any window taller than the two
+        # other blocks needed. It still gets a *small* share (not zero) so a
+        # section with 2+ clouds (an extra "Render from" row group) doesn't
+        # need its own scrollbar in a normally-sized window.
         right_split.setStretchFactor(0, 0)
-        right_split.setStretchFactor(1, 1)
+        right_split.setStretchFactor(1, 3)
         right_split.setStretchFactor(2, 1)
-        right_split.setSizes([160, 340, 340])
+        right_split.setSizes([160, 380, 340])
 
         h_split.addWidget(right_split)
         h_split.setStretchFactor(0, 1)

@@ -924,7 +924,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.9.4**
+Current: **0.9.5**
 
 ## Image margin (v0.4.0)
 
@@ -1054,9 +1054,19 @@ crash, just a less capable equivalent of the same action.
 - Cloud names in the Clouds list are no longer bold (still red when missing).
 - `self._tabs` and `right_split` both get an explicit `Expanding`/`Expanding`
   size policy, so the tab widget's outer bounds (tab bar included) are forced
-  to fill `h_split` exactly like the right panel does — meant to fix a
-  reported "step" where the Parameters block's bottom edge didn't line up
-  with the tab bar's.
+  to fill `h_split` exactly like the right panel does.
+- `right_split`'s stretch factors are **not** even across the three blocks
+  (`0` Clouds / `3` Sections / `1` Parameters, `setSizes([160, 380, 340])`
+  initial). Parameters' content is a handful of fixed rows that stops getting
+  more useful past roughly its own content height (with a "Render from" group
+  for 2+ clouds, ~340 px covers it without its own scrollbar) — giving it an
+  equal stretch share with Sections left a visibly growing gap of dead space
+  below the props form on any window taller than both blocks needed (reported
+  as a "step"/misaligned corner at the bottom of the Parameters block).
+  Sections' tree directly benefits from extra room (more facades/sections/
+  plans visible without scrolling), so it gets the majority of the growth
+  instead. A small share (`1`, not `0`) is still given to Parameters so it
+  isn't hard-pinned at its initial size regardless of window height.
 
 **`_OptSpinInt` step behavior around the floor/blank boundary** (motivated by
 `cut_point_size`, default 1, floor 0 = disable): pressing the down arrow used
