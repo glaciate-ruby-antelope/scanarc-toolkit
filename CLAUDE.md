@@ -578,11 +578,19 @@ MainWindow:
     Left: QTabWidget (tabs at bottom, South position)
       Tab 0 "Plans":              SideViewCanvas (XZ elevation X-ray)  ← default, leftmost
       Tab 1 "Facades & Sections": TopViewCanvas (XY top-down X-ray)
-    Right panel (min 320 px):
-      cloud name label (black) + separator bar
-      "Parameters" title + QScrollArea(QStackedWidget — props forms)
-      "Sections" title + QTreeWidget (roots ordered Plans, Facades, Sections)
-      Context buttons: [+Plan][-]  or  [+Facade][+Section][-]
+    Right: QSplitter(Vertical, min 320 px, children not collapsible) — three
+    independently resizable, bordered QGroupBox blocks, each user-draggable
+    against its neighbours (v0.9.2 restructure; previously a single fixed
+    QVBoxLayout with hardcoded stretch factors):
+      QGroupBox "Clouds"     — cloud rows + [Add point cloud] + [Generate preview]
+      QGroupBox "Sections"   — context buttons ABOVE the tree (was below, at the
+                               panel's very bottom, before this restructure):
+                               [+Plan][-]  or  [+Facade][+Section][-], then
+                               QTreeWidget (roots Plans, Facades, Sections — no
+                               longer bold, see _build_tree_roots)
+      QGroupBox "Parameters" — QScrollArea(_AutoStackedWidget — props forms),
+                               scrollbar only appears if the block is resized
+                               smaller than the current form's content
   StatusBar
 ```
 
@@ -612,15 +620,31 @@ changed — so a burst of edits (typing, dragging) collapses into one undo step.
 canvas + tree). `_restoring` guards against re-entrant snapshots. History resets
 on open/new (`_reset_undo`). Stack capped at 50.
 
-### Props panel formatting (v0.4.1)
+### Props panel formatting (v0.4.1; label alignment reworked v0.9.2)
 
-`_PropsBase` gives every row a fixed-width right-aligned label (`_mk_label` +
-`_finalize_labels`) and `_std_field()` makes inputs expand uniformly, so all
-fields align on both sides across the main form and the Overrides group. Spin
-boxes show 2 decimals (`_SPIN_DECIMALS`) except pixel size (`cell_size`, 3 dp so
-0.005 works). `QLocale.setDefault(QLocale.c())` forces "." as the decimal
-separator regardless of system locale. Override spins have an inline "X" clear
-button (`_add_clear_button`) that resets them to blank (= project default).
+`_PropsBase` gives every row a fixed-width **left**-aligned label (`_mk_label`)
+and `_std_field()` makes inputs expand uniformly, so all fields align on both
+sides across the main form and the Overrides group. The fixed width itself is
+no longer computed per props-widget instance — `_finalize_labels_shared`
+(called once from `_build_ui`, after all three props widgets exist) takes the
+widest label text across **all** of facade/section/plan props and applies that
+one width everywhere, so switching between the Facades & Sections tab's two
+pages (or to Plans) never shifts where input fields start — previously each
+widget's own `_finalize_labels()` sized its column independently, so e.g. plan
+props (shorter labels) had its fields start further left than section props
+("Depth in front:" is the longest label project-wide). Spin boxes show 2
+decimals (`_SPIN_DECIMALS`) except pixel size (`cell_size`, 3 dp so 0.005
+works). `QLocale.setDefault(QLocale.c())` forces "." as the decimal separator
+regardless of system locale. Override spins have an inline "X" clear button
+(`_add_clear_button`) that resets them to blank (= project default).
+
+`_AutoStackedWidget` (replaces a plain `QStackedWidget` for `_props_stack`)
+overrides `sizeHint`/`minimumSizeHint` to defer to `currentWidget()` instead of
+Qt's default (the max size hint over every page ever added) — otherwise a
+shorter page (facade/plan props) sat inside a QScrollArea sized for the
+tallest page (section props, more override fields) and showed dead space below
+its own content even at the panel's natural size, independent of how large the
+user had resized the Parameters block.
 
 The per-section override fields **"Slab depth"**, **"Depth layers"** and
 **"Pixel size"** were removed from the props forms. Legacy `slab_depth` migrates
@@ -642,7 +666,7 @@ Override fields differ by type (`FacadePropsWidget` branches on `sec_type`):
   front / full depth behind — so no depth controls are shown).
 - **Sections**: Depth in front (`w_front`), Depth behind (`w_back`), Render mode,
   and **Point size cut** (`cut_point_size`) — the pixel width of the bold black
-  cut line (points within `cut_half_width` of the cut plane); blank = default 3,
+  cut line (points within `cut_half_width` of the cut plane); blank = default 1,
   **explicit `0` disables the cut-line overlay entirely** (skipped in
   `cli._process_vertical`: `if apply_cut_overlay and cut_point_size > 0`). `0` is
   a real, enterable value here, not the blank sentinel — see `_OptSpinInt` below.
@@ -660,28 +684,36 @@ metres show e.g. `1.00 m`, pixel counts `3 px`.
 
 **Grey default-value placeholder.** While an override field is blank (no
 explicit value) and doesn't have focus, it displays the *effective* default —
-e.g. `2.00 m`, `3 px`, `1 px` (the last read live from the project's
-`point_size`, threaded through `_load_props` → `load(..., proj_point_size=…)`)
-— in grey via a swapped `QPalette` (`_OptBlankMixin._ghost_palette`), so the
-value that will actually be used is visible without you having to remember it.
-It's display-only, never a real/selectable value: clicking into the field
-blanks it to a plain empty box ready for typing (`focusInEvent`); leaving it
-without typing anything restores the grey default (`focusOutEvent`). Typing a
-real value, or clearing an existing one back to blank (the "✕" button or
-emptying the text), both go through the same `_refresh_display()` so the
-visual state can never drift from `_blank`. (Focused-but-blank shows a single
-space, not an empty `specialValueText` — Qt falls through to painting the raw
-sentinel number, e.g. `-99999.00`, when `specialValueText` is `""`.)
+e.g. `2.00 m`, `0.00 m`, `1 px` — in grey via a swapped `QPalette`
+(`_OptBlankMixin._ghost_palette`), so the value that will actually be used is
+visible without you having to remember it. It's display-only, never a
+real/selectable value: clicking into the field blanks it to a plain empty box
+ready for typing (`focusInEvent`); leaving it without typing anything restores
+the grey default (`focusOutEvent`). Typing a real value, or clearing an
+existing one back to blank (the "✕" button or emptying the text), both go
+through the same `_refresh_display()` so the visual state can never drift from
+`_blank`. (Focused-but-blank shows a single space, not an empty
+`specialValueText` — Qt falls through to painting the raw sentinel number, e.g.
+`-99999.00`, when `specialValueText` is `""`.) `set_default_hint(text, value=…)`
+takes both the display string and the raw number (used by `stepBy` below);
+callers that only need the text can omit `value`.
+
+**Arrow keys/spin buttons on a blank field step from the shown default, not the
+sentinel.** `_OptBlankMixin.stepBy` seeds the real value to `_default_value`
+(passed to `set_default_hint`) before calling the base implementation, when
+currently blank — otherwise pressing the down arrow on a field showing e.g.
+grey `1 px` was a no-op (already at `minimum()`), instead of the expected
+"start from 1 and go down".
 
 **`_OptSpinInt`'s blank sentinel is `minimum - 1`, not a hardcoded `0`** —
 `_OptSpinInt(suffix, minimum=1)` so `minimum` itself is always a legitimate,
 enterable value. Point size fields keep the old default (`minimum=1` →
 sentinel `0`, unchanged). `cutsize_spin` is constructed with `minimum=0` (→
 sentinel `-1`) specifically so a user can type literal `0` to disable the cut
-overlay, distinct from leaving the field blank (→ default 3).
+overlay, distinct from leaving the field blank (→ default 1).
 
-`PlanPropsWidget` connects **`render_combo` and `psize_spin` to `changed`** — they
-were previously unconnected, so a plan's render-mode / point-size change never
+`PlanPropsWidget` connects **`render_combo`** to `changed` — it was previously
+unconnected, so a plan's render-mode change never
 marked the project dirty and was lost on save (facade/section forms always had
 these connections).
 
@@ -892,7 +924,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.9.2**
+Current: **0.9.3**
 
 ## Image margin (v0.4.0)
 

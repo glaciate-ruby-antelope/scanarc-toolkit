@@ -344,7 +344,7 @@ def _process_vertical(
     output_dir: Path,
     padding_m: float = 0.0,
     apply_cut_overlay: bool = False,
-    cut_point_size: int = 3,
+    cut_point_size: int = 1,
     source: np.ndarray | None = None,
 ) -> dict:
     """
@@ -609,9 +609,9 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
             if sec_type == "section":
                 kw["apply_cut_overlay"] = True
                 # Explicit 0 disables the cut overlay entirely -- must not
-                # fall back to the default 3 the way `or` would (0 is falsy).
+                # fall back to the default the way `or` would (0 is falsy).
                 kw["cut_point_size"] = (
-                    sec.cut_point_size if sec.cut_point_size is not None else 3
+                    sec.cut_point_size if sec.cut_point_size is not None else 1
                 )
             jobs_list.append((_run_vertical_job, kw, sec.name))
 

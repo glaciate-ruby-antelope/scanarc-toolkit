@@ -25,7 +25,7 @@ from PyQt6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFormLayout,
-    QFrame, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+    QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSpinBox, QSplitter, QStackedWidget, QStatusBar, QStyle, QTabWidget,
     QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -340,6 +340,7 @@ class _OptBlankMixin:
         self._blank = True
         self._suffix = suffix
         self._default_hint = ""
+        self._default_value = None
         self._normal_palette = self.palette()
         self._ghost_palette = QPalette(self._normal_palette)
         self._ghost_palette.setColor(QPalette.ColorRole.Text, QColor(160, 160, 160))
@@ -378,9 +379,22 @@ class _OptBlankMixin:
         super().focusOutEvent(event)
         self._refresh_display()
 
-    def set_default_hint(self, text: str):
-        """Update the placeholder text shown while blank & unfocused."""
+    def stepBy(self, steps):
+        # Blank fields sit at the sentinel (self.minimum()), well below any
+        # real value, so an arrow-key/spin-button press while blank used to
+        # step from there (effectively a no-op going down, or landing far
+        # from anything sensible going up) instead of from the default value
+        # actually shown. Seed the real value first so the step lands right
+        # next to the displayed default, same as if the user had typed it.
+        if self._blank and self._default_value is not None:
+            self.setValue(self._coerce(self._default_value))
+        super().stepBy(steps)
+
+    def set_default_hint(self, text: str, value=None):
+        """Update the placeholder text (and, for stepBy, the raw default
+        value) shown while blank & unfocused."""
         self._default_hint = text
+        self._default_value = value
         self._refresh_display()
 
     def set_value_or_blank(self, v):
@@ -559,9 +573,15 @@ class AboutDialog(QDialog):
 # ── Properties widgets (no Delete button — handled by toolbar "-") ─────────────
 
 class _PropsBase(QWidget):
-    """Shared base: fixed-width right-aligned labels so every field column starts
+    """Shared base: fixed-width left-aligned labels so every field column starts
     at the same x and (with expanding fields) ends at the same x — fields match
-    visually across both the main form and the Overrides group."""
+    visually across both the main form and the Overrides group.
+
+    The fixed width itself is finalized *across* all props widgets (facade,
+    section, plan), not per instance -- see `_finalize_labels_shared` -- so
+    input fields start at the same x whichever page is showing, not just
+    within one page's own two forms.
+    """
     changed = pyqtSignal()
 
     def __init__(self, parent=None):
@@ -570,15 +590,20 @@ class _PropsBase(QWidget):
 
     def _mk_label(self, text: str) -> QLabel:
         lbl = QLabel(text)
-        lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._row_labels.append(lbl)
         return lbl
 
-    def _finalize_labels(self):
-        fm = self.fontMetrics()
-        w = max((fm.horizontalAdvance(l.text()) for l in self._row_labels), default=0) + 8
-        for l in self._row_labels:
-            l.setFixedWidth(w)
+
+def _finalize_labels_shared(widgets: "list[_PropsBase]"):
+    """Fix every label in every given props widget to one shared column width
+    (the widest label text across all of them), so switching between the
+    facade/section/plan pages never shifts where the input fields start."""
+    fm = widgets[0].fontMetrics()
+    labels = [l for w in widgets for l in w._row_labels]
+    width = max((fm.horizontalAdvance(l.text()) for l in labels), default=0) + 8
+    for l in labels:
+        l.setFixedWidth(width)
 
 
 def _make_form() -> QFormLayout:
@@ -693,12 +718,12 @@ class FacadePropsWidget(_PropsBase):
         self.cutsize_spin.setToolTip(
             "Point size of the bold black cut line — pixel width of each point\n"
             "that intersects the cutting plane (TOML: cut_point_size).\n"
-            "Blank = default 3. Set to 0 to disable the cut-line overlay.")
+            "Blank = default 1. Set to 0 to disable the cut-line overlay.")
 
         if sec_type == "section":
-            self.w_front_spin.set_default_hint("2.00 m")
-            self.w_back_spin.set_default_hint("0.00 m")
-        self.cutsize_spin.set_default_hint("3 px")
+            self.w_front_spin.set_default_hint("2.00 m", value=2.0)
+            self.w_back_spin.set_default_hint("0.00 m", value=0.0)
+        self.cutsize_spin.set_default_hint("1 px", value=1)
 
         # Facades render with the default depth slab (1 m front / full depth
         # behind) — only sections expose the front/behind depth controls and the
@@ -711,7 +736,8 @@ class FacadePropsWidget(_PropsBase):
         gf.addRow(self._mk_label("Render mode:"), self.render_combo)
         if sec_type == "section":
             gf.addRow(self._mk_label("Point size cut:"), self.cutsize_spin)
-        self._finalize_labels()
+        # Label column width is finalized once, across all props widgets --
+        # see _finalize_labels_shared, called from MainWindow._build_ui.
 
         self.cloud_row = _CloudCheckRow(self.changed.emit)
 
@@ -797,7 +823,8 @@ class PlanPropsWidget(_PropsBase):
         gf.addRow(self._mk_label("Render mode:"), self.render_combo)
         # Surface-render point size is no longer a field here: it's auto-derived
         # per source cloud from point density (see projection.generate_surface).
-        self._finalize_labels()
+        # Label column width is finalized once, across all props widgets --
+        # see _finalize_labels_shared, called from MainWindow._build_ui.
 
         self.cloud_row = _CloudCheckRow(self.changed.emit)
 
@@ -841,12 +868,29 @@ class PlanPropsWidget(_PropsBase):
 
 # ── Main window ────────────────────────────────────────────────────────────────
 
-def _section_title(text: str) -> QLabel:
-    lbl = QLabel(text)
-    f = lbl.font(); f.setBold(True); f.setPointSize(f.pointSize() + 1)
-    lbl.setFont(f)
-    lbl.setContentsMargins(0, 4, 0, 2)
-    return lbl
+class _AutoStackedWidget(QStackedWidget):
+    """QStackedWidget sized to the CURRENT page only.
+
+    Qt's QStackedLayout defaults to a size hint that's the max over every
+    page ever added, so switching to a shorter page (e.g. facade/plan props,
+    which have fewer fields than section props) left dead space below it
+    inside the scroll area — the page itself didn't get any shorter as far as
+    layout was concerned. Overriding sizeHint/minimumSizeHint to defer to
+    `currentWidget()`, and nudging layout on every page switch, makes the
+    surrounding QScrollArea track whatever's actually showing.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.currentChanged.connect(lambda _i: self.updateGeometry())
+
+    def sizeHint(self):
+        w = self.currentWidget()
+        return w.sizeHint() if w is not None else super().sizeHint()
+
+    def minimumSizeHint(self):
+        w = self.currentWidget()
+        return w.minimumSizeHint() if w is not None else super().minimumSizeHint()
 
 
 class _SectionTree(QTreeWidget):
@@ -1038,71 +1082,40 @@ class MainWindow(QMainWindow):
         self._top_canvas.facade_draw_requested.connect(self._on_facade_drawn)
         self._side_canvas.plan_draw_requested.connect(self._on_plan_drawn)
 
-        # ── RIGHT panel ────────────────────────────────────────────────────────
-        right = QWidget()
-        right.setMinimumWidth(320)
-        right_lay = QVBoxLayout(right)
-        right_lay.setContentsMargins(4, 4, 4, 4)
-        right_lay.setSpacing(4)
+        # ── RIGHT panel: Clouds / Sections / Parameters, each its own bordered,
+        # independently resizable block (vertical splitter) ───────────────────
+        right_split = QSplitter(Qt.Orientation.Vertical)
+        right_split.setMinimumWidth(320)
+        right_split.setChildrenCollapsible(False)
 
-        # ── Clouds panel ────────────────────────────────────────────────────────
-        right_lay.addWidget(_section_title("Clouds"))
+        # ── Clouds block ────────────────────────────────────────────────────────
+        clouds_box = QGroupBox("Clouds")
+        clouds_lay = QVBoxLayout(clouds_box)
+        clouds_lay.setContentsMargins(6, 10, 6, 6)
+        clouds_lay.setSpacing(4)
         # One row per cloud (name · point count · remove), rebuilt from state.
         self._cloud_list_widget = QWidget()
         self._cloud_list_lay = QVBoxLayout(self._cloud_list_widget)
         self._cloud_list_lay.setContentsMargins(0, 0, 0, 0)
         self._cloud_list_lay.setSpacing(2)
-        right_lay.addWidget(self._cloud_list_widget)
+        clouds_lay.addWidget(self._cloud_list_widget)
         add_cloud_btn = QPushButton("Add point cloud")
         add_cloud_btn.clicked.connect(self._open_cloud_file)
-        right_lay.addWidget(add_cloud_btn)
+        clouds_lay.addWidget(add_cloud_btn)
         # Preview is only (re)computed on demand — adding a cloud never reads it.
         self._gen_preview_btn = QPushButton("Generate preview")
         self._gen_preview_btn.clicked.connect(self._regenerate_preview)
         self._gen_preview_btn.setEnabled(False)
-        right_lay.addWidget(self._gen_preview_btn)
+        clouds_lay.addWidget(self._gen_preview_btn)
+        clouds_lay.addStretch(1)   # keep rows pinned to the top if given extra height
+        right_split.addWidget(clouds_box)
 
-        # Separator bar between the clouds panel and the parameters.
-        cloud_sep = QFrame()
-        cloud_sep.setFrameShape(QFrame.Shape.HLine)
-        cloud_sep.setFrameShadow(QFrame.Shadow.Sunken)
-        right_lay.addWidget(cloud_sep)
+        # ── Sections block: add/delete buttons ABOVE the tree, then the tree ────
+        sections_box = QGroupBox("Sections")
+        sections_lay = QVBoxLayout(sections_box)
+        sections_lay.setContentsMargins(6, 10, 6, 6)
+        sections_lay.setSpacing(4)
 
-        # ── Parameters section
-        right_lay.addWidget(_section_title("Parameters"))
-        self._props_stack = QStackedWidget()
-        placeholder = QLabel("Select a section\nor draw one on the canvas.")
-        placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        placeholder.setStyleSheet("color: grey;")
-        self._props_stack.addWidget(placeholder)            # 0
-        self._facade_props  = FacadePropsWidget("facade")  # 1
-        self._section_props = FacadePropsWidget("section") # 2
-        self._plan_props    = PlanPropsWidget()             # 3
-        for w in (self._facade_props, self._section_props, self._plan_props):
-            self._props_stack.addWidget(w)
-
-        self._facade_props.changed.connect(lambda: self._on_props_changed("facade"))
-        self._section_props.changed.connect(lambda: self._on_props_changed("section"))
-        self._plan_props.changed.connect(lambda: self._on_props_changed("plan"))
-
-        params_scroll = QScrollArea()
-        params_scroll.setWidgetResizable(True)
-        params_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        params_scroll.setWidget(self._props_stack)
-        right_lay.addWidget(params_scroll, stretch=2)
-
-        # ── Sections section
-        right_lay.addWidget(_section_title("Sections"))
-        self._tree = _SectionTree()
-        self._tree.setHeaderHidden(True)
-        self._tree.currentItemChanged.connect(self._on_tree_select)
-        self._tree.itemDoubleClicked.connect(self._on_tree_double_click)
-        self._tree.reordered.connect(self._on_tree_reordered)
-        right_lay.addWidget(self._tree, stretch=3)
-        self._tree_roots: dict[str, QTreeWidgetItem] = {}
-        self._build_tree_roots()
-
-        # ── Context add/delete buttons (toggle on tab change)
         self._btn_facade_grp = QWidget()
         fg = QHBoxLayout(self._btn_facade_grp); fg.setContentsMargins(0,0,0,0); fg.setSpacing(3)
         self._btn_add_facade  = QPushButton("+ Facade");  self._btn_add_facade.setFixedHeight(26)
@@ -1124,10 +1137,59 @@ class MainWindow(QMainWindow):
         self._btn_del_plan.clicked.connect(self._delete_selected_item)
         self._btn_plan_grp.setVisible(False)
 
-        right_lay.addWidget(self._btn_facade_grp)
-        right_lay.addWidget(self._btn_plan_grp)
+        sections_lay.addWidget(self._btn_facade_grp)
+        sections_lay.addWidget(self._btn_plan_grp)
 
-        h_split.addWidget(right)
+        self._tree = _SectionTree()
+        self._tree.setHeaderHidden(True)
+        self._tree.currentItemChanged.connect(self._on_tree_select)
+        self._tree.itemDoubleClicked.connect(self._on_tree_double_click)
+        self._tree.reordered.connect(self._on_tree_reordered)
+        sections_lay.addWidget(self._tree, stretch=1)
+        self._tree_roots: dict[str, QTreeWidgetItem] = {}
+        self._build_tree_roots()
+
+        right_split.addWidget(sections_box)
+
+        # ── Parameters block ─────────────────────────────────────────────────
+        params_box = QGroupBox("Parameters")
+        params_box_lay = QVBoxLayout(params_box)
+        params_box_lay.setContentsMargins(6, 10, 6, 6)
+
+        self._props_stack = _AutoStackedWidget()
+        placeholder = QLabel("Select a section\nor draw one on the canvas.")
+        placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        placeholder.setStyleSheet("color: grey;")
+        self._props_stack.addWidget(placeholder)            # 0
+        self._facade_props  = FacadePropsWidget("facade")  # 1
+        self._section_props = FacadePropsWidget("section") # 2
+        self._plan_props    = PlanPropsWidget()             # 3
+        for w in (self._facade_props, self._section_props, self._plan_props):
+            self._props_stack.addWidget(w)
+        # Shared label column width across all three forms, not per-widget, so
+        # input fields start at the same x on every page (see _mk_label).
+        _finalize_labels_shared([self._facade_props, self._section_props, self._plan_props])
+
+        self._facade_props.changed.connect(lambda: self._on_props_changed("facade"))
+        self._section_props.changed.connect(lambda: self._on_props_changed("section"))
+        self._plan_props.changed.connect(lambda: self._on_props_changed("plan"))
+
+        params_scroll = QScrollArea()
+        params_scroll.setWidgetResizable(True)
+        params_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        params_scroll.setWidget(self._props_stack)
+        params_box_lay.addWidget(params_scroll)
+
+        right_split.addWidget(params_box)
+
+        # Initial proportions (all three remain freely resizable by dragging the
+        # handles between them): Clouds compact, Sections/Parameters share the rest.
+        right_split.setStretchFactor(0, 0)
+        right_split.setStretchFactor(1, 1)
+        right_split.setStretchFactor(2, 1)
+        right_split.setSizes([160, 340, 340])
+
+        h_split.addWidget(right_split)
         h_split.setStretchFactor(0, 1)
         h_split.setStretchFactor(1, 0)
         h_split.setSizes([1020, 340])
@@ -1169,7 +1231,6 @@ class MainWindow(QMainWindow):
             item.setExpanded(True)
             # Roots are drop targets (append to category) but not draggable.
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled)
-            f = item.font(0); f.setBold(True); item.setFont(0, f)
             self._tree_roots[key] = item
         self._block_tree_signals = False
 
