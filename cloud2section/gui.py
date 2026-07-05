@@ -25,7 +25,7 @@ from PyQt6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFormLayout,
-    QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+    QAbstractSpinBox, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSpinBox, QSplitter, QStackedWidget, QStatusBar, QStyle, QTabWidget,
     QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -390,6 +390,20 @@ class _OptBlankMixin:
             self.setValue(self._coerce(self._default_value))
         super().stepBy(steps)
 
+    def stepEnabled(self):
+        # Qt's default stepEnabled() disables the down arrow/key whenever
+        # value() == minimum() -- which is exactly the blank state (the
+        # sentinel IS the minimum), so a blank field could only ever be
+        # stepped UP, never down, until something else (typing) unblanked it.
+        # Force down-enabled while blank so stepBy above actually gets a
+        # chance to run and seed the real value.
+        flags = QAbstractSpinBox.StepEnabledFlag.StepNone
+        if self.value() < self.maximum():
+            flags |= QAbstractSpinBox.StepEnabledFlag.StepUpEnabled
+        if self._blank or self.value() > self.minimum():
+            flags |= QAbstractSpinBox.StepEnabledFlag.StepDownEnabled
+        return flags
+
     def set_default_hint(self, text: str, value=None):
         """Update the placeholder text (and, for stepBy, the raw default
         value) shown while blank & unfocused."""
@@ -430,11 +444,33 @@ class _OptSpinInt(_OptBlankMixin, QSpinBox):
 
     def __init__(self, suffix="", parent=None, minimum=1):
         super().__init__(parent)
-        # `minimum - 1` is the blank sentinel, so `minimum` itself is always a
-        # real, enterable value (e.g. cut_point_size needs 0 to be real, to
-        # mean "disabled", so it's constructed with minimum=0 -> sentinel -1).
+        # `minimum - 1` is the blank sentinel, so `minimum` itself (`_floor`)
+        # is always a real, enterable value (e.g. cut_point_size needs 0 to be
+        # real, to mean "disabled", so it's constructed with minimum=0 ->
+        # sentinel -1). `_floor` is the lowest value a *user-driven* step can
+        # ever reach; only `set_value_or_blank(None)` (the "X" clear button)
+        # can put the field at the sentinel.
+        self._floor = minimum
         self.setRange(minimum - 1, 9999)
         self._init_blank(suffix)
+
+    def stepBy(self, steps):
+        super().stepBy(steps)   # _OptBlankMixin: seeds from the default if blank
+        if self.value() < self._floor:
+            # Never let stepping walk past the floor into the sentinel -- e.g.
+            # pressing down at 0 must stay at 0, not silently re-blank the field.
+            self.setValue(self._floor)
+
+    def stepEnabled(self):
+        # Overrides _OptBlankMixin's version to gate on _floor instead of
+        # minimum() -- minimum() is the sentinel (_floor - 1), which must stay
+        # reachable only via the "X" clear button, never via stepping down.
+        flags = QAbstractSpinBox.StepEnabledFlag.StepNone
+        if self.value() < self.maximum():
+            flags |= QAbstractSpinBox.StepEnabledFlag.StepUpEnabled
+        if self._blank or self.value() > self._floor:
+            flags |= QAbstractSpinBox.StepEnabledFlag.StepDownEnabled
+        return flags
 
 
 class _OptCombo(QComboBox):
@@ -691,7 +727,7 @@ class FacadePropsWidget(_PropsBase):
         form.addRow(self._mk_label("P1:"), p1_row)
         form.addRow(self._mk_label("P2:"), p2_row)
 
-        grp = QGroupBox("Overrides (blank = project default)")
+        grp = QGroupBox()
         gf = _make_form(); grp.setLayout(gf)
         self.w_front_spin = _std_field(_OptSpin("m"))
         self.w_back_spin  = _std_field(_OptSpin("m"))
@@ -814,7 +850,7 @@ class PlanPropsWidget(_PropsBase):
         form.addRow(self._mk_label("Floor Z:"),   self.z_bottom)
         form.addRow(self._mk_label("Ceiling Z:"), self.z_top)
 
-        grp = QGroupBox("Overrides (blank = project default)")
+        grp = QGroupBox()
         gf = _make_form(); grp.setLayout(gf)
         self.render_combo = _std_field(_OptCombo(_RENDER_MODES))
         self.render_combo.setToolTip(
@@ -868,6 +904,13 @@ class PlanPropsWidget(_PropsBase):
 
 # ── Main window ────────────────────────────────────────────────────────────────
 
+def _bold_group_title(box: QGroupBox):
+    """Bold just the title text of a top-level right-panel block (Clouds,
+    Sections, Parameters) -- scoped to ::title so nested group boxes
+    (Overrides, Render from) don't inherit it."""
+    box.setStyleSheet("QGroupBox::title { font-weight: bold; }")
+
+
 class _AutoStackedWidget(QStackedWidget):
     """QStackedWidget sized to the CURRENT page only.
 
@@ -909,7 +952,9 @@ class _SectionTree(QTreeWidget):
         self.setAcceptDrops(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.setDropIndicatorShown(True)
-        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        # Ctrl/Shift-click multi-select (generate/delete act on the whole
+        # selection; the props panel only shows for exactly one selected item).
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
 
     def dropEvent(self, event):
         event.ignore()  # never let Qt mutate the tree; we move state ourselves
@@ -1069,6 +1114,11 @@ class MainWindow(QMainWindow):
         # ── CENTRE: tab widget with canvases (tabs at bottom) ──────────────────
         self._tabs = QTabWidget()
         self._tabs.setTabPosition(QTabWidget.TabPosition.South)
+        # Force-fill the full h_split height (same as the right panel), so the
+        # tab bar's bottom edge lines up with the right panel's bottom edge
+        # instead of the tab widget sizing to its own content and leaving a
+        # gap the right panel doesn't have (a "step" at the bottom).
+        self._tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._top_canvas  = TopViewCanvas()
         self._side_canvas = SideViewCanvas()
         # Plans tab first (left) and the default selection.
@@ -1087,9 +1137,11 @@ class MainWindow(QMainWindow):
         right_split = QSplitter(Qt.Orientation.Vertical)
         right_split.setMinimumWidth(320)
         right_split.setChildrenCollapsible(False)
+        right_split.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         # ── Clouds block ────────────────────────────────────────────────────────
         clouds_box = QGroupBox("Clouds")
+        _bold_group_title(clouds_box)
         clouds_lay = QVBoxLayout(clouds_box)
         clouds_lay.setContentsMargins(6, 10, 6, 6)
         clouds_lay.setSpacing(4)
@@ -1112,6 +1164,7 @@ class MainWindow(QMainWindow):
 
         # ── Sections block: add/delete buttons ABOVE the tree, then the tree ────
         sections_box = QGroupBox("Sections")
+        _bold_group_title(sections_box)
         sections_lay = QVBoxLayout(sections_box)
         sections_lay.setContentsMargins(6, 10, 6, 6)
         sections_lay.setSpacing(4)
@@ -1125,7 +1178,7 @@ class MainWindow(QMainWindow):
         fg.addStretch(); fg.addWidget(self._btn_del_fs)
         self._btn_add_facade.clicked.connect(lambda: self._start_draw("facade"))
         self._btn_add_section.clicked.connect(lambda: self._start_draw("section"))
-        self._btn_del_fs.clicked.connect(self._delete_selected_item)
+        self._btn_del_fs.clicked.connect(self._delete_selected_items)
 
         self._btn_plan_grp = QWidget()
         pg = QHBoxLayout(self._btn_plan_grp); pg.setContentsMargins(0,0,0,0); pg.setSpacing(3)
@@ -1134,7 +1187,7 @@ class MainWindow(QMainWindow):
         pg.addWidget(self._btn_add_plan)
         pg.addStretch(); pg.addWidget(self._btn_del_plan)
         self._btn_add_plan.clicked.connect(lambda: self._start_draw("plan"))
-        self._btn_del_plan.clicked.connect(self._delete_selected_item)
+        self._btn_del_plan.clicked.connect(self._delete_selected_items)
         self._btn_plan_grp.setVisible(False)
 
         sections_lay.addWidget(self._btn_facade_grp)
@@ -1142,17 +1195,26 @@ class MainWindow(QMainWindow):
 
         self._tree = _SectionTree()
         self._tree.setHeaderHidden(True)
-        self._tree.currentItemChanged.connect(self._on_tree_select)
+        self._tree.itemSelectionChanged.connect(self._on_tree_selection_changed)
         self._tree.itemDoubleClicked.connect(self._on_tree_double_click)
         self._tree.reordered.connect(self._on_tree_reordered)
         sections_lay.addWidget(self._tree, stretch=1)
         self._tree_roots: dict[str, QTreeWidgetItem] = {}
         self._build_tree_roots()
 
+        self._btn_generate = QPushButton("Generate All")
+        self._btn_generate.setToolTip(
+            "No selection: generate every facade/section/plan.\n"
+            "One or more selected: generate only those."
+        )
+        self._btn_generate.clicked.connect(self._on_generate_button)
+        sections_lay.addWidget(self._btn_generate)
+
         right_split.addWidget(sections_box)
 
         # ── Parameters block ─────────────────────────────────────────────────
         params_box = QGroupBox("Parameters")
+        _bold_group_title(params_box)
         params_box_lay = QVBoxLayout(params_box)
         params_box_lay.setContentsMargins(6, 10, 6, 6)
 
@@ -1197,6 +1259,7 @@ class MainWindow(QMainWindow):
 
         # Sync the add/delete button group to the default (Plans) tab.
         self._on_tab_changed(self._tabs.currentIndex())
+        self._update_generate_button()
 
         self._proc: Optional[QProcess] = None
 
@@ -1254,20 +1317,45 @@ class MainWindow(QMainWindow):
         self._block_tree_signals = False
 
     def _tree_select_item(self, sec_type: str, index: int):
+        """Select exactly this item in the tree (clearing any multi-selection) —
+        used to sync the tree FROM a canvas click or a programmatic selection."""
         root = self._tree_roots.get(sec_type)
         if root and 0 <= index < root.childCount():
             self._block_tree_signals = True
+            self._tree.clearSelection()
             self._tree.setCurrentItem(root.child(index))
             self._block_tree_signals = False
 
-    def _on_tree_select(self, current, _prev):
-        if self._block_tree_signals or current is None:
+    def _selected_tree_keys(self) -> list[tuple[str, int]]:
+        """(sec_type, index) for every non-root item currently selected in the tree."""
+        keys = []
+        for it in self._tree.selectedItems():
+            data = it.data(0, Qt.ItemDataRole.UserRole)
+            if data and not str(data[0]).endswith("_root"):
+                keys.append((data[0], data[1]))
+        return keys
+
+    def _on_tree_selection_changed(self):
+        """Show props only for an exactly-one-item selection; 0 or 2+ selected
+        items show no props (nothing to edit unambiguously) — see _show_no_props."""
+        if self._block_tree_signals:
             return
-        data = current.data(0, Qt.ItemDataRole.UserRole)
-        if not data or str(data[0]).endswith("_root"):
-            return
-        sec_type, index = data
-        self._select_item(sec_type, index, from_tree=True)
+        keys = self._selected_tree_keys()
+        if len(keys) == 1:
+            sec_type, index = keys[0]
+            self._select_item(sec_type, index, from_tree=True)
+        else:
+            self._show_no_props()
+        self._update_generate_button()
+
+    def _show_no_props(self):
+        """Deselect on canvas and blank the props panel (0 or 2+ tree items selected)."""
+        self._selected_key = None
+        for item in self._canvas_items.values():
+            item.set_selected(False)
+        self._props_stack.setCurrentIndex(0)
+        self._gen_sel_act.setText("Process selected")
+        self._gen_sel_act.setEnabled(False)
 
     def _on_tree_double_click(self, item: QTreeWidgetItem, _col: int):
         if self._block_tree_signals:
@@ -1492,44 +1580,57 @@ class MainWindow(QMainWindow):
 
     # ── delete ────────────────────────────────────────────────────────────────
 
-    def _delete_selected_item(self):
-        if self._selected_key is None:
+    def _delete_selected_items(self):
+        """Delete every currently tree-selected facade/section/plan (ctrl/shift
+        multi-select aware; a single selection behaves exactly as before)."""
+        keys = self._selected_tree_keys()
+        if not keys:
             return
-        sec_type, index = self._selected_key
-        key_s = sec_type + "s"
-        items = self._state.get(key_s, [])
-        if not (0 <= index < len(items)):
-            return
-        name = items[index].get("name", "item")
+        if len(keys) == 1:
+            sec_type, index = keys[0]
+            items = self._state.get(sec_type + "s", [])
+            name = items[index].get("name", "item") if 0 <= index < len(items) else "item"
+            prompt = f"Delete '{name}'?"
+        else:
+            prompt = f"Delete {len(keys)} selected items?"
         if QMessageBox.question(
-            self, "Delete", f"Delete '{name}'?",
+            self, "Delete", prompt,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         ) != QMessageBox.StandardButton.Yes:
             return
-        items.pop(index)
 
-        canvas = self._top_canvas if sec_type != "plan" else self._side_canvas
-        ci = self._canvas_items.pop((sec_type, index), None)
-        if ci:
-            canvas.remove_item(ci)
+        # Group by type and delete each type's indices in descending order so
+        # removing one doesn't shift the meaning of the others still queued.
+        by_type: dict[str, list[int]] = {}
+        for sec_type, index in keys:
+            by_type.setdefault(sec_type, []).append(index)
 
-        new_items: dict = {}
-        for (st, idx), item in self._canvas_items.items():
-            if st == sec_type and idx > index:
-                new_items[(st, idx - 1)] = item
-            else:
-                new_items[(st, idx)] = item
-        self._canvas_items = new_items
+        for sec_type, indices in by_type.items():
+            items = self._state.get(sec_type + "s", [])
+            canvas = self._top_canvas if sec_type != "plan" else self._side_canvas
+            for index in sorted(set(indices), reverse=True):
+                if not (0 <= index < len(items)):
+                    continue
+                items.pop(index)
+                ci = self._canvas_items.pop((sec_type, index), None)
+                if ci:
+                    canvas.remove_item(ci)
+                new_items: dict = {}
+                for (st, idx), item in self._canvas_items.items():
+                    if st == sec_type and idx > index:
+                        new_items[(st, idx - 1)] = item
+                    else:
+                        new_items[(st, idx)] = item
+                self._canvas_items = new_items
 
-        self._selected_key = None
-        self._props_stack.setCurrentIndex(0)
-        self._gen_sel_act.setEnabled(False)
+        self._show_no_props()
         self._populate_tree()
+        self._update_generate_button()
         self._mark_dirty()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Delete and self._selected_key is not None:
-            self._delete_selected_item()
+        if event.key() == Qt.Key.Key_Delete and self._selected_tree_keys():
+            self._delete_selected_items()
         else:
             super().keyPressEvent(event)
 
@@ -1758,8 +1859,8 @@ class MainWindow(QMainWindow):
             hl = QHBoxLayout(row); hl.setContentsMargins(0, 0, 0, 0); hl.setSpacing(4)
             missing = not self._resolve_cloud_path(cloud).exists()
             nm = QLabel(cloud.get("name", ""))
-            nm.setStyleSheet("font-weight: bold;" +
-                             (" color: #c0392b;" if missing else ""))
+            if missing:
+                nm.setStyleSheet("color: #c0392b;")
             if missing:
                 nm.setToolTip(f"File not found:\n{self._resolve_cloud_path(cloud)}")
             cnt = QLabel(self._point_count_label(cloud))
@@ -2003,6 +2104,7 @@ class MainWindow(QMainWindow):
         self._tree.setEnabled(not generating)
         self._btn_facade_grp.setEnabled(not generating)
         self._btn_plan_grp.setEnabled(not generating)
+        self._btn_generate.setEnabled(not generating)
         self._gen_all_act.setEnabled(not generating)
         self._gen_sel_act.setEnabled(not generating and self._selected_key is not None)
         has_cloud = bool(self._state.get("clouds"))
@@ -2020,6 +2122,34 @@ class MainWindow(QMainWindow):
             name = items[idx].get("name", "")
             if name:
                 self._run_generate(["--only", name])
+
+    def _update_generate_button(self):
+        """Label the Sections-panel Generate button to match the tree selection."""
+        keys = self._selected_tree_keys()
+        if not keys:
+            self._btn_generate.setText("Generate All")
+        elif len(keys) == 1:
+            items = self._state.get(keys[0][0] + "s", [])
+            idx = keys[0][1]
+            name = items[idx].get("name", "") if 0 <= idx < len(items) else ""
+            self._btn_generate.setText(f"Generate '{name}'" if name else "Generate Selected")
+        else:
+            self._btn_generate.setText(f"Generate {len(keys)} Selected")
+
+    def _on_generate_button(self):
+        """No tree selection -> generate everything; one or more -> just those."""
+        keys = self._selected_tree_keys()
+        if not keys:
+            self._run_generate([])
+            return
+        extra: list[str] = []
+        for sec_type, index in keys:
+            items = self._state.get(sec_type + "s", [])
+            if 0 <= index < len(items):
+                name = items[index].get("name", "")
+                if name:
+                    extra += ["--only", name]
+        self._run_generate(extra)
 
     def _run_generate(self, extra: list[str]):
         if self._toml_path is None:

@@ -814,8 +814,8 @@ was factored out of `_open_project` into `_prompt_save_if_dirty()`.
   existing angle.
 
 **Delete key** (`MainWindow.keyPressEvent`):
-- Pressing **Delete** with a section selected calls `_delete_selected_item()` (same as
-  the "−" button), which shows a confirmation dialog before removing the item.
+- Pressing **Delete** with one or more sections selected calls `_delete_selected_items()`
+  (same as the "−" button), which shows a confirmation dialog before removing them.
 
 **`PlanBandItem`** (in `SideViewCanvas`):
 - Horizontal band spanning full canvas width
@@ -924,7 +924,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.9.3**
+Current: **0.9.4**
 
 ## Image margin (v0.4.0)
 
@@ -994,6 +994,87 @@ state list, rebuilds canvas items + tree, and marks dirty. Re-running `run`
 emits `sections.json` / the macro in the new order. **Caveat:** the macro is
 idempotent by object name, so re-running it does NOT reorder objects already in
 an open FreeCAD document — the new order appears in a fresh document.
+
+## Multi-select, Generate button, and right-panel polish (v0.9.4)
+
+**`_SectionTree` selection mode is `ExtendedSelection`** (was `SingleSelection`):
+Ctrl/Shift-click selects multiple facades/sections/plans across categories
+(cross-category selections are allowed for delete/generate, even though
+drag-drop reordering still refuses to move an item between categories).
+
+**Selection is driven by `itemSelectionChanged`, not `currentItemChanged`.**
+`currentItemChanged` also fires while ctrl-clicking to extend a selection
+(pointing at the just-clicked item, ignoring the rest of the selection), which
+is the wrong signal to decide "how many items are selected." `_on_tree_selection_changed`
+reads the full selection via `_selected_tree_keys()` (every selected non-root
+item's `(sec_type, index)`) and branches once:
+- **Exactly one** selected → `_select_item(sec_type, index, from_tree=True)`,
+  same single-item flow as before (loads props, highlights the canvas item).
+- **Zero or two-plus** selected → `_show_no_props()`: clears `_selected_key`,
+  deselects every canvas item, and switches `_props_stack` back to the
+  placeholder page. **Parameters are only ever editable for exactly one
+  selected item** — this is enforced structurally (the props forms simply
+  aren't shown), not by disabling fields.
+
+`_tree_select_item` (syncs the tree FROM a canvas click) now calls
+`clearSelection()` before `setCurrentItem()`, so a canvas click always
+collapses back to a single tree selection regardless of any prior ctrl-click
+multi-select — needed now that `ExtendedSelection` no longer does this for free
+the way `SingleSelection` used to.
+
+**`_delete_selected_items`** (was `_delete_selected_item`, singular) deletes
+every currently tree-selected item, across however many categories they span.
+Deletions within one category are applied in **descending index order** (using
+the indices captured once, before any pops) so removing a higher index never
+invalidates a still-pending lower one — the same per-item canvas-reindexing
+step from the old single-item version just runs once per deleted index. The
+confirmation dialog says `Delete 'name'?` for one item, `Delete N selected
+items?` for more.
+
+**Generate button** (`_btn_generate`, below the tree in the Sections block):
+label and behavior both track `_selected_tree_keys()` live (updated from
+`_on_tree_selection_changed` and after delete/populate):
+- No selection → label "Generate All" → `_run_generate([])`.
+- One selected → label `Generate 'name'` → `_run_generate(["--only", name])`.
+- N selected → label `Generate N Selected` → one `--only` per selected name
+  (`--only` is `multiple=True` in the CLI, so repeating the flag processes
+  exactly that set — see `cli.py`'s `run` command).
+This is independent of the Process menu's `_gen_all_act`/`_gen_sel_act`, which
+still key off the single-item `_selected_key` and simply disable/revert their
+text whenever 0 or 2+ tree items are selected (via `_show_no_props`) — no
+crash, just a less capable equivalent of the same action.
+
+**Right-panel polish:**
+- The "Overrides (blank = project default)" group box title is gone (now a
+  bare `QGroupBox()` — still visually groups the fields, no label text).
+- The three top-level right-panel blocks' titles (Clouds/Sections/Parameters)
+  are bold via `_bold_group_title()`, which scopes the stylesheet to
+  `QGroupBox::title` specifically so nested group boxes (Overrides, Render
+  from) don't inherit it.
+- Cloud names in the Clouds list are no longer bold (still red when missing).
+- `self._tabs` and `right_split` both get an explicit `Expanding`/`Expanding`
+  size policy, so the tab widget's outer bounds (tab bar included) are forced
+  to fill `h_split` exactly like the right panel does — meant to fix a
+  reported "step" where the Parameters block's bottom edge didn't line up
+  with the tab bar's.
+
+**`_OptSpinInt` step behavior around the floor/blank boundary** (motivated by
+`cut_point_size`, default 1, floor 0 = disable): pressing the down arrow used
+to get stuck in two ways, both from Qt's default `stepEnabled()` disabling a
+direction once `value() == minimum()`:
+- **From blank** (value sitting at the sentinel, which equals `minimum()`):
+  down was entirely disabled, so a blank field could only ever step *up* —
+  fixed by overriding `stepEnabled()` (moved into `_OptBlankMixin`, shared with
+  `_OptSpin`) to force down-enabled while `_blank`, so `stepBy`'s
+  seed-from-default logic actually gets a chance to run.
+- **From the floor** (e.g. at `0`, one above the sentinel): stepping down once
+  more used to land exactly on the sentinel, silently re-blanking the field —
+  fixed by `_OptSpinInt.stepBy` clamping any post-step value below `_floor`
+  back up to `_floor`, and by its own `stepEnabled()` override gating on
+  `_floor` instead of `minimum()` so the down arrow visibly disables right at
+  the floor instead of one step later. Net effect: `3 → 2 → 1 → 0 → 0 → …`
+  (was `3 → 2 → 1 → 0 → blank`), and blank `→ 0` directly on the first down
+  press instead of being stuck.
 
 ## File dialogs (v0.4.0)
 
