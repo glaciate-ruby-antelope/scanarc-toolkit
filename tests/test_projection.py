@@ -99,6 +99,73 @@ def test_surface_depth_buffer_keeps_frontmost():
     assert (arr == 220).all(axis=2).sum() == 0   # far wall never shows through
 
 
+def test_auto_point_size_fills_sparse_cloud_without_blurring_dense():
+    """A sparse cloud merged with a much denser one should render solid using
+    its own auto-derived point size, without needing a manual point_size that
+    would also blur the dense cloud."""
+    origin, u_hat, v_hat, n_hat, _ = _plane()   # +w is at -y
+
+    xd, zd = np.meshgrid(np.arange(0, 10, 0.04), np.arange(0, 3, 0.04))
+    dense = np.column_stack([xd.ravel(), np.zeros(xd.size), zd.ravel()])
+    xs, zs = np.meshgrid(np.arange(0, 10, 0.3), np.arange(3, 4, 0.3))
+    sparse = np.column_stack([xs.ravel(), np.zeros(xs.size), zs.ravel()])
+
+    points = np.vstack([dense, sparse])
+    colors = np.vstack([
+        np.full((len(dense), 3), 80, dtype=np.uint8),
+        np.full((len(sparse), 3), 200, dtype=np.uint8),
+    ])
+    source = np.concatenate([
+        np.zeros(len(dense), dtype=np.uint8), np.ones(len(sparse), dtype=np.uint8),
+    ])
+
+    kwargs = dict(
+        cell_size=0.005, w_min=-1.0, w_max=1.0, auto_cell=True, clip_percentile=0.0,
+    )
+    img_src, u_min, u_max, v_min, v_max, _ = generate_surface(
+        points, colors, origin, u_hat, v_hat, n_hat, source=source, **kwargs
+    )
+    img_uniform, *_ = generate_surface(
+        points, colors, origin, u_hat, v_hat, n_hat, source=None, **kwargs
+    )
+
+    def filled_fraction_in_sparse_band(img):
+        arr = np.asarray(img)
+        h = arr.shape[0]
+        row_for_v = lambda v: int((v_max - v) / (v_max - v_min) * h)   # noqa: E731
+        r0, r1 = row_for_v(3.85), row_for_v(3.05)   # comfortably inside [3, 4]
+        band = arr[r0:r1]
+        return (band != 255).any(axis=2).mean()
+
+    assert filled_fraction_in_sparse_band(img_src) > (
+        3 * filled_fraction_in_sparse_band(img_uniform)
+    )
+
+
+def test_explicit_point_size_bypasses_per_cloud_auto():
+    """An explicit non-default point_size is a deliberate uniform override --
+    it must render identically whether or not `source` is supplied."""
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    x, z = np.meshgrid(np.arange(0, 10, 0.04), np.arange(0, 3, 0.04))
+    a = np.column_stack([x.ravel(), np.zeros(x.size), z.ravel()])
+    b = a + np.array([0.0, 0.5, 0.0])
+    points = np.vstack([a, b])
+    colors = np.vstack([
+        np.full((len(a), 3), 80, dtype=np.uint8),
+        np.full((len(b), 3), 150, dtype=np.uint8),
+    ])
+    source = np.concatenate([np.zeros(len(a), dtype=np.uint8), np.ones(len(b), dtype=np.uint8)])
+
+    kwargs = dict(cell_size=0.05, w_min=-1.0, w_max=1.0, point_size=2)
+    img_src, *_ = generate_surface(
+        points, colors, origin, u_hat, v_hat, n_hat, source=source, **kwargs
+    )
+    img_none, *_ = generate_surface(
+        points, colors, origin, u_hat, v_hat, n_hat, source=None, **kwargs
+    )
+    assert np.array_equal(np.asarray(img_src), np.asarray(img_none))
+
+
 def test_overlay_section_cut_marks_plane_points():
     origin, u_hat, v_hat, n_hat, _ = _plane()
     cloud = _wall_cloud()

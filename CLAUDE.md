@@ -159,7 +159,9 @@ Explicit `[[clouds]]` names a user chose are preserved verbatim.
 ### Facade slab model
 
 The section **plane** is placed at the wall surface (at the picks). The rendered
-volume is asymmetric:
+volume is asymmetric, and — this is the one place facades and sections use
+*opposite* conventions for which side of the plane `w_front` extends into (see
+"Facade vs section: which side is `w_front`?" below for why):
 
 ```
 camera  →  [w_front cap]  →  facade plane  →  [w_back depth]  →  ...
@@ -171,12 +173,55 @@ camera  →  [w_front cap]  →  facade plane  →  [w_back depth]  →  ...
 - `w_back` (default: all): everything behind the plane — the full wall, floors,
   roof structure. Set an explicit value to exclude distant noise.
 
-For **cut sections** the slab sits in front of the cut plane by default:
-`w_front = 2.0` m (default), `w_back = 0.0` m. Set `w_back` (or legacy
-`slab_depth`) to also render behind the cut.
+For **cut sections** the slab sits on the *opposite* side from a facade's
+`w_front` — in the direction of the cut (the GUI's direction triangle points
+this way), not toward the camera:
+
+```
+[w_back depth]  →  cut plane  →  [w_front slab]  →  (the direction you're looking)
+ 0.0 m (default)                    2.0 m (default)
+```
+
+Set `w_back` (or legacy `slab_depth`) to also render some depth behind the
+viewer, on the camera side of the cut.
 
 Legacy: setting `slab_depth` on a `[[facades]]` entry is still accepted and
 maps to `w_back` (old symmetric behaviour no longer applies).
+
+#### Facade vs section: which side is `w_front`?
+
+`cli._vertical_bounds` returns `(w_min, w_max)` in the plane's `w` (normal)
+coordinate, where **positive `w` is always the camera/scanner side** (outward
+from the wall) — this part never changes and is asserted by
+`geometry.define_vertical_plane` / `test_geometry.py`. What differs is which of
+`w_front`/`w_back` maps to positive vs negative `w`:
+
+- **Facades**: `w_front` → `+w` (camera side), `w_back` → `-w` (into the
+  building). Unchanged since introduction.
+- **Sections**: `w_front` → `-w` (the direction of the cut), `w_back` → `+w`
+  (behind the viewer, camera side). **Flipped from facades on purpose.**
+
+Why the split: the GUI's direction triangle (`canvas.py`, `FacadeItem._uvn`)
+points at `-w` for both types — "into the cut/view direction", not outward —
+so the props-panel labels **"Depth in front"/"Depth behind"** need to describe
+`-w`/`+w` consistently with what the triangle shows for whichever field the
+user is actually shown (facades don't expose these fields at all — they
+always render with the fixed default slab, so there's no label to get wrong
+there). Since sections default to `w_front` holding nearly all the meaningful
+content (2 m) and `w_back` holding none (0 m), "Depth in front" had to end up
+on the triangle's side (`-w`) for the default 2 m slab to actually match what
+the triangle points at — hence the swap. `canvas.py`'s `_corners_scene`,
+`_move_front`/`_move_back`, and the front/back handle placement in `_rebuild`
+mirror this (section-only; facades have no rectangle/handles), so the drawn
+slab always matches what `cli._vertical_bounds` renders — same invariant as
+the direction-triangle fix, just for the section rectangle instead of the
+line-only facade case.
+
+**If you ever touch `_vertical_bounds` or the section branch of
+`_corners_scene`/`_move_front`/`_move_back` again, change them together** —
+this is the second time a facade/section sign convention has needed fixing in
+this codebase (see the direction-triangle history above), and the two are
+independent enough that it's easy to update one and forget the other.
 
 ### render_mode and point_size
 
@@ -193,25 +238,58 @@ Three effective modes in practice:
 2. **Surface RGB** — facades with colour scan (shows real wall colours)
 3. **Xray + cut overlay** — sections: xray base + black thick points at the cut plane
 
-`point_size` (default `1`) sets the square footprint in pixels per point for surface
-mode. The splat is **depth-aware** (a far point never overwrites a nearer one) and a
-follow-up **interior hole-fill** closes enclosed gaps from the nearest surface pixel,
-so the result is a clean solid surface instead of horizontal streaks. The exterior
-background stays white. Because surface mode also **auto-sizes the pixel** to the
-point density (see `auto_cell` / `_auto_cell_size`), a sparse photogrammetry roof
-already renders solid at `point_size = 1`; raise `point_size` only to bridge larger
-local gaps.
+`point_size` (default `1`, TOML-only — see below) sets the square footprint in pixels
+per point for surface mode. The splat is **depth-aware** (a far point never overwrites
+a nearer one) and a follow-up **interior hole-fill** closes enclosed gaps from the
+nearest surface pixel, so the result is a clean solid surface instead of horizontal
+streaks. The exterior background stays white. Because surface mode also **auto-sizes
+the pixel** to the point density (see `auto_cell` / `_auto_cell_size`), a sparse
+photogrammetry roof already renders solid at `point_size = 1` *when rendered alone*.
+
+#### Per-cloud auto point size (mixed dense + sparse clouds)
+
+Merging a dense lidar cloud with a sparse photogrammetry cloud in one facade/section
+used to be a problem: `_auto_cell_size` sizes the pixel to the *combined* density,
+which the dense cloud dominates, so the sparse cloud's points stayed too small/
+transparent at that resolution — and manually raising `point_size` to compensate
+blurred the dense cloud too, since it was one uniform value for every point.
+
+`generate_surface` now takes an optional per-point `source` array (which cloud each
+point came from — the same tag `cli._load_all_clouds`/`_select_subset` already track).
+When more than one distinct cloud is present **and `point_size` is left at its
+untouched default of `1`**, each source cloud is rasterized and depth-splatted into
+its own buffer with its **own auto-derived point size** — that cloud's own ideal
+`_auto_cell_size` compared to the shared grid's, `size_i = max(1, round(own_cell /
+shared_cell))` — then the per-cloud buffers are merged by keeping whichever cloud is
+frontmost per pixel (same depth-arbitration rule as the splat itself). Concretely:
+rendering a sparse cloud *alone* gives `size_i ≈ 1` (its own ideal cell ≈ the shared
+cell, since the shared cell is derived from it) — unchanged from today; merged with a
+much denser cloud, the shared grid is far finer than what the sparse cloud alone would
+want, so its `size_i` comes out larger automatically, without blurring the dense
+cloud (which gets its own `size_i ≈ 1`). This is why rendering a cloud alone was
+never allowed to regress: it's the same code path, source just happens to be
+single-valued there.
+
+**An explicit non-default `point_size` (anything other than `1`) is treated as a
+deliberate legacy/manual override and always wins uniformly**, bypassing the
+per-cloud path entirely — this is what keeps existing projects with a hand-tuned
+`point_size` (e.g. `2`) rendering exactly as before. `point_size` has **no GUI
+control** any more (removed from both `FacadePropsWidget` and `PlanPropsWidget` —
+the auto-derived default is always at least as good, so there's nothing to tune from
+the GUI); it's still a valid TOML key for anyone hand-editing the project file, and
+`get_state()` always clears it to `None` on save (same migration pattern as the
+already-removed `cell_size`/`n_voxel_layers` fields), so a facade/section only keeps
+a non-default `point_size` until the next time its props form is touched.
 
 ```toml
 [project]
 render_mode = "xray"   # project default
-point_size  = 1
 
 [[facades]]
 name        = "sud_roof"
 slab_depth  = 50.00
 render_mode = "surface"   # override for this facade
-point_size  = 2           # optional: fill gaps in sparse clouds
+# point_size not set: mixed clouds get their own auto-derived footprint
 ```
 
 ## Recommended project folder layout
@@ -510,7 +588,11 @@ MainWindow:
 
 ### Menus
 
-- **File**: New project / Open project / Save / Open Cloud (Ctrl+Shift+O) / Quit
+- **File**: New project / Open project / Save / Save As / Close Project / Open Cloud
+  (Ctrl+Shift+O) / Quit. Close Project (`_close_project`) prompts to save unsaved
+  changes (`_prompt_save_if_dirty`), then resets to the empty default state and
+  clears both canvas preview images (`_CloudCanvas.clear_image`) — same reset path
+  as opening a different project, just with no project loaded afterward.
 - **Edit**: Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z)
 - **Process**: Process all (Ctrl+R) / Process selected (Ctrl+Shift+R) / Regenerate
   Preview (`_regen_act`, enabled when a cloud is linked). "Process …" runs the CLI
@@ -556,17 +638,47 @@ stays at the project default. The effective value is logged (`… @ N mm/px`) an
 stored in `sections.json`.
 
 Override fields differ by type (`FacadePropsWidget` branches on `sec_type`):
-- **Facades**: Render mode, Point size only (they render with the default depth
-  slab — 1 m front / full depth behind — so no depth controls are shown).
+- **Facades**: Render mode only (they render with the default depth slab — 1 m
+  front / full depth behind — so no depth controls are shown).
 - **Sections**: Depth in front (`w_front`), Depth behind (`w_back`), Render mode,
-  Point size, and **Point size cut** (`cut_point_size`) — the pixel width of the
-  bold black cut line (points within `cut_half_width` of the cut plane); blank =
-  3. Threaded through `project.SectionDef.cut_point_size` →
-  `cli._process_vertical` → `overlay_section_cut(point_size=…)`.
+  and **Point size cut** (`cut_point_size`) — the pixel width of the bold black
+  cut line (points within `cut_half_width` of the cut plane); blank = default 3,
+  **explicit `0` disables the cut-line overlay entirely** (skipped in
+  `cli._process_vertical`: `if apply_cut_overlay and cut_point_size > 0`). `0` is
+  a real, enterable value here, not the blank sentinel — see `_OptSpinInt` below.
+  Threaded through `project.SectionDef.cut_point_size` → `cli._process_vertical`
+  → `overlay_section_cut(point_size=…)`. See "Facade vs section: which side is
+  `w_front`?" above for what "front"/"behind" mean for sections.
+
+Neither type shows a **Point size** field any more — see "Per-cloud auto point
+size" above: surface-render point size is fully auto-derived per source cloud,
+so there's nothing left to usefully tune from the GUI.
 
 Field labels carry **no parenthetical unit**; the unit is shown as a live suffix
 inside the field instead (`_OptSpin`/`_OptSpinInt`/`QDoubleSpinBox` `setSuffix`):
 metres show e.g. `1.00 m`, pixel counts `3 px`.
+
+**Grey default-value placeholder.** While an override field is blank (no
+explicit value) and doesn't have focus, it displays the *effective* default —
+e.g. `2.00 m`, `3 px`, `1 px` (the last read live from the project's
+`point_size`, threaded through `_load_props` → `load(..., proj_point_size=…)`)
+— in grey via a swapped `QPalette` (`_OptBlankMixin._ghost_palette`), so the
+value that will actually be used is visible without you having to remember it.
+It's display-only, never a real/selectable value: clicking into the field
+blanks it to a plain empty box ready for typing (`focusInEvent`); leaving it
+without typing anything restores the grey default (`focusOutEvent`). Typing a
+real value, or clearing an existing one back to blank (the "✕" button or
+emptying the text), both go through the same `_refresh_display()` so the
+visual state can never drift from `_blank`. (Focused-but-blank shows a single
+space, not an empty `specialValueText` — Qt falls through to painting the raw
+sentinel number, e.g. `-99999.00`, when `specialValueText` is `""`.)
+
+**`_OptSpinInt`'s blank sentinel is `minimum - 1`, not a hardcoded `0`** —
+`_OptSpinInt(suffix, minimum=1)` so `minimum` itself is always a legitimate,
+enterable value. Point size fields keep the old default (`minimum=1` →
+sentinel `0`, unchanged). `cutsize_spin` is constructed with `minimum=0` (→
+sentinel `-1`) specifically so a user can type literal `0` to disable the cut
+overlay, distinct from leaving the field blank (→ default 3).
 
 `PlanPropsWidget` connects **`render_combo` and `psize_spin` to `changed`** — they
 were previously unconnected, so a plan's render-mode / point-size change never
@@ -632,10 +744,25 @@ was factored out of `_open_project` into `_prompt_save_if_dirty()`.
 - `sec_type="section"`: rectangle with fill + all 4 handles (P1, P2, front, back)
 - Body drag (click+drag on item body, NOT a handle) translates P1+P2 together
 - Direction triangle (orange, z=12): click reverses P1/P2 → flips n_hat
-- Canvas normal = `u_hat × ẑ` = `(uy, -ux)` — the SAME outward/camera side the
-  CLI renders as +w (`FacadeItem._uvn` matches `geometry.define_vertical_plane`).
-  Before v0.9.1 the canvas used the CCW normal, so the triangle and a section's
-  w_front/w_back rectangle were mirrored relative to the rendered slab.
+- Canvas normal (`FacadeItem._uvn`) = `u_hat × ẑ` = `(uy, -ux)` — the SAME
+  outward/camera side (+w) the CLI renders (matches
+  `geometry.define_vertical_plane`). The front/back rectangle and both depth
+  handles are positioned from this `n` and always match what the CLI actually
+  renders; only the drawn triangle icon (see next bullet) rotates the other way.
+  Before v0.9.1 the canvas used the CCW normal for everything (rectangle
+  included), so the whole display was mirrored relative to the rendered slab —
+  since fixed, `n` itself must never be flipped again or that regression returns.
+- The triangle icon itself is drawn pointing at **`-n`** (opposite of the `n`
+  above) — i.e. into the cut/viewing direction, not the CLI's outward +w side.
+  This is a pure display rotation local to `_rebuild()`'s direction-triangle
+  block: it has no effect on `_corners_scene()`, the front/back handles, or
+  `on_reverse` (still a plain P1/P2 swap), so flipping it can never desync the
+  arrow from what actually renders. (v0.9.1 briefly drew the triangle at `+n`
+  with a persistent "OUT" text tag next to it; users found the arrow's meaning
+  unintuitive — for a freehand-drawn line there's no fixed "outside" the arrow
+  can reliably indicate, since direction is just whatever way you dragged — so
+  both were replaced with this simpler "points into the cut" convention and no
+  tag.)
 - On `set_selected(True)`: `setZValue(20)` to bring selected item on top of stack
 - Default render_mode: "surface" for facades, "xray" for sections
 - New sections default to `w_back=1.0` m so the back handle is immediately reachable
@@ -765,7 +892,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.9.1**
+Current: **0.9.2**
 
 ## Image margin (v0.4.0)
 

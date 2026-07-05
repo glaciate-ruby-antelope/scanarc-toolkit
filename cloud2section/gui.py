@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QLocale, QProcess, QSettings, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QFont, QKeySequence
+from PyQt6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFormLayout,
@@ -321,24 +321,67 @@ class _OptBlankMixin:
     """Shared blank-value handling for the optional spin boxes.
 
     The range minimum doubles as the blank sentinel: it sits below every valid
-    value and is displayed as " " (specialValueText). A user edit that lands on
-    the sentinel re-blanks the field, so the visual state (" ") and the stored
-    state (None = project default) can never diverge — the failure mode of the
-    old implementation, where e.g. typing 1 into a spin whose minimum was 1
-    fired no valueChanged and silently stayed blank.
+    value. A user edit that lands on the sentinel re-blanks the field, so the
+    visual state and the stored state (None = project default) can never
+    diverge — the failure mode of the old implementation, where e.g. typing 1
+    into a spin whose minimum was 1 fired no valueChanged and silently stayed
+    blank.
+
+    While blank AND unfocused, the field shows the effective project-default
+    value (set via `set_default_hint`) in grey, placeholder-style, instead of
+    an empty box — so you can see what value actually applies without having
+    to remember it. Clicking into the field blanks the display (ready to
+    type); leaving it blank on focus-out brings the grey hint back. It is
+    never a real, selectable value — only `get_optional()` -> None while it's
+    showing.
     """
 
     def _init_blank(self, suffix: str):
         self._blank = True
-        self.setSpecialValueText(" ")
+        self._suffix = suffix
+        self._default_hint = ""
+        self._normal_palette = self.palette()
+        self._ghost_palette = QPalette(self._normal_palette)
+        self._ghost_palette.setColor(QPalette.ColorRole.Text, QColor(160, 160, 160))
         self.setValue(self.minimum())
         if suffix:
             self.setSuffix(f" {suffix}")
         self.valueChanged.connect(self._on_value_changed)
         _add_clear_button(self)
+        self._refresh_display()
 
     def _on_value_changed(self, v):
         self._blank = v == self.minimum()
+        self._refresh_display()
+
+    def _refresh_display(self):
+        if self._blank and not self.hasFocus():
+            # Unfocused & blank: grey placeholder showing the effective default.
+            self.setSpecialValueText(self._default_hint)
+            self.setPalette(self._ghost_palette)
+        elif self._blank:
+            # Focused & blank: a single space, not "" -- an empty
+            # specialValueText falls through to displaying the raw sentinel
+            # number (e.g. "-99999.00"), which is not what a blank field
+            # should show while being typed into.
+            self.setSpecialValueText(" ")
+            self.setPalette(self._normal_palette)
+        else:
+            self.setSpecialValueText("")
+            self.setPalette(self._normal_palette)
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._refresh_display()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self._refresh_display()
+
+    def set_default_hint(self, text: str):
+        """Update the placeholder text shown while blank & unfocused."""
+        self._default_hint = text
+        self._refresh_display()
 
     def set_value_or_blank(self, v):
         # Programmatic load: no valueChanged → the parent form's `changed`
@@ -347,6 +390,7 @@ class _OptBlankMixin:
         self._blank = v is None
         self.setValue(self.minimum() if v is None else self._coerce(v))
         self.blockSignals(False)
+        self._refresh_display()
 
     def reset_to_blank(self):
         """Clear the override → revert to the project default (blank field)."""
@@ -370,9 +414,12 @@ class _OptSpin(_OptBlankMixin, QDoubleSpinBox):
 class _OptSpinInt(_OptBlankMixin, QSpinBox):
     _coerce = staticmethod(int)
 
-    def __init__(self, suffix="", parent=None):
+    def __init__(self, suffix="", parent=None, minimum=1):
         super().__init__(parent)
-        self.setRange(0, 9999)   # 0 = blank sentinel; valid values start at 1
+        # `minimum - 1` is the blank sentinel, so `minimum` itself is always a
+        # real, enterable value (e.g. cut_point_size needs 0 to be real, to
+        # mean "disabled", so it's constructed with minimum=0 -> sentinel -1).
+        self.setRange(minimum - 1, 9999)
         self._init_blank(suffix)
 
 
@@ -624,35 +671,44 @@ class FacadePropsWidget(_PropsBase):
         self.w_front_spin = _std_field(_OptSpin("m"))
         self.w_back_spin  = _std_field(_OptSpin("m"))
         self.render_combo = _std_field(_OptCombo(_RENDER_MODES))
-        self.psize_spin   = _std_field(_OptSpinInt("px"))
-        self.cutsize_spin = _std_field(_OptSpinInt("px"))
+        # minimum=0 so 0 is itself a real, enterable value (disables the cut
+        # overlay) rather than being the blank sentinel -- see cli._process_vertical.
+        self.cutsize_spin = _std_field(_OptSpinInt("px", minimum=0))
 
+        # "Depth in front"/"Depth behind" match the direction triangle: front is
+        # the -w side the triangle points into (the cut), behind is the +w side,
+        # toward the scanner/camera, behind the viewer (see canvas.py._corners_scene
+        # and cli._vertical_bounds).
         self.w_front_spin.setToolTip(
-            "Depth rendered in FRONT of the plane, toward the scanner/camera "
-            "(TOML: w_front).\nSection default 2 m.")
+            "Depth rendered in the direction of the cut -- the side the\n"
+            "direction triangle points into (TOML: w_front).\n"
+            "Section default 2 m.")
         self.w_back_spin.setToolTip(
-            "Depth rendered BEHIND the plane, into the wall/building "
-            "(TOML: w_back).\nBlank = 0 m behind the cut.")
+            "Depth rendered BEHIND the viewer, toward the scanner/camera --\n"
+            "the opposite side from the direction triangle (TOML: w_back).\n"
+            "Blank = 0 m.")
         self.render_combo.setToolTip(
             "xray = greyscale depth accumulation; "
             "surface = outermost RGB surface (TOML: render_mode).")
-        self.psize_spin.setToolTip(
-            "Point size — how many pixels wide each scan point is drawn\n"
-            "(surface render only). 1 = single pixel; use 2–3 to fill gaps in\n"
-            "sparse clouds. (TOML: point_size)")
         self.cutsize_spin.setToolTip(
             "Point size of the bold black cut line — pixel width of each point\n"
             "that intersects the cutting plane (TOML: cut_point_size).\n"
-            "Blank = default 3.")
+            "Blank = default 3. Set to 0 to disable the cut-line overlay.")
+
+        if sec_type == "section":
+            self.w_front_spin.set_default_hint("2.00 m")
+            self.w_back_spin.set_default_hint("0.00 m")
+        self.cutsize_spin.set_default_hint("3 px")
 
         # Facades render with the default depth slab (1 m front / full depth
         # behind) — only sections expose the front/behind depth controls and the
-        # cut-line point size.
+        # cut-line point size. Surface-render point size is no longer a field
+        # here: it's auto-derived per source cloud from point density (see
+        # projection.generate_surface), so manual tuning isn't needed.
         if sec_type == "section":
             gf.addRow(self._mk_label("Depth in front:"), self.w_front_spin)
             gf.addRow(self._mk_label("Depth behind:"),   self.w_back_spin)
         gf.addRow(self._mk_label("Render mode:"), self.render_combo)
-        gf.addRow(self._mk_label("Point size:"),  self.psize_spin)
         if sec_type == "section":
             gf.addRow(self._mk_label("Point size cut:"), self.cutsize_spin)
         self._finalize_labels()
@@ -665,8 +721,7 @@ class FacadePropsWidget(_PropsBase):
 
         self.name_edit.textChanged.connect(self.changed)
         for w in (self.p1_x, self.p1_y, self.p2_x, self.p2_y,
-                  self.w_front_spin, self.w_back_spin,
-                  self.psize_spin, self.cutsize_spin):
+                  self.w_front_spin, self.w_back_spin, self.cutsize_spin):
             w.valueChanged.connect(self.changed)
         self.render_combo.currentIndexChanged.connect(self.changed)
 
@@ -687,7 +742,6 @@ class FacadePropsWidget(_PropsBase):
             w_back = d.get("slab_depth")
         self.w_back_spin.set_value_or_blank(w_back)
         self.render_combo.set_value_or_blank(d.get("render_mode"))
-        self.psize_spin.set_value_or_blank(d.get("point_size"))
         self.cutsize_spin.set_value_or_blank(d.get("cut_point_size"))
         self.cloud_row.load(d.get("clouds"))
 
@@ -701,12 +755,16 @@ class FacadePropsWidget(_PropsBase):
             # Cut-line point size (sections only; blank for facades → None).
             "cut_point_size": self.cutsize_spin.get_optional(),
             # Removed from the UI; cleared so the project defaults apply. Legacy
-            # slab_depth is migrated into w_back on load (see load()).
+            # slab_depth is migrated into w_back on load (see load()). point_size
+            # is no longer user-editable -- surface renders auto-derive it per
+            # source cloud (projection.generate_surface) -- so it's always
+            # cleared here too; an existing TOML with an explicit non-default
+            # value is untouched by the loader and still honoured by the CLI.
             "slab_depth":     None,
             "cell_size":      None,
             "n_voxel_layers": None,
             "render_mode":    self.render_combo.get_optional(),
-            "point_size":     self.psize_spin.get_optional(),
+            "point_size":     None,
             "clouds":         self.cloud_row.get_optional(),
         }
 
@@ -733,16 +791,12 @@ class PlanPropsWidget(_PropsBase):
         grp = QGroupBox("Overrides (blank = project default)")
         gf = _make_form(); grp.setLayout(gf)
         self.render_combo = _std_field(_OptCombo(_RENDER_MODES))
-        self.psize_spin   = _std_field(_OptSpinInt("px"))
         self.render_combo.setToolTip(
             "xray = greyscale depth accumulation; "
             "surface = outermost RGB surface (TOML: render_mode).")
-        self.psize_spin.setToolTip(
-            "Point size — how many pixels wide each scan point is drawn\n"
-            "(surface render only). 1 = single pixel; use 2–3 to fill gaps in\n"
-            "sparse clouds. (TOML: point_size)")
         gf.addRow(self._mk_label("Render mode:"), self.render_combo)
-        gf.addRow(self._mk_label("Point size:"),  self.psize_spin)
+        # Surface-render point size is no longer a field here: it's auto-derived
+        # per source cloud from point density (see projection.generate_surface).
         self._finalize_labels()
 
         self.cloud_row = _CloudCheckRow(self.changed.emit)
@@ -754,10 +808,9 @@ class PlanPropsWidget(_PropsBase):
         self.name_edit.textChanged.connect(self.changed)
         self.z_bottom.valueChanged.connect(self.changed)
         self.z_top.valueChanged.connect(self.changed)
-        # Without these, switching a plan's render mode / point size never marked
-        # the project dirty, so the change was silently lost on save/reopen.
+        # Without this, switching a plan's render mode never marked the project
+        # dirty, so the change was silently lost on save/reopen.
         self.render_combo.currentIndexChanged.connect(self.changed)
-        self.psize_spin.valueChanged.connect(self.changed)
 
     def set_clouds(self, names: list[str]):
         self.cloud_row.set_clouds(names)
@@ -769,7 +822,6 @@ class PlanPropsWidget(_PropsBase):
         self.z_bottom.setValue(d.get("z_bottom", 0.0))
         self.z_top.setValue(d.get("z_top", 1.0))
         self.render_combo.set_value_or_blank(d.get("render_mode"))
-        self.psize_spin.set_value_or_blank(d.get("point_size"))
         self.cloud_row.load(d.get("clouds"))
 
     def get_state(self) -> dict:
@@ -778,10 +830,11 @@ class PlanPropsWidget(_PropsBase):
             "z_bottom":       self.z_bottom.value(),
             "z_top":          self.z_top.value(),
             # Removed from the UI; cleared so the project default applies.
+            # point_size is auto-derived per source cloud (see FacadePropsWidget).
             "cell_size":      None,
             "n_voxel_layers": None,
             "render_mode":    self.render_combo.get_optional(),
-            "point_size":     self.psize_spin.get_optional(),
+            "point_size":     None,
             "clouds":         self.cloud_row.get_optional(),
         }
 
@@ -899,6 +952,10 @@ class MainWindow(QMainWindow):
         ):
             act = QAction(label, self); act.setShortcut(shortcut)
             act.triggered.connect(slot); fm.addAction(act)
+        close_act = QAction("Close Project", self)
+        close_act.setShortcut(QKeySequence.StandardKey.Close)
+        close_act.triggered.connect(self._close_project)
+        fm.addAction(close_act)
         fm.addSeparator()
         cloud_act = QAction("Add Cloud…", self)
         cloud_act.setShortcut(QKeySequence("Ctrl+Shift+O"))
@@ -2161,6 +2218,19 @@ class MainWindow(QMainWindow):
                 + "\n  ".join(str(p) for p in missing)
                 + "\n\nUse Add point cloud to locate them."
             )
+
+    def _close_project(self):
+        """Close the current project, prompting to save unsaved changes first."""
+        if not self._prompt_save_if_dirty():
+            return
+        self._toml_path = None
+        self._state = _default_state()
+        self._point_count_cache.clear()
+        self._top_canvas.clear_image()
+        self._side_canvas.clear_image()
+        self._regen_act.setEnabled(False)
+        self._reset_project_view(dirty=False)
+        self._status.showMessage("Project closed", 3000)
 
     def _new_project(self):
         path, _ = QFileDialog.getSaveFileName(

@@ -111,8 +111,15 @@ class HandleItem(QGraphicsRectItem):
 
 class DirectionTriangle(QGraphicsPolygonItem):
     """
-    Triangle at facade midpoint indicating outward normal.
-    Click to reverse P1/P2 (flips the normal direction).
+    Triangle at facade/section midpoint indicating the viewing/cut direction.
+    Click to reverse P1/P2 (flips the direction).
+
+    Points toward -n (opposite of FacadeItem._uvn's n, the CLI's +w/outward
+    side) -- i.e. into the cut, the way you're looking when you view the
+    render. This is purely a display rotation: the front/back rectangle,
+    handles, and the actual CLI render all still key off +n unchanged, so
+    flipping this arrow never changes what gets rendered, only which way the
+    icon points.
     """
     _SIZE = 22  # half-size in scene pixels
 
@@ -130,6 +137,10 @@ class DirectionTriangle(QGraphicsPolygonItem):
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setAcceptHoverEvents(True)
         self.setZValue(12)  # above handles (z=10) so it's always clickable
+        self.setToolTip(
+            "Points in the direction of the cut/view.\n"
+            "Click to flip P1/P2 if it points the wrong way."
+        )
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -190,6 +201,7 @@ class FacadeItem(QGraphicsItem):
         self._label.setDefaultTextColor(_LABEL_COLOR)
 
         self._h_dir = DirectionTriangle(self, on_reverse)
+
         self._h_p1  = HandleItem(self, self._move_p1)
         self._h_p2  = HandleItem(self, self._move_p2)
 
@@ -224,14 +236,17 @@ class FacadeItem(QGraphicsItem):
         return u, n
 
     def _corners_scene(self):
+        # Sections only (facades have no rectangle). w_front extends along
+        # -n -- the direction the triangle points, matching cli._vertical_bounds
+        # -- and w_back along +n (behind the viewer), matching it too.
         tf = self._tf
         p1 = np.array(self._p1)
         p2 = np.array(self._p2)
         _, n = self._uvn()
-        front_p1 = p1 + n * self._w_front
-        front_p2 = p2 + n * self._w_front
-        back_p1  = p1 - n * self._w_back
-        back_p2  = p2 - n * self._w_back
+        front_p1 = p1 - n * self._w_front
+        front_p2 = p2 - n * self._w_front
+        back_p1  = p1 + n * self._w_back
+        back_p2  = p2 + n * self._w_back
         return [
             tf.world_to_scene(front_p1[0], front_p1[1]),
             tf.world_to_scene(front_p2[0], front_p2[1]),
@@ -252,22 +267,27 @@ class FacadeItem(QGraphicsItem):
                      (self._p1[1] + self._p2[1]) / 2]
 
         if self._sec_type == "section" and self._h_front is not None:
+            # Matches _corners_scene: front along -n (the triangle side),
+            # back along +n (behind the viewer).
             front_mid = tf.world_to_scene(
-                mid_world[0] + n[0] * self._w_front,
-                mid_world[1] + n[1] * self._w_front,
+                mid_world[0] - n[0] * self._w_front,
+                mid_world[1] - n[1] * self._w_front,
             )
             back_mid = tf.world_to_scene(
-                mid_world[0] - n[0] * self._w_back,
-                mid_world[1] - n[1] * self._w_back,
+                mid_world[0] + n[0] * self._w_back,
+                mid_world[1] + n[1] * self._w_back,
             )
             self._h_front.setPos(front_mid)
             self._h_back.setPos(back_mid)
 
-        # Direction triangle
+        # Direction triangle: points toward -n, i.e. into the cut/view
+        # direction (opposite of the CLI's +w/outward n -- see
+        # DirectionTriangle's docstring). The rectangle/handles above still
+        # use +n unchanged, so this is a display-only rotation.
         mid_scene = tf.world_to_scene(mid_world[0], mid_world[1])
         n_tip_scene = tf.world_to_scene(
-            mid_world[0] + float(n[0]),
-            mid_world[1] + float(n[1]),
+            mid_world[0] - float(n[0]),
+            mid_world[1] - float(n[1]),
         )
         dx = n_tip_scene.x() - mid_scene.x()
         dy = n_tip_scene.y() - mid_scene.y()
@@ -276,9 +296,11 @@ class FacadeItem(QGraphicsItem):
         self._h_dir.setPos(mid_scene)
         self._h_dir.setRotation(tri_angle)
 
-        # Label: offset slightly toward n_hat from P1
+        # Label: offset slightly toward where the shape actually sits -- for
+        # a section that's -n (the w_front/triangle side); for a facade
+        # (no rectangle to stay near) it's +n as before.
         if self._sec_type == "section":
-            off = max(self._w_front * 0.3, 0.2)
+            off = -max(self._w_front * 0.3, 0.2)
         else:
             off = 0.5
         lbl_scene = tf.world_to_scene(
@@ -357,21 +379,24 @@ class FacadeItem(QGraphicsItem):
         self._on_geom(self._p1, self._p2, self._w_front, self._w_back)
 
     def _move_front(self, sx: float, sy: float):
-        u_world, v_world = self._tf.scene_to_world(sx, sy)
-        _, n = self._uvn()
-        mid = [(self._p1[0] + self._p2[0]) / 2, (self._p1[1] + self._p2[1]) / 2]
-        dp = [u_world - mid[0], v_world - mid[1]]
-        dist = dp[0] * n[0] + dp[1] * n[1]
-        self._w_front = max(0.01, dist)
-        self._rebuild()
-        self._on_geom(self._p1, self._p2, self._w_front, self._w_back)
-
-    def _move_back(self, sx: float, sy: float):
+        # Front handle extends along -n (the triangle side, matches
+        # _corners_scene / cli._vertical_bounds).
         u_world, v_world = self._tf.scene_to_world(sx, sy)
         _, n = self._uvn()
         mid = [(self._p1[0] + self._p2[0]) / 2, (self._p1[1] + self._p2[1]) / 2]
         dp = [u_world - mid[0], v_world - mid[1]]
         dist = -(dp[0] * n[0] + dp[1] * n[1])
+        self._w_front = max(0.01, dist)
+        self._rebuild()
+        self._on_geom(self._p1, self._p2, self._w_front, self._w_back)
+
+    def _move_back(self, sx: float, sy: float):
+        # Back handle extends along +n (behind the viewer).
+        u_world, v_world = self._tf.scene_to_world(sx, sy)
+        _, n = self._uvn()
+        mid = [(self._p1[0] + self._p2[0]) / 2, (self._p1[1] + self._p2[1]) / 2]
+        dp = [u_world - mid[0], v_world - mid[1]]
+        dist = dp[0] * n[0] + dp[1] * n[1]
         self._w_back = max(0.01, dist)
         self._rebuild()
         self._on_geom(self._p1, self._p2, self._w_front, self._w_back)
@@ -612,6 +637,14 @@ class _CloudCanvas(QGraphicsView):
         for item in self._items:
             item.set_transform(tf)
         self.fit_view()
+
+    def clear_image(self):
+        """Remove the background preview pixmap, leaving an empty scene."""
+        if self._bg_item:
+            self.scene().removeItem(self._bg_item)
+            self._bg_item = None
+        self._tf = None
+        self.scene().setSceneRect(0, 0, 100, 100)
 
     def fit_view(self):
         if self._bg_item:

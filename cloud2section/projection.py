@@ -81,13 +81,16 @@ def _project_filter(
     w_min: float,
     w_max: float,
     v_clip: tuple[float, float] | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+    source: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
     """Project onto the plane and slab-filter, in RAM-bounded chunks.
 
-    Returns (u_f, v_f, w_f, c_f): float32 plane coordinates of the in-slab
-    points, plus their colors (or None). ``v_clip`` optionally also filters on
-    the in-plane vertical coordinate (used by render_side_view to drop Z
-    outliers without copying the cloud).
+    Returns (u_f, v_f, w_f, c_f, src_f): float32 plane coordinates of the
+    in-slab points, their colors (or None), and their per-point source-cloud
+    tag (or None if ``source`` wasn't given) -- used by generate_surface to
+    size each cloud's splat footprint independently. ``v_clip`` optionally
+    also filters on the in-plane vertical coordinate (used by render_side_view
+    to drop Z outliers without copying the cloud).
 
     (points - origin) @ axis is computed as points @ axis - origin @ axis so
     no (N, 3) shifted copy is ever materialised; per chunk only three float64
@@ -101,6 +104,7 @@ def _project_filter(
     vs: list[np.ndarray] = []
     ws: list[np.ndarray] = []
     cs: list[np.ndarray] = []
+    srcs: list[np.ndarray] = []
     for s in range(0, len(points), chunk):
         c = points[s:s + chunk]
         w = c @ n_hat; w -= ow
@@ -114,16 +118,21 @@ def _project_filter(
         us.append(u[m].astype(np.float32)); del u
         if colors is not None:
             cs.append(colors[s:s + chunk][m])
+        if source is not None:
+            srcs.append(source[s:s + chunk][m])
     if not us:
         empty = np.empty(0, dtype=np.float32)
-        return empty, empty.copy(), empty.copy(), None
+        return empty, empty.copy(), empty.copy(), None, None
     u_f = us[0] if len(us) == 1 else np.concatenate(us)
     v_f = vs[0] if len(vs) == 1 else np.concatenate(vs)
     w_f = ws[0] if len(ws) == 1 else np.concatenate(ws)
     c_f = None
     if colors is not None:
         c_f = cs[0] if len(cs) == 1 else np.concatenate(cs)
-    return u_f, v_f, w_f, c_f
+    src_f = None
+    if source is not None:
+        src_f = srcs[0] if len(srcs) == 1 else np.concatenate(srcs)
+    return u_f, v_f, w_f, c_f, src_f
 
 
 def _compute_grid_bounds(
@@ -250,7 +259,7 @@ def generate_xray(
         ValueError if no points are found in the slab.
     """
     # --- Chunked project + slab filter (RAM-bounded, see _project_filter) ---
-    u_f, v_f, w_f, _ = _project_filter(
+    u_f, v_f, w_f, _, _ = _project_filter(
         points, None, origin, u_hat, v_hat, n_hat, w_min, w_max, v_clip
     )
 
@@ -370,6 +379,48 @@ def _shift2d(a: np.ndarray, dr: int, dc: int, fill) -> np.ndarray:
     return out
 
 
+def _rasterize_depth_rgb(
+    u_f: np.ndarray,
+    v_f: np.ndarray,
+    w_f: np.ndarray,
+    c_f: np.ndarray | None,
+    u_min: float,
+    v_min: float,
+    cell_size: float,
+    n_cols: int,
+    n_rows: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Chunked depth-buffer rasterization: per pixel, keep the max-w point and
+    its colour (mid-grey if ``c_f`` is None). Returns (depth, rgb) 2D buffers,
+    empty pixels at depth -inf. Shared by generate_surface's single-buffer and
+    per-cloud paths.
+    """
+    chunk = _chunk_pts()
+    depth = np.full(n_rows * n_cols, -np.inf, dtype=np.float32)
+    for s in range(0, len(u_f), chunk):
+        col_idx, row_idx = _project_to_pixels(
+            u_f[s:s + chunk], v_f[s:s + chunk],
+            u_min, v_min, cell_size, n_cols, n_rows,
+        )
+        flat_idx = row_idx.astype(np.int64) * n_cols + col_idx
+        np.maximum.at(depth, flat_idx, w_f[s:s + chunk])
+
+    pix_rgb = np.zeros((n_rows * n_cols, 3), dtype=np.uint8)
+    for s in range(0, len(u_f), chunk):
+        col_idx, row_idx = _project_to_pixels(
+            u_f[s:s + chunk], v_f[s:s + chunk],
+            u_min, v_min, cell_size, n_cols, n_rows,
+        )
+        flat_idx = row_idx.astype(np.int64) * n_cols + col_idx
+        winner = w_f[s:s + chunk] == depth[flat_idx]
+        if c_f is not None:
+            pix_rgb[flat_idx[winner]] = c_f[s:s + chunk][winner]
+        else:
+            pix_rgb[flat_idx[winner]] = 128   # mid-grey when the cloud has no RGB
+
+    return depth.reshape(n_rows, n_cols), pix_rgb.reshape(n_rows, n_cols, 3)
+
+
 def _depth_aware_splat(
     pix_depth: np.ndarray, pix_rgb: np.ndarray, point_size: int
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -476,6 +527,7 @@ def generate_surface(
     padding_m: float = 0.0,
     clip_percentile: float = 0.001,
     auto_cell: bool = False,
+    source: np.ndarray | None = None,
 ) -> tuple[Image.Image, float, float, float, float, float]:
     """
     Depth-buffer surface render: per pixel, keep the point with the highest w
@@ -487,10 +539,30 @@ def generate_surface(
         origin/u_hat/v_hat/n_hat : plane geometry (same as generate_xray)
         cell_size  : pixel size in metres (treated as the *minimum* when auto_cell)
         w_min/w_max: slab extent in n_hat direction
-        point_size : square footprint per point in pixels (1 = single pixel)
+        point_size : square footprint per point in pixels (1 = single pixel).
+                     Only used as a *uniform* footprint when `source` doesn't
+                     enable the per-cloud path below (see there).
         auto_cell  : if True, coarsen cell_size to the in-slab point density so
                      sparse clouds (e.g. photogrammetry roofs) fill in; never goes
                      finer than the given cell_size
+        source     : optional (N,) per-point source-cloud id, aligned with
+                     `points`. When given, has more than one distinct cloud
+                     present, and `point_size` is left at its untouched
+                     default (1) -- i.e. nobody asked for a specific uniform
+                     footprint -- each cloud is rasterized and splatted into
+                     its own buffer with its OWN auto-derived point size
+                     (comparing that cloud's ideal density-based cell size to
+                     the shared grid's), then merged by keeping whichever
+                     cloud is frontmost per pixel. This is what makes a sparse
+                     photogrammetry cloud read as solid when merged with a
+                     much denser lidar cloud, without blurring the lidar.
+                     Rendering a cloud alone still lands here (if >1 cloud is
+                     configured project-wide but only one is selected for this
+                     render, `source` after `_select_subset` has only one
+                     distinct value) and degrades to the plain single-buffer
+                     path, unchanged from before this existed. An explicit
+                     non-default `point_size` is assumed to be a deliberate
+                     legacy/manual choice and always wins uniformly.
 
     Returns:
         img        : PIL Image, mode='RGB', white background
@@ -498,8 +570,8 @@ def generate_surface(
         cell_size  : the effective pixel size used (may be coarser if auto_cell)
     """
     # Chunked project + slab filter (RAM-bounded, see _project_filter)
-    u_f, v_f, w_f, c_f = _project_filter(
-        points, colors, origin, u_hat, v_hat, n_hat, w_min, w_max
+    u_f, v_f, w_f, c_f, src_f = _project_filter(
+        points, colors, origin, u_hat, v_hat, n_hat, w_min, w_max, source=source
     )
 
     if len(u_f) == 0:
@@ -515,48 +587,43 @@ def generate_surface(
         u_f, v_f, cell_size, clip_percentile, padding_m
     )
 
-    # Depth buffer, chunked: pass 1 keeps the max w per pixel; pass 2 assigns
-    # the colour of each pixel's winner (any point equal to the stored max —
-    # exact float32 comparison, since maximum.at stored these same values).
-    # Empty pixels keep depth = -inf so they never win a splat or hole-fill.
-    chunk = _chunk_pts()
-    depth = np.full(n_rows * n_cols, -np.inf, dtype=np.float32)
-    for s in range(0, len(u_f), chunk):
-        col_idx, row_idx = _project_to_pixels(
-            u_f[s:s + chunk], v_f[s:s + chunk],
-            u_min, v_min, cell_size, n_cols, n_rows,
+    distinct = np.unique(src_f) if src_f is not None else np.empty(0)
+
+    if point_size == 1 and len(distinct) > 1:
+        # Per-cloud auto point size (see docstring). Rasterize + splat each
+        # source cloud independently, then merge depth-aware (same rule as
+        # _depth_aware_splat: whichever is frontmost per pixel wins).
+        pix_depth = np.full((n_rows, n_cols), -np.inf, dtype=np.float32)
+        pix_rgb = np.zeros((n_rows, n_cols, 3), dtype=np.uint8)
+        for cid in distinct:
+            m = src_f == cid
+            u_i, v_i, w_i = u_f[m], v_f[m], w_f[m]
+            c_i = c_f[m] if c_f is not None else None
+            own_cell = _auto_cell_size(u_i, v_i, cell_size)
+            size_i = max(1, round(own_cell / cell_size))
+            depth_i, rgb_i = _rasterize_depth_rgb(
+                u_i, v_i, w_i, c_i, u_min, v_min, cell_size, n_cols, n_rows
+            )
+            depth_i, rgb_i = _depth_aware_splat(depth_i, rgb_i, size_i)
+            take = depth_i > pix_depth
+            pix_depth[take] = depth_i[take]
+            pix_rgb[take] = rgb_i[take]
+    else:
+        pix_depth, pix_rgb = _rasterize_depth_rgb(
+            u_f, v_f, w_f, c_f, u_min, v_min, cell_size, n_cols, n_rows
         )
-        flat_idx = row_idx.astype(np.int64) * n_cols + col_idx
-        np.maximum.at(depth, flat_idx, w_f[s:s + chunk])
-
-    pix_rgb = np.zeros((n_rows * n_cols, 3), dtype=np.uint8)
-    for s in range(0, len(u_f), chunk):
-        col_idx, row_idx = _project_to_pixels(
-            u_f[s:s + chunk], v_f[s:s + chunk],
-            u_min, v_min, cell_size, n_cols, n_rows,
-        )
-        flat_idx = row_idx.astype(np.int64) * n_cols + col_idx
-        winner = w_f[s:s + chunk] == depth[flat_idx]
-        if c_f is not None:
-            pix_rgb[flat_idx[winner]] = c_f[s:s + chunk][winner]
-        else:
-            pix_rgb[flat_idx[winner]] = 128   # mid-grey when the cloud has no RGB
-
-    pix_depth = depth.reshape(n_rows, n_cols)
-    pix_rgb = pix_rgb.reshape(n_rows, n_cols, 3)
-
-    # Depth-aware splat: give each point a (point_size)² footprint, but a far
-    # point can never overwrite a nearer one (fixes the streaking from the old
-    # last-write square kernel).
-    out_d, out_c = _depth_aware_splat(pix_depth, pix_rgb, point_size)
+        # Depth-aware splat: give each point a (point_size)² footprint, but a
+        # far point can never overwrite a nearer one (fixes the streaking
+        # from the old last-write square kernel).
+        pix_depth, pix_rgb = _depth_aware_splat(pix_depth, pix_rgb, point_size)
 
     # Close interior pinholes from the nearest filled pixel (depth-aware); the
     # exterior background stays white.  Lets sparse photogrammetry roofs read as
     # a solid surface once the splat has connected the points into a mass.
-    _fill_interior_holes(out_d, out_c)
+    _fill_interior_holes(pix_depth, pix_rgb)
 
     # Compose: white where still empty (exterior + holes with no filled neighbour).
-    buf = np.where((out_d > -np.inf)[:, :, None], out_c, np.uint8(255))
+    buf = np.where((pix_depth > -np.inf)[:, :, None], pix_rgb, np.uint8(255))
 
     # Flip vertically: row 0 = top of image = max v
     img_data = np.flipud(buf)
@@ -582,7 +649,7 @@ def overlay_section_cut(
     Creates a bold section-cut line effect for architectural cut sections.
     """
     # Only points within cut_half_width of the plane are kept (chunked filter).
-    u_c, v_c, _, _ = _project_filter(
+    u_c, v_c, _, _, _ = _project_filter(
         points, None, origin, u_hat, v_hat, n_hat,
         -cut_half_width, +cut_half_width,
     )

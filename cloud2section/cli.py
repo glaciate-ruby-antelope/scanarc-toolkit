@@ -49,49 +49,59 @@ def _select_subset(
     source: np.ndarray,
     name_to_idx: dict[str, int],
     clouds: list[str] | None,
-) -> tuple[np.ndarray, np.ndarray | None]:
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
     """Pick the points belonging to the selected clouds.
 
     ``clouds is None`` → all clouds: return the arrays unchanged (no copy).
     Otherwise build a boolean mask over ``source`` and slice — copying only the
-    enabled subset.
+    enabled subset. ``source`` is always returned too (sliced the same way) so
+    surface renders can size each cloud's splat footprint independently — see
+    generate_surface's per-cloud auto point size.
     """
     if clouds is None:
-        return points, colors
+        return points, colors, source
     idx = np.array([name_to_idx[n] for n in clouds], dtype=source.dtype)
     mask = np.isin(source, idx)
     sub_pts = points[mask]
     sub_col = colors[mask] if colors is not None else None
-    return sub_pts, sub_col
+    return sub_pts, sub_col, source[mask]
 
 
 def _run_vertical_job(kw: dict) -> dict:
     """Pool entry point for a facade/section (reads the forked cloud globals)."""
     sel = kw.pop("clouds")
-    pts, col = _select_subset(
+    pts, col, src = _select_subset(
         _WORKER_POINTS, _WORKER_COLORS, _WORKER_SOURCE, _WORKER_NAME_TO_IDX, sel
     )
-    return _process_vertical(cloud=pts, colors=col, **kw)
+    return _process_vertical(cloud=pts, colors=col, source=src, **kw)
 
 
 def _run_plan_job(kw: dict) -> dict:
     """Pool entry point for a plan (reads the forked cloud globals)."""
     sel = kw.pop("clouds")
-    pts, col = _select_subset(
+    pts, col, src = _select_subset(
         _WORKER_POINTS, _WORKER_COLORS, _WORKER_SOURCE, _WORKER_NAME_TO_IDX, sel
     )
-    return _process_plan(cloud=pts, colors=col, **kw)
+    return _process_plan(cloud=pts, colors=col, source=src, **kw)
 
 
 def _vertical_bounds(sec: SectionDef, proj: Project, sec_type: str) -> tuple[float, float]:
     """Return (w_min, w_max) for a vertical section.
 
-    Positive w = outward (camera/scanner side of the plane).
+    Positive w = outward (camera/scanner side of the plane). The GUI's
+    direction triangle points the other way, at -w (see canvas.py) -- it
+    points into the cut/view direction, not out toward the camera.
 
-    Facades: thin cap in front (w_front, default 1 m) + everything behind (w_back,
-             default ∞).  Camera → [w_front cap] → plane → [full depth behind].
-    Sections: slab in front of the cut (w_front, default 2 m) + nothing behind
-             (w_back, default 0 m).  Camera → [2 m slab] → plane.
+    Facades: thin cap in front (w_front, default 1 m) sits on the +w/camera
+             side; everything behind (w_back, default ∞) extends into -w, the
+             direction the triangle points.
+             Camera → [w_front cap] → plane → [full depth behind, -w].
+    Sections: unlike facades, the "front" slab (w_front, default 2 m) is what
+             you're looking AT when following the direction triangle, so it
+             sits on the -w side; "behind" (w_back, default 0 m) is behind
+             the viewer, on the +w/camera side.
+             [w_back, +w, behind viewer] → plane → [w_front slab, -w, matches
+             the triangle].
     """
     if sec_type == "facade":
         w_front = sec.w_front if sec.w_front is not None else 1.0
@@ -101,9 +111,11 @@ def _vertical_bounds(sec: SectionDef, proj: Project, sec_type: str) -> tuple[flo
             w_back = sec.slab_depth   # legacy: explicit slab_depth on facade → back bound
         else:
             w_back = _INF_DEPTH
+        return (-w_back, +w_front)
     else:  # cut section
-        # Default: show 2 m in front of the cut plane, 0 m behind.
-        # Legacy explicit slab_depth still maps to depth behind the plane.
+        # Default: show 2 m in the direction of the cut (the -w/triangle
+        # side), 0 m behind the viewer (+w). Legacy explicit slab_depth still
+        # maps to the "behind" (+w) bound, as before.
         w_front = sec.w_front if sec.w_front is not None else 2.0
         if sec.w_back is not None:
             w_back = sec.w_back
@@ -111,7 +123,7 @@ def _vertical_bounds(sec: SectionDef, proj: Project, sec_type: str) -> tuple[flo
             w_back = sec.slab_depth
         else:
             w_back = 0.0
-    return (-w_back, +w_front)
+        return (-w_front, +w_back)
 
 
 def _merge_images(fresh_images: list[dict], meta_path: Path, proj) -> list[dict]:
@@ -333,6 +345,7 @@ def _process_vertical(
     padding_m: float = 0.0,
     apply_cut_overlay: bool = False,
     cut_point_size: int = 3,
+    source: np.ndarray | None = None,
 ) -> dict:
     """
     Generate section image for a vertical section (facade or cut).
@@ -360,6 +373,7 @@ def _process_vertical(
             point_size=point_size,
             padding_m=padding_m,
             auto_cell=True,
+            source=source,
         )
     else:
         img, u_min_m, u_max_m, v_min_m, v_max_m = generate_xray(
@@ -372,7 +386,7 @@ def _process_vertical(
             padding_m=padding_m,
         )
 
-    if apply_cut_overlay:
+    if apply_cut_overlay and cut_point_size > 0:
         img = overlay_section_cut(
             img, cloud, origin, u_hat, v_hat, n_hat,
             u_min_m, v_min_m, cell_size,
@@ -432,6 +446,7 @@ def _process_plan(
     point_size: int,
     output_dir: Path,
     padding_m: float = 0.0,
+    source: np.ndarray | None = None,
 ) -> dict:
     """
     Generate section image for a horizontal plan section.
@@ -453,6 +468,7 @@ def _process_plan(
             point_size=point_size,
             padding_m=padding_m,
             auto_cell=True,
+            source=source,
         )
     else:
         img, u_min, u_max, v_min, v_max = generate_xray(
@@ -592,7 +608,11 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
             )
             if sec_type == "section":
                 kw["apply_cut_overlay"] = True
-                kw["cut_point_size"]    = sec.cut_point_size or 3
+                # Explicit 0 disables the cut overlay entirely -- must not
+                # fall back to the default 3 the way `or` would (0 is falsy).
+                kw["cut_point_size"] = (
+                    sec.cut_point_size if sec.cut_point_size is not None else 3
+                )
             jobs_list.append((_run_vertical_job, kw, sec.name))
 
     for plan in proj.plans:
@@ -850,7 +870,7 @@ def probe(project_file: Path, section_name: str):
     sec, sec_type = match
 
     points, _colors, source, name_to_idx = _load_all_clouds(proj.clouds)
-    cloud, _ = _select_subset(points, None, source, name_to_idx, sec.clouds)
+    cloud, _, _ = _select_subset(points, None, source, name_to_idx, sec.clouds)
     if sec.clouds:
         click.echo(f"  (clouds: {', '.join(sec.clouds)})")
 

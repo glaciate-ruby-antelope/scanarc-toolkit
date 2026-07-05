@@ -31,22 +31,65 @@ class TestVerticalBounds:
         assert w_min == -_INF_DEPTH         # full depth behind
 
     def test_section_defaults(self):
+        # 2 m in the direction of the cut (-w, the triangle side), nothing
+        # behind the viewer (+w).
         w_min, w_max = _vertical_bounds(_sec(), _proj(), "section")
-        assert (w_min, w_max) == (0.0, 2.0)  # 2 m in front, nothing behind
+        assert (w_min, w_max) == (-2.0, 0.0)
 
     def test_explicit_values_override(self):
         w_min, w_max = _vertical_bounds(
             _sec(w_front=0.5, w_back=3.0), _proj(), "section")
-        assert (w_min, w_max) == (-3.0, 0.5)
+        assert (w_min, w_max) == (-0.5, 3.0)
 
     def test_legacy_slab_depth_maps_to_back(self):
         w_min, w_max = _vertical_bounds(_sec(slab_depth=2.5), _proj(), "facade")
         assert (w_min, w_max) == (-2.5, 1.0)
 
     def test_explicit_w_back_beats_legacy(self):
-        w_min, _ = _vertical_bounds(
+        w_min, w_max = _vertical_bounds(
             _sec(slab_depth=2.5, w_back=4.0), _proj(), "section")
-        assert w_min == -4.0
+        assert w_max == 4.0
+
+
+class TestCutPointSizeZeroDisablesOverlay:
+    """cut_point_size=0 must skip the cut-line overlay, not fall back to the
+    default of 3 -- 0 is a real, explicit "disabled" value, not "unset"."""
+
+    def _cloud(self, tmp_path):
+        import cloud2section.cli as cli_mod
+        rng = np.random.default_rng(0)
+        cloud = rng.uniform(-1, 1, size=(200, 3)).astype(np.float64)
+        cloud[:, 0] = 0.0  # all points on the section plane (x=0)
+        called = {"n": 0}
+        orig = cli_mod.overlay_section_cut
+
+        def spy(*a, **k):
+            called["n"] += 1
+            return orig(*a, **k)
+
+        return cli_mod, cloud, called, spy
+
+    def test_zero_skips_overlay(self, tmp_path, monkeypatch):
+        cli_mod, cloud, called, spy = self._cloud(tmp_path)
+        monkeypatch.setattr(cli_mod, "overlay_section_cut", spy)
+        cli_mod._process_vertical(
+            name="s", sec_type="section", points_xy=[[0, -1], [0, 1]],
+            cloud=cloud, colors=None, cell_size=0.05, w_min=-2.0, w_max=0.0,
+            n_voxel_layers=8, render_mode="xray", point_size=1,
+            output_dir=tmp_path, apply_cut_overlay=True, cut_point_size=0,
+        )
+        assert called["n"] == 0
+
+    def test_nonzero_calls_overlay(self, tmp_path, monkeypatch):
+        cli_mod, cloud, called, spy = self._cloud(tmp_path)
+        monkeypatch.setattr(cli_mod, "overlay_section_cut", spy)
+        cli_mod._process_vertical(
+            name="s", sec_type="section", points_xy=[[0, -1], [0, 1]],
+            cloud=cloud, colors=None, cell_size=0.05, w_min=-2.0, w_max=0.0,
+            n_voxel_layers=8, render_mode="xray", point_size=1,
+            output_dir=tmp_path, apply_cut_overlay=True, cut_point_size=3,
+        )
+        assert called["n"] == 1
 
 
 class TestSelectSubset:
@@ -57,16 +100,17 @@ class TestSelectSubset:
         self.idx = {"a": 0, "b": 1}
 
     def test_none_returns_arrays_uncopied(self):
-        pts, col = _select_subset(self.points, self.colors, self.source, self.idx, None)
-        assert pts is self.points and col is self.colors
+        pts, col, src = _select_subset(self.points, self.colors, self.source, self.idx, None)
+        assert pts is self.points and col is self.colors and src is self.source
 
     def test_subset_masks_by_source(self):
-        pts, col = _select_subset(self.points, self.colors, self.source, self.idx, ["b"])
+        pts, col, src = _select_subset(self.points, self.colors, self.source, self.idx, ["b"])
         assert np.array_equal(pts, self.points[2:])
         assert np.array_equal(col, self.colors[2:])
+        assert np.array_equal(src, self.source[2:])
 
     def test_no_colors(self):
-        _, col = _select_subset(self.points, None, self.source, self.idx, ["a"])
+        _, col, _ = _select_subset(self.points, None, self.source, self.idx, ["a"])
         assert col is None
 
 
