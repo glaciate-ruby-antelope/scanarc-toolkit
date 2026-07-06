@@ -1089,6 +1089,34 @@ class MainWindow(QMainWindow):
         self._regen_act.triggered.connect(self._regenerate_preview)
         pm.addAction(self._regen_act)
 
+        # Export
+        xm = mb.addMenu("Export")
+        self._export_dxf_act = QAction("Export DXF…", self)
+        self._export_dxf_act.setToolTip(
+            "Write the flat section layout as a DXF (images referenced from\n"
+            "sections/, datums, section lines, Z0) next to the project TOML.\n"
+            "One-shot snapshot — re-export after changing sections."
+        )
+        self._export_dxf_act.triggered.connect(lambda: self._run_export("dxf"))
+        xm.addAction(self._export_dxf_act)
+
+        self._export_fcstd_act = QAction("Export FreeCAD (.FCStd)…", self)
+        self._export_fcstd_act.setToolTip(
+            "Build a ready-to-open FreeCAD file via headless FreeCAD\n"
+            "(freecadcmd). One-shot snapshot — re-export after changes."
+        )
+        self._export_fcstd_act.triggered.connect(lambda: self._run_export("freecad"))
+        xm.addAction(self._export_fcstd_act)
+
+        self._export_macro_act = QAction("Export FreeCAD Macro", self)
+        self._export_macro_act.setToolTip(
+            "Regenerate the .FCMacro from the existing rendered images\n"
+            "(no re-render). The macro updates an open FreeCAD document\n"
+            "in place when re-run."
+        )
+        self._export_macro_act.triggered.connect(lambda: self._run_export("macro"))
+        xm.addAction(self._export_macro_act)
+
         # Window
         wm = mb.addMenu("Window")
         log_act = QAction("Show Log", self)
@@ -1261,6 +1289,17 @@ class MainWindow(QMainWindow):
         self._update_generate_button()
 
         self._proc: Optional[QProcess] = None
+        # Export subprocess (separate from the generate proc so a slow FreeCAD
+        # export can never clobber the generate flow's single-proc guard).
+        self._export_proc: Optional[QProcess] = None
+        # Export kind waiting for a foreground render to finish (chained from
+        # _on_proc_done when the user accepted the "render first" prompt).
+        self._pending_export: Optional[str] = None
+        # Background render queue bookkeeping (see _bg_* methods): names whose
+        # PNG is out of date / being rendered / failed-and-held.
+        self._bg_dirty:    set[str] = set()
+        self._bg_inflight: set[str] = set()
+        self._bg_failed:   set[str] = set()
 
     # ── tab change ────────────────────────────────────────────────────────────
 
@@ -2108,6 +2147,7 @@ class MainWindow(QMainWindow):
         self._gen_sel_act.setEnabled(not generating and self._selected_key is not None)
         has_cloud = bool(self._state.get("clouds"))
         self._regen_act.setEnabled(not generating and has_cloud)
+        self._set_exporting(generating)
 
     def _generate_all(self):
         self._run_generate([])
@@ -2202,6 +2242,22 @@ class MainWindow(QMainWindow):
         self._log_win.append(f"\n{'✓ Done' if code == 0 else f'✗ Exited {code}'}\n")
         self._set_generating(False)
         self._progress_dlg.hide()
+        # A successful render brings the rendered names up to date for the
+        # background queue: --only names, or everything when none were given.
+        if code == 0 and self._proc is not None:
+            args = self._proc.arguments()
+            names = {args[i + 1] for i, a in enumerate(args)
+                     if a == "--only" and i + 1 < len(args)}
+            if names:
+                self._bg_dirty -= names
+                self._bg_failed -= names
+            else:
+                self._bg_dirty.clear()
+                self._bg_failed.clear()
+        # Chain into the export the user asked for before rendering.
+        pending, self._pending_export = self._pending_export, None
+        if pending is not None and code == 0:
+            self._run_export(pending, precheck_done=True)
 
     def _on_proc_error(self, err):
         # FailedToStart is the only error not followed by finished(), so it is the
@@ -2216,6 +2272,176 @@ class MainWindow(QMainWindow):
             self, "Generation failed",
             "Could not start the cloud2section CLI subprocess.\n\n"
             f"Command: {sys.executable} -m cloud2section run …",
+        )
+
+    # ── export (DXF / FreeCAD / macro) ────────────────────────────────────────
+
+    _EXPORT_KINDS = {
+        # kind: (menu label for messages, output suffix)
+        "dxf":     ("DXF",           ".dxf"),
+        "freecad": ("FreeCAD file",  ".FCStd"),
+        "macro":   ("FreeCAD macro", ".FCMacro"),
+    }
+
+    def _element_names(self) -> list[str]:
+        return [d.get("name", "")
+                for key in ("facades", "sections", "plans")
+                for d in self._state.get(key, [])
+                if d.get("name")]
+
+    def _stale_export_names(self) -> set[str]:
+        """Element names whose PNG is missing or not up to date."""
+        names = set(self._element_names())
+        stale = set(self._bg_dirty) | set(self._bg_inflight)
+        out_dir = self._output_dir()
+        meta_path = out_dir / "sections.json" if out_dir else None
+        if meta_path is None or not meta_path.is_file():
+            return names
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                images = {i.get("name"): i for i in json.load(f).get("images", [])}
+        except (OSError, json.JSONDecodeError):
+            return names
+        for n in names:
+            img = images.get(n)
+            if img is None or not Path(img.get("filepath", "")).is_file():
+                stale.add(n)
+        return stale & names
+
+    def _ensure_ready_for_export(self, kind: str) -> bool:
+        """Save the project and make sure every image is rendered.
+
+        Returns True when the export can proceed now. When images need
+        rendering first, starts a foreground generate with the export chained
+        behind it (via _pending_export) and returns False."""
+        if not self._element_names():
+            QMessageBox.information(
+                self, "Nothing to export",
+                "Draw at least one facade, section or plan first.")
+            return False
+        if self._toml_path is None or self._dirty:
+            self._save()
+        if self._toml_path is None:      # user cancelled the save dialog
+            return False
+        stale = self._stale_export_names()
+        if not stale:
+            return True
+        r = QMessageBox.question(
+            self, "Render images first?",
+            f"{len(stale)} image(s) are missing or out of date.\n"
+            "Render them now, then export?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+        )
+        if r != QMessageBox.StandardButton.Yes:
+            return False
+        extra: list[str] = []
+        if stale != set(self._element_names()):
+            for n in sorted(stale):
+                extra += ["--only", n]
+        self._pending_export = kind
+        self._run_generate(extra)
+        return False
+
+    def _run_export(self, kind: str, precheck_done: bool = False):
+        if self._export_proc and \
+                self._export_proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        if not precheck_done and not self._ensure_ready_for_export(kind):
+            return
+        if self._toml_path is None:
+            return
+
+        label, suffix = self._EXPORT_KINDS[kind]
+        proj_name = (self._state.get("project", {}).get("name")
+                     or self._toml_path.stem)
+        target = self._toml_path.parent / (proj_name.replace(" ", "_") + suffix)
+
+        # Overwrite confirmation — the .FCStd may contain the user's tracing
+        # work, the DXF possibly downstream edits; the macro is always safe to
+        # regenerate (status quo of every run).
+        if kind != "macro" and target.exists():
+            warn = (f"{target.name} already exists."
+                    + ("\nIt may contain your tracing work — overwrite?"
+                       if kind == "freecad" else "\nOverwrite?"))
+            r = QMessageBox.question(
+                self, "Overwrite?", warn,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            )
+            if r != QMessageBox.StandardButton.Yes:
+                return
+
+        args = ["-m", "cloud2section", "export", kind, str(self._toml_path)]
+        if kind == "freecad":
+            args.append("--force")           # confirmation happened above
+        self._log_win.append(f"\n▶ cloud2section export {kind} "
+                             f"{self._toml_path.name}\n")
+        self._export_proc = QProcess()
+        self._export_proc.setProcessChannelMode(
+            QProcess.ProcessChannelMode.MergedChannels)
+        self._export_proc.readyReadStandardOutput.connect(self._on_export_output)
+        self._export_proc.finished.connect(
+            lambda code, _st, k=kind, t=target: self._on_export_done(code, k, t))
+        self._export_proc.errorOccurred.connect(self._on_export_error)
+        self._export_proc.start(sys.executable, args)
+        self._set_exporting(True)
+
+        if kind == "freecad":
+            # Headless FreeCAD takes a while — show the (modal) progress dialog.
+            try:
+                self._progress_dlg.cancel_requested.disconnect()
+            except Exception:
+                pass
+            self._progress_dlg.cancel_requested.connect(self._cancel_export)
+            self._progress_dlg.set_message("Exporting FreeCAD file…")
+            self._progress_dlg.set_indeterminate()
+            self._progress_dlg.show()
+        else:
+            self._status.showMessage(f"Exporting {label}…")
+
+    def _set_exporting(self, exporting: bool):
+        for act in (self._export_dxf_act, self._export_fcstd_act,
+                    self._export_macro_act):
+            act.setEnabled(not exporting)
+
+    def _cancel_export(self):
+        if self._export_proc and \
+                self._export_proc.state() != QProcess.ProcessState.NotRunning:
+            self._export_proc.kill()
+        self._progress_dlg.hide()
+        self._set_exporting(False)
+        self._log_win.append("\n✗ Export cancelled\n")
+
+    def _on_export_output(self):
+        raw = bytes(self._export_proc.readAllStandardOutput()
+                    ).decode("utf-8", errors="replace")
+        self._log_win.append(raw)
+
+    def _on_export_done(self, code: int, kind: str, target: Path):
+        label, _ = self._EXPORT_KINDS[kind]
+        self._set_exporting(False)
+        self._progress_dlg.hide()
+        if code == 0:
+            self._log_win.append("\n✓ Export done\n")
+            self._status.showMessage(f"Exported {label} → {target.name}", 8000)
+        else:
+            self._log_win.append(f"\n✗ Export exited {code}\n")
+            self._status.showMessage(
+                f"Export failed — see Log (Ctrl+L)", 8000)
+
+    def _on_export_error(self, err):
+        # Same FailedToStart contract as _on_proc_error: it never emits
+        # finished(), so clean up here or the UI stays stuck.
+        if err != QProcess.ProcessError.FailedToStart:
+            return
+        self._log_win.append("\n✗ Could not start the cloud2section CLI.\n")
+        self._set_exporting(False)
+        self._progress_dlg.hide()
+        QMessageBox.critical(
+            self, "Export failed",
+            "Could not start the cloud2section CLI subprocess.\n\n"
+            f"Command: {sys.executable} -m cloud2section export …",
         )
 
     # ── save / open / new ─────────────────────────────────────────────────────

@@ -1,0 +1,205 @@
+"""GUI Export menu tests (offscreen QApplication)."""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("PyQt6")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox   # noqa: E402
+from PyQt6.QtCore import QProcess                        # noqa: E402
+
+import cloud2section.gui as gui                           # noqa: E402
+from cloud2section.gui import MainWindow                  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def win(app, tmp_path):
+    w = MainWindow()
+    w._toml_path = tmp_path / "Proj.toml"
+    w._state["project"]["name"] = "My House"
+    w._state["facades"] = [_facade("nord")]
+    w._state["plans"] = [_plan("EG")]
+    w._write_current()
+    yield w
+    w._bg_shutdown() if hasattr(w, "_bg_shutdown") else None
+    w.close()
+
+
+def _facade(name):
+    return {"name": name, "p1": [0.0, 0.0], "p2": [10.0, 0.0],
+            "w_front": None, "w_back": None, "slab_depth": None,
+            "cell_size": None, "n_voxel_layers": None, "render_mode": None,
+            "point_size": None, "cut_point_size": None, "clouds": None}
+
+
+def _plan(name):
+    return {"name": name, "z_bottom": 0.0, "z_top": 3.0,
+            "cell_size": None, "n_voxel_layers": None, "render_mode": None,
+            "point_size": None, "clouds": None}
+
+
+def _write_sections_json(win, names, with_png=True):
+    out = win._output_dir()
+    out.mkdir(parents=True, exist_ok=True)
+    images = []
+    for n in names:
+        png = out / f"{n}.png"
+        if with_png:
+            png.write_bytes(b"\x89PNG")
+        images.append({"name": n, "type": "facade", "filepath": str(png)})
+    (out / "sections.json").write_text(
+        json.dumps({"project": "My House", "images": images}))
+
+
+# ── menu ─────────────────────────────────────────────────────────────────────
+
+def test_export_menu_actions_exist(win):
+    labels = {a.text() for a in (win._export_dxf_act, win._export_fcstd_act,
+                                 win._export_macro_act)}
+    assert labels == {"Export DXF…", "Export FreeCAD (.FCStd)…",
+                      "Export FreeCAD Macro"}
+    menus = [m.title() for m in win.menuBar().findChildren(QMenu)
+             if m.parent() is win.menuBar()]
+    assert "Export" in menus
+
+
+# ── staleness matrix ─────────────────────────────────────────────────────────
+
+def test_stale_all_when_no_sections_json(win):
+    assert win._stale_export_names() == {"nord", "EG"}
+
+
+def test_stale_empty_when_complete(win):
+    _write_sections_json(win, ["nord", "EG"])
+    assert win._stale_export_names() == set()
+
+
+def test_stale_missing_name(win):
+    _write_sections_json(win, ["nord"])          # EG absent from json
+    assert win._stale_export_names() == {"EG"}
+
+
+def test_stale_missing_png(win):
+    _write_sections_json(win, ["nord", "EG"])
+    (win._output_dir() / "nord.png").unlink()
+    assert win._stale_export_names() == {"nord"}
+
+
+def test_stale_includes_bg_dirty(win):
+    _write_sections_json(win, ["nord", "EG"])
+    win._bg_dirty.add("nord")
+    assert win._stale_export_names() == {"nord"}
+    win._bg_dirty.clear()
+
+
+# ── _ensure_ready_for_export ────────────────────────────────────────────────
+
+def test_ready_no_elements(win, monkeypatch):
+    win._state["facades"] = []
+    win._state["plans"] = []
+    infos = []
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda *a, **k: infos.append(a)))
+    assert win._ensure_ready_for_export("dxf") is False
+    assert infos
+
+
+def test_ready_when_fresh(win):
+    _write_sections_json(win, ["nord", "EG"])
+    assert win._ensure_ready_for_export("dxf") is True
+
+
+def test_ready_renders_stale_subset_then_chains(win, monkeypatch):
+    _write_sections_json(win, ["EG"])            # nord stale
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    runs = []
+    monkeypatch.setattr(win, "_run_generate", lambda extra: runs.append(extra))
+    assert win._ensure_ready_for_export("dxf") is False
+    assert win._pending_export == "dxf"
+    assert runs == [["--only", "nord"]]
+
+
+def test_ready_renders_all_when_everything_stale(win, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    runs = []
+    monkeypatch.setattr(win, "_run_generate", lambda extra: runs.append(extra))
+    assert win._ensure_ready_for_export("freecad") is False
+    assert runs == [[]]
+
+
+def test_ready_user_declines_render(win, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Cancel))
+    runs = []
+    monkeypatch.setattr(win, "_run_generate", lambda extra: runs.append(extra))
+    assert win._ensure_ready_for_export("dxf") is False
+    assert runs == [] and win._pending_export is None
+
+
+# ── _run_export spawning ─────────────────────────────────────────────────────
+
+class RecordingProc(QProcess):
+    calls: list = []
+
+    def start(self, prog, args):                 # never actually spawn
+        RecordingProc.calls.append((prog, list(args)))
+
+
+@pytest.fixture
+def record_proc(monkeypatch):
+    RecordingProc.calls = []
+    monkeypatch.setattr(gui, "QProcess", RecordingProc)
+    return RecordingProc.calls
+
+
+def test_run_export_dxf_argv(win, record_proc):
+    _write_sections_json(win, ["nord", "EG"])
+    win._run_export("dxf")
+    assert len(record_proc) == 1
+    _, args = record_proc[0]
+    assert args[:4] == ["-m", "cloud2section", "export", "dxf"]
+    assert args[4].endswith("Proj.toml")
+    assert "--force" not in args
+
+
+def test_run_export_freecad_overwrite_cancel(win, record_proc, monkeypatch):
+    _write_sections_json(win, ["nord", "EG"])
+    (win._toml_path.parent / "My_House.FCStd").write_bytes(b"tracings")
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Cancel))
+    win._run_export("freecad")
+    assert record_proc == []
+
+
+def test_run_export_freecad_overwrite_confirmed(win, record_proc, monkeypatch):
+    _write_sections_json(win, ["nord", "EG"])
+    (win._toml_path.parent / "My_House.FCStd").write_bytes(b"tracings")
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    win._run_export("freecad")
+    assert len(record_proc) == 1
+    _, args = record_proc[0]
+    assert args[2:4] == ["export", "freecad"] and args[-1] == "--force"
+
+
+def test_run_export_macro_no_prompt(win, record_proc, monkeypatch):
+    _write_sections_json(win, ["nord", "EG"])
+    (win._toml_path.parent / "My_House.FCMacro").write_text("old")
+
+    def boom(*a, **k):
+        raise AssertionError("macro export must not prompt")
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(boom))
+    win._run_export("macro")
+    assert len(record_proc) == 1
