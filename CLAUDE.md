@@ -10,7 +10,9 @@ a photogrammetry mesh) and produces PNG X-ray images of
 facades, cut sections, and floor plans — positioned in 3D space. Generates a
 FreeCAD Python macro (`.FCMacro`) that loads all images as `Image::ImagePlane`
 objects at correct coordinates inside organised group folders, ready for tracing
-in the Draft workbench.
+in the Draft workbench. The same flat layout can also be exported as a **DXF**
+(for any other CAD) or a ready-to-open **.FCStd** built via headless FreeCAD —
+see "Exports (DXF / FCStd / macro)" below.
 
 X-ray algorithm: voxel accumulation (count occupied depth layers per pixel
 column, not raw point count) + sqrt tone mapping. Matches PointCab output.
@@ -33,14 +35,19 @@ cloud2section/          ← repo root (also used as a project here for testing)
 ├── README.md
 ├── CLAUDE.md
 ├── cloud2section/      ← Python package
-│   ├── cli.py           entry point: cloud loading, section dispatch, probe/init/run/info
+│   ├── cli.py           entry point: cloud loading, section dispatch, probe/init/run/info/export
 │   ├── geometry.py      vertical plane from 2 XY picks, projection math
 │   ├── projection.py    vectorised voxel X-ray + surface render (numpy only)
 │   ├── project.py       TOML loader + dataclasses (Project, SectionDef, PlanDef)
-│   ├── freecad_macro.py .FCMacro generator (groups, image planes, alignment faces)
+│   ├── layout.py        sections.json → flat-layout primitives shared by every exporter
+│   ├── freecad_macro.py .FCMacro emitter (consumes layout.py's Layout)
+│   ├── dxf_export.py    DXF emitter (ezdxf; IMAGE refs relative to the DXF)
+│   ├── freecad_export.py .FCStd export via headless freecadcmd
 │   ├── gui.py           PyQt6 main window, TOML I/O, cloud loader thread
 │   └── canvas.py        QGraphicsView canvases + interactive items
-├── tests/              ← pytest suite (geometry/projection/project/CLI helpers/GUI TOML I/O)
+├── tests/              ← pytest suite (geometry/projection/project/CLI helpers/GUI TOML I/O/
+│   │                     layout goldens/DXF readback/exports/GUI export+queue)
+│   └── data/           ← layout fixtures + golden .FCMacro files (see test_layout.py)
 ├── example/
 │   └── example_project.toml
 └── TestProject/        ← live test project (not committed)
@@ -55,6 +62,7 @@ cloud2section/          ← repo root (also used as a project here for testing)
 | `numpy` | Vectorised projection |
 | `Pillow` | PNG output |
 | `click` | CLI |
+| `ezdxf` | DXF export (IMAGE/IMAGEDEF entities) |
 
 ## Point cloud formats
 
@@ -77,8 +85,12 @@ cloud2section run   project.toml           # process all sections (parallel)
 cloud2section run   project.toml --only nord  # process one section
 cloud2section run   project.toml           # sequential by default (1 image at a time)
 cloud2section run   project.toml --jobs 0  # opt-in parallel: auto, capped at 4 (more RAM)
+cloud2section run   project.toml --no-macro  # skip the .FCMacro (GUI background queue)
 cloud2section probe project.toml <name>    # diagnose slab placement
 cloud2section info  project.toml           # print summary
+cloud2section export dxf     project.toml  # DXF of the flat layout (from sections.json)
+cloud2section export macro   project.toml  # regenerate .FCMacro only (no rendering)
+cloud2section export freecad project.toml  # .FCStd via headless FreeCAD (--force to overwrite)
 ```
 
 ## Project TOML schema
@@ -298,7 +310,8 @@ render_mode = "surface"   # override for this facade
 MyProject/
 ├── MyProject.toml
 ├── MyProject.FCMacro       ← at project root (not inside sections/)
-├── MyProject.FCStd
+├── MyProject.FCStd         ← Export → FreeCAD output (or the user's own file)
+├── MyProject.dxf           ← Export → DXF output
 ├── cloud/
 │   └── scan.e57
 └── sections/               ← output_dir
@@ -482,6 +495,109 @@ equals real-world Z (plus a constant offset common to all elements). Draw a
 horizontal reference line at any window/slab height and it will cross all facades
 and sections at the correct elevation.
 
+## Exports: layout.py + DXF + .FCStd (v0.10.0)
+
+**`layout.py` is the single source of the flat-layout geometry.**
+`compute_layout(meta)` / `load_layout(sections.json)` turn the rendered-image
+metadata into a `Layout` of frozen placement primitives (all mm):
+`ElementLayout(name, kind, image: ImagePlacement, datum_a/b: DatumCross,
+section_line: LinePrim|None)` in sections.json order, plus `z0_line` and the
+scaled datum `arm`. The band math (plan bbox, scale factor, `datum_zero_y`,
+`image_zero`, per-column `fp1_x`) moved here verbatim from `freecad_macro.py`;
+the layout constants (`_Z_FLAT_MM`, `_GAP_*`, …) and `_ident()` live here and
+are re-exported by `freecad_macro` for back-compat. Three emitters consume a
+`Layout`:
+
+- **`freecad_macro.render_macro(layout)`** — the .FCMacro text (unchanged
+  behaviour; `generate_macro` = `load_layout` + `render_macro`). Output is
+  pinned **byte-for-byte** by golden files in `tests/data/` (fixtures +
+  `golden*.FCMacro`, `tests/test_layout.py`). Regenerate goldens ONLY for a
+  deliberate, reviewed macro-template/layout change — never to make a
+  refactor pass.
+- **`dxf_export.write_dxf(layout, dxf_path)`** — DXF R2010, `$INSUNITS=4`
+  (mm), one layer per element (sanitized/de-duplicated) + a `Z0` layer.
+  Images are `IMAGE`/`IMAGEDEF` entities referencing the PNGs **relative to
+  the DXF file** (`sections/EG.png` from a project-root DXF → portable
+  folder); insert point is the image's bottom-left (layout stores centres).
+  Datum crosses = 2 LINEs + a POINT; everything flat at **z=0** (the macro's
+  Z=−100 mm is a FreeCAD-only stacking trick). Missing PNGs warn but still
+  write the reference. Note: QCAD/AutoCAD render DXF images fine; LibreCAD's
+  IMAGE support is weak (lines/layers still correct).
+- **`freecad_export.export_fcstd(macro_path, fcstd_path)`** — runs the macro
+  inside **headless FreeCAD** and saves the document. `find_freecadcmd()`
+  discovers a native `freecadcmd` or the org.freecad.FreeCAD Flatpak; when
+  cloud2section itself runs as a Flatpak it drives the host via
+  `flatpak-spawn --host` (manifest has `--talk-name=org.freedesktop.Flatpak`).
+  The driver script is written **next to the output file** — the FreeCAD
+  Flatpak sandbox cannot see /tmp. FreeCAD embeds the PNGs into the .FCStd.
+  The macro template is headless-safe: `import FreeCADGui` is guarded,
+  `obj.ViewObject` access is skipped when None (headless), and
+  viewTop/ViewFit only run `if FreeCAD.GuiUp`.
+
+**CLI**: `cloud2section export dxf|macro|freecad <toml> [-o out]`. All are pure
+transforms of the existing `sections.json` (no cloud access) and error
+helpfully if it doesn't exist yet. Defaults land at the project root as
+`<Project>.dxf` / `.FCMacro` / `.FCStd` (`proj.name.replace(" ", "_")`, same
+rule as `run`'s macro). `export freecad` refuses to overwrite an existing
+.FCStd without `--force` (it may contain the user's tracing work) and
+regenerates the macro first so it always matches sections.json.
+
+**GUI**: top-level **Export** menu (between Process and Window): Export DXF… /
+Export FreeCAD (.FCStd)… / Export FreeCAD Macro. `_run_export(kind)` saves the
+project, then `_ensure_ready_for_export` computes staleness
+(`_stale_export_names`: names missing from sections.json, PNG files missing on
+disk, or in the background queue's dirty/inflight sets) and offers to render
+first — the export is chained behind that foreground render via
+`_pending_export` in `_on_proc_done`, so exports never use silently-stale
+images. Exports run on a **dedicated `_export_proc`** QProcess (`python -m
+cloud2section export …`); DXF/FCStd get an overwrite-confirmation dialog
+(macro never prompts — regenerating it is the status quo of every run); the
+FreeCAD export shows the modal indeterminate ProgressDialog (slow), DXF/macro
+only use the status bar. Unlike the idempotent macro, DXF/FCStd are one-shot
+snapshots — re-export after changes.
+
+## Background render queue (v0.10.0)
+
+A few seconds after a facade/section/plan is drawn or edited, its PNG is
+re-rendered in the background so images are (mostly) ready at export time.
+
+- **Enqueue**: every section-level change site calls `_bg_enqueue(name)` —
+  `_on_facade_drawn`, `_on_plan_drawn`, `_canvas_geom_changed`,
+  `_canvas_plan_changed`, `_on_props_changed` (discards the pre-rename name),
+  `_reverse_facade_direction`, `_rename_item` (old name discarded);
+  `_delete_selected_items` only discards. Identity = the unique item `name`
+  (validated against state again at batch start). `_mark_dirty` itself is NOT
+  hooked (it also fires for cloud/project edits and undo restores); undo/redo
+  is an accepted gap — the export staleness check still catches missing names.
+- **Debounce + batch**: `_bg_timer` (single-shot, 3000 ms, mirrors the undo
+  `_commit_timer`) fires `_bg_maybe_start`, which batches ALL dirty names into
+  one background `run <shadow> --no-macro --only n1 --only n2 …` QProcess
+  (`_bg_spawn`, overridable for tests). While it runs, further edits
+  accumulate; on success the next batch starts immediately.
+- **Shadow TOML**: the batch renders from `.{stem}.autogen.toml` written next
+  to the real TOML (same folder → relative `output_dir`/cloud paths resolve
+  identically, PNGs + sections.json land in the real sections/). The user's
+  file is only written on explicit save. `--no-macro` (CLI flag on `run`)
+  skips `generate_macro`, so no export artifact ever reflects unsaved state.
+  The shadow is deleted by `_bg_shutdown()` and gitignored (`.*.autogen.toml`).
+- **Guards** (`_bg_maybe_start` skips silently — never a dialog from a timer;
+  dirty survives): unsaved project, CloudLoader running, foreground `_proc` or
+  `_export_proc` running, batch already running, no clouds / missing cloud
+  files, no valid names. Retried on next enqueue / save (`_write_current`
+  schedules a deferred `_bg_maybe_start`) / foreground-run completion.
+- **Failure**: nonzero exit or FailedToStart moves the inflight names to
+  `_bg_failed` (status bar points at the Log; **no auto-retry** — avoids
+  render loops) until one of them is edited again.
+- **Coexistence**: the UI stays fully live (no `_set_generating`).
+  A foreground Process run calls `_bg_cancel(requeue=True)` first (kill +
+  requeue inflight, signals disconnected before kill so a deliberate cancel
+  never marks names failed); `_on_proc_done(code==0)` clears dirty/failed for
+  the names the run covered (all, if no `--only`) and resumes the queue.
+  Cloud add/remove/relink cancel+requeue; project close/open/new and
+  `closeEvent` call `_bg_shutdown()` (full reset + shadow cleanup).
+- Orphan PNGs from renames/deletes stay on disk (harmless; `_merge_images`
+  drops them from sections.json on the next run).
+
 ## `probe` command
 
 Used to diagnose "No points found in slab" warnings:
@@ -617,6 +733,10 @@ sidebar is on the left — and was reverted in v0.9.6.
   preview — named distinctly to avoid confusion. The right-panel cloud label is
   shown in **black** with a separator bar beneath it; there is no longer an
   in-panel Regenerate button.
+- **Export** (v0.10.0): Export DXF… / Export FreeCAD (.FCStd)… / Export FreeCAD
+  Macro — see "Exports: layout.py + DXF + .FCStd" above for the full flow
+  (staleness check, render-first chaining, overwrite confirmation, dedicated
+  `_export_proc`).
 - **Window**: Show Log (Ctrl+L) / About cloud2section
 
 ### Undo/redo (v0.4.1)
@@ -922,7 +1042,9 @@ Distribution is via **Flatpak** — `packaging/flatpak/`. App ID
 `cloud2section-<version>.flatpak` bundle that installs on any distro. Deps are
 pip-installed from PyPI manylinux wheels at build time (`--share=network` build
 arg; no runtime network). Sandbox uses `--filesystem=host` because the generated
-`.FCMacro` embeds absolute image paths and the app reads/writes clouds anywhere.
+`.FCMacro` embeds absolute image paths and the app reads/writes clouds anywhere,
+plus `--talk-name=org.freedesktop.Flatpak` so Export → FreeCAD can drive the
+host's `freecadcmd` through `flatpak-spawn --host` (see freecad_export.py).
 GUI is the `command` (`cloud2section-ui`); CLI via
 `flatpak run --command=cloud2section …`. The desktop/icon/metainfo basenames must
 equal the app ID. `build-flatpak.sh` reads the version from `__init__.py`.
@@ -933,7 +1055,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.9.6**
+Current: **0.10.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin (v0.4.0)
 
