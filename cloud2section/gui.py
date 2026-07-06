@@ -1051,6 +1051,8 @@ class MainWindow(QMainWindow):
         cloud_act.triggered.connect(self._open_cloud_file)
         fm.addAction(cloud_act)
         fm.addSeparator()
+        self._export_menu = fm.addMenu("Export")
+        fm.addSeparator()
         qa = QAction("Quit", self); qa.setShortcut(QKeySequence.StandardKey.Quit)
         qa.triggered.connect(self.close); fm.addAction(qa)
 
@@ -1089,8 +1091,8 @@ class MainWindow(QMainWindow):
         self._regen_act.triggered.connect(self._regenerate_preview)
         pm.addAction(self._regen_act)
 
-        # Export
-        xm = mb.addMenu("Export")
+        # File → Export submenu (created above, populated here)
+        xm = self._export_menu
         self._export_dxf_act = QAction("Export DXF…", self)
         self._export_dxf_act.setToolTip(
             "Write the flat section layout as a DXF (images referenced from\n"

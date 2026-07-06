@@ -66,11 +66,17 @@ def _write_sections_json(win, names, with_png=True):
 def test_export_menu_actions_exist(win):
     labels = {a.text() for a in (win._export_dxf_act, win._export_fcstd_act,
                                  win._export_macro_act)}
-    assert labels == {"Export DXF…", "Export FreeCAD (.FCStd)…",
+    assert labels >= {"Export DXF…", "Export FreeCAD (.FCStd)…",
                       "Export FreeCAD Macro"}
-    menus = [m.title() for m in win.menuBar().findChildren(QMenu)
-             if m.parent() is win.menuBar()]
-    assert "Export" in menus
+    # Export is a submenu of File, not a top-level menu.
+    top = [m.title() for m in win.menuBar().findChildren(QMenu)
+           if m.parent() is win.menuBar()]
+    assert "Export" not in top
+    assert win._export_menu.title() == "Export"
+    file_menu = next(m for m in win.menuBar().findChildren(QMenu)
+                     if m.title() == "File")
+    assert win._export_menu.parent() is file_menu
+    assert {a.text() for a in win._export_menu.actions()} >= labels
 
 
 # ── staleness matrix ─────────────────────────────────────────────────────────
