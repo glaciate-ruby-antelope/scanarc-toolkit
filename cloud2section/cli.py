@@ -772,6 +772,35 @@ def export_dxf(project_file: Path, output: Path | None, split: bool):
                    f"{proj.output_dir.name}/")
 
 
+@export.command("ifc")
+@click.argument("project_file", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--output", "-o",
+    type=click.Path(path_type=Path), default=None,
+    help="Output IFC path (default: <Project>.ifc next to the TOML).",
+)
+def export_ifc(project_file: Path, output: Path | None):
+    """
+    Write the section layout as an IFC4 file (Site > Building > Storeys).
+
+    Each plan/facade/section becomes an IfcBuildingStorey holding a textured
+    image quad, its datum crosses and (verticals) its section line; the Z0
+    line sits at building level.  Image textures reference the PNGs relative
+    to the IFC file; viewers that don't render IFC textures still get the
+    quad plus an IfcDocumentReference to the PNG.  One-shot snapshot —
+    re-export after changing sections.
+    """
+    from .ifc_export import write_ifc
+    from .layout import load_layout
+
+    proj, meta_path, base_name = _export_paths(project_file)
+    ifc_path = output or project_file.parent / f"{base_name}.ifc"
+    warnings = write_ifc(load_layout(meta_path), ifc_path)
+    for w in warnings:
+        click.echo(f"  [WARNING] {w}", err=True)
+    click.echo(f"✓  IFC → {ifc_path}")
+
+
 @export.command("macro")
 @click.argument("project_file", type=click.Path(exists=True, path_type=Path))
 @click.option(

@@ -1,0 +1,126 @@
+"""IFC export tests: hierarchy + geometry readback via ifcopenshell."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+ifcopenshell = pytest.importorskip("ifcopenshell")
+
+from click.testing import CliRunner          # noqa: E402
+from PIL import Image                         # noqa: E402
+
+from cloud2section.cli import main as cli_main        # noqa: E402
+from cloud2section.ifc_export import write_ifc        # noqa: E402
+from cloud2section.layout import load_layout          # noqa: E402
+
+DATA = Path(__file__).parent / "data"
+
+
+@pytest.fixture
+def project_dir(tmp_path: Path) -> Path:
+    sections = tmp_path / "sections"
+    sections.mkdir()
+    meta = json.loads((DATA / "layout_fixture.json").read_text())
+    for img in meta["images"]:
+        png = sections / (Path(img["filepath"]).name)
+        Image.new("RGB", (4, 3), "white").save(png)
+        img["filepath"] = str(png)
+    (sections / "sections.json").write_text(json.dumps(meta), encoding="utf-8")
+    return tmp_path
+
+
+def _write(project_dir) -> Path:
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    out = project_dir / "Test_House.ifc"
+    warnings = write_ifc(layout, out)
+    assert warnings == []
+    return out
+
+
+def test_ifc_hierarchy(project_dir):
+    f = ifcopenshell.open(_write(project_dir))
+    assert f.schema == "IFC4"
+    project = f.by_type("IfcProject")[0]
+    assert project.Name == "Test House"
+
+    site = f.by_type("IfcSite")[0]
+    building = f.by_type("IfcBuilding")[0]
+    assert site.Name == "Site" and building.Name == "Test House"
+    # project ⊃ site ⊃ building
+    aggs = {(r.RelatingObject, tuple(r.RelatedObjects))
+            for r in f.by_type("IfcRelAggregates")}
+    assert any(r == project and site in objs for r, objs in aggs)
+    assert any(r == site and building in objs for r, objs in aggs)
+
+    storeys = {s.Name: s for s in f.by_type("IfcBuildingStorey")}
+    assert set(storeys) == {"nord", "AA", "EG", "1. OG"}
+    assert storeys["nord"].Description == "facade"
+    assert storeys["EG"].Description == "plan"
+    assert any(r == building and set(objs) == set(storeys.values())
+               for r, objs in aggs)
+
+
+def test_ifc_storey_contents(project_dir):
+    f = ifcopenshell.open(_write(project_dir))
+    contained = {}
+    for rel in f.by_type("IfcRelContainedInSpatialStructure"):
+        contained.setdefault(rel.RelatingStructure.Name,
+                             []).extend(rel.RelatedElements)
+
+    nord = {e.Name for e in contained["nord"]}
+    assert nord == {"nord Image", "nord Datum A", "nord Datum B",
+                    "nord Section Line"}
+    eg = {e.Name for e in contained["EG"]}
+    assert eg == {"EG Image", "EG Datum A", "EG Datum B"}   # plans: no line
+    # Z0 lives at building level
+    building = f.by_type("IfcBuilding")[0]
+    assert {e.Name for e in contained[building.Name]} == {"Z0 Level"}
+
+
+def test_ifc_image_quad_and_texture(project_dir):
+    f = ifcopenshell.open(_write(project_dir))
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    eg = next(el for el in layout.elements if el.name == "EG")
+
+    quads = [p for p in f.by_type("IfcBuildingElementProxy")
+             if p.Name == "EG Image"]
+    assert len(quads) == 1
+    faceset = quads[0].Representation.Representations[0].Items[0]
+    assert faceset.is_a("IfcTriangulatedFaceSet")
+    coords = faceset.Coordinates.CoordList
+    xs = [c[0] for c in coords]; ys = [c[1] for c in coords]
+    assert min(xs) == pytest.approx(eg.image.cx - eg.image.xsize / 2)
+    assert max(ys) == pytest.approx(eg.image.cy + eg.image.ysize / 2)
+
+    textures = {t.URLReference for t in f.by_type("IfcImageTexture")}
+    assert "sections/EG.png" in textures
+    # texture map bound to the quad
+    tmaps = [m for m in f.by_type("IfcIndexedTriangleTextureMap")
+             if m.MappedTo == faceset]
+    assert len(tmaps) == 1
+    # document reference fallback on the storey
+    docrels = f.by_type("IfcRelAssociatesDocument")
+    locs = {r.RelatingDocument.Location for r in docrels}
+    assert "sections/EG.png" in locs
+
+
+def test_ifc_units_mm(project_dir):
+    f = ifcopenshell.open(_write(project_dir))
+    length = [u for u in f.by_type("IfcSIUnit")
+              if u.UnitType == "LENGTHUNIT"][0]
+    assert length.Prefix == "MILLI"
+
+
+def test_cli_export_ifc(project_dir):
+    toml = project_dir / "Test.toml"
+    toml.write_text(
+        '[project]\nname = "Test House"\noutput_dir = "sections"\n'
+        'las_file = "fake.laz"\n',
+        encoding="utf-8",
+    )
+    (project_dir / "fake.laz").touch()
+    res = CliRunner().invoke(cli_main, ["export", "ifc", str(toml)])
+    assert res.exit_code == 0, res.output
+    assert (project_dir / "Test_House.ifc").is_file()
+    assert "IFC →" in res.output

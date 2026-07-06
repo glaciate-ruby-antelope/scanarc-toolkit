@@ -1110,6 +1110,15 @@ class MainWindow(QMainWindow):
         self._export_fcstd_act.triggered.connect(lambda: self._run_export("freecad"))
         xm.addAction(self._export_fcstd_act)
 
+        self._export_ifc_act = QAction("Export IFC…", self)
+        self._export_ifc_act.setToolTip(
+            "Write the layout as an IFC4 file: Site > Building > one Storey\n"
+            "per plan/facade/section, with textured image quads, datums and\n"
+            "section lines. One-shot snapshot — re-export after changes."
+        )
+        self._export_ifc_act.triggered.connect(lambda: self._run_export("ifc"))
+        xm.addAction(self._export_ifc_act)
+
         self._export_macro_act = QAction("Export FreeCAD Macro", self)
         self._export_macro_act.setToolTip(
             "Regenerate the .FCMacro from the existing rendered images\n"
@@ -2451,6 +2460,7 @@ class MainWindow(QMainWindow):
     _EXPORT_KINDS = {
         # kind: (menu label for messages, output suffix)
         "dxf":     ("DXF",           ".dxf"),
+        "ifc":     ("IFC",           ".ifc"),
         "freecad": ("FreeCAD file",  ".FCStd"),
         "macro":   ("FreeCAD macro", ".FCMacro"),
     }
@@ -2573,8 +2583,8 @@ class MainWindow(QMainWindow):
             self._status.showMessage(f"Exporting {label}…")
 
     def _set_exporting(self, exporting: bool):
-        for act in (self._export_dxf_act, self._export_fcstd_act,
-                    self._export_macro_act):
+        for act in (self._export_dxf_act, self._export_ifc_act,
+                    self._export_fcstd_act, self._export_macro_act):
             act.setEnabled(not exporting)
 
     def _cancel_export(self):

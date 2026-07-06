@@ -1,0 +1,200 @@
+"""
+IFC export of the flat section layout (IFC4, via ifcopenshell).
+
+Reproduces the macro's hierarchy in IFC spatial structure:
+
+    IfcProject
+     └ IfcSite "Site"
+        └ IfcBuilding (<project name>)
+           ├ IfcBuildingStorey per element ("EG", "nord", "AA", …)
+           │    ├ image quad  (IfcBuildingElementProxy, textured with the PNG)
+           │    ├ 2 datum crosses (IfcAnnotation polylines)
+           │    └ section line   (IfcAnnotation, verticals only)
+           └ Z0 Level line       (IfcAnnotation, contained in the building)
+
+IFC has no first-class raster-image entity, so each image is a flat
+two-triangle `IfcTriangulatedFaceSet` quad at the image's sheet position,
+textured via `IfcImageTexture` + `IfcIndexedTriangleTextureMap` with a URL
+**relative to the IFC file** (``sections/<name>.png``). Texture rendering is
+viewer-dependent (Bonsai/BlenderBIM renders it; many viewers show only the
+quad), so the PNG is *also* attached to its storey as an
+`IfcDocumentReference` — the link survives in data either way.  Each element
+storey's Description carries its kind ("plan"/"facade"/"section").
+
+All geometry is flat at z=0 in **millimetres** (project length unit = mm),
+same coordinates as the DXF sheet.  Like the DXF, the IFC is a one-shot
+snapshot — re-export after changing sections.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import ifcopenshell
+import ifcopenshell.api.aggregate
+import ifcopenshell.api.context
+import ifcopenshell.api.project
+import ifcopenshell.api.root
+import ifcopenshell.api.spatial
+import ifcopenshell.api.unit
+
+from .layout import ElementLayout, Layout, LinePrim
+
+
+def _polyline(f, ctx, points_2d):
+    """IfcShapeRepresentation for one polyline (list of (x, y) mm, z=0)."""
+    pts = [f.create_entity("IfcCartesianPoint", Coordinates=(float(x), float(y), 0.0))
+           for x, y in points_2d]
+    poly = f.create_entity("IfcPolyline", Points=pts)
+    return f.create_entity(
+        "IfcShapeRepresentation", ContextOfItems=ctx,
+        RepresentationIdentifier="Annotation", RepresentationType="Curve3D",
+        Items=[poly])
+
+
+def _place(f, product, shape_reps):
+    product.ObjectPlacement = f.create_entity(
+        "IfcLocalPlacement",
+        RelativePlacement=f.create_entity(
+            "IfcAxis2Placement3D",
+            Location=f.create_entity("IfcCartesianPoint",
+                                     Coordinates=(0.0, 0.0, 0.0))))
+    product.Representation = f.create_entity(
+        "IfcProductDefinitionShape", Representations=shape_reps)
+
+
+def _annotation(f, ctx, name, polylines):
+    ann = ifcopenshell.api.root.create_entity(f, ifc_class="IfcAnnotation",
+                                              name=name)
+    reps = [_polyline(f, ctx, pl) for pl in polylines]
+    _place(f, ann, reps)
+    return ann
+
+
+def _datum_cross_polylines(cx, cy, arm):
+    return [
+        [(cx - arm, cy), (cx + arm, cy)],
+        [(cx, cy - arm), (cx, cy + arm)],
+    ]
+
+
+def _image_quad(f, ctx, el: ElementLayout, ifc_dir: Path,
+                warnings: list[str]):
+    """IfcBuildingElementProxy: textured two-triangle quad at the image spot."""
+    img = el.image
+    x1, y1 = img.cx - img.xsize / 2, img.cy - img.ysize / 2
+    x2, y2 = img.cx + img.xsize / 2, img.cy + img.ysize / 2
+    plist = f.create_entity(
+        "IfcCartesianPointList3D",
+        CoordList=[(x1, y1, 0.0), (x2, y1, 0.0), (x2, y2, 0.0), (x1, y2, 0.0)])
+    faceset = f.create_entity(
+        "IfcTriangulatedFaceSet", Coordinates=plist, Closed=False,
+        CoordIndex=[(1, 2, 3), (1, 3, 4)])
+
+    if not Path(img.filepath).is_file():
+        warnings.append(f"{el.name}: image not found: {img.filepath} "
+                        "(texture reference written anyway)")
+    try:
+        rel = os.path.relpath(img.filepath, ifc_dir)
+    except ValueError:
+        rel = img.filepath
+    url = Path(rel).as_posix()
+    texture = f.create_entity(
+        "IfcImageTexture", RepeatS=False, RepeatT=False,
+        Mode="MODULATE", URLReference=url)
+    # Map texture corners to the quad's two triangles (PNG row 0 = top, so
+    # v=0 is the image's top edge; quad point 1 = lower-left → (0, 0) in IFC
+    # texture space means lower-left per ISO 10303, matching a bottom-up map).
+    tex_verts = f.create_entity(
+        "IfcTextureVertexList",
+        TexCoordsList=[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+    f.create_entity(
+        "IfcIndexedTriangleTextureMap", Maps=[texture], MappedTo=faceset,
+        TexCoords=tex_verts, TexCoordIndex=[(1, 2, 3), (1, 3, 4)])
+    tex_style = f.create_entity("IfcSurfaceStyleWithTextures",
+                                Textures=[texture])
+    surf_style = f.create_entity("IfcSurfaceStyle", Side="BOTH",
+                                 Styles=[tex_style])
+    f.create_entity("IfcStyledItem", Item=faceset, Styles=[surf_style])
+
+    rep = f.create_entity(
+        "IfcShapeRepresentation", ContextOfItems=ctx,
+        RepresentationIdentifier="Body", RepresentationType="Tessellation",
+        Items=[faceset])
+    proxy = ifcopenshell.api.root.create_entity(
+        f, ifc_class="IfcBuildingElementProxy", name=f"{el.name} Image")
+    _place(f, proxy, [rep])
+    return proxy, url
+
+
+def write_ifc(layout: Layout, ifc_path: Path) -> list[str]:
+    """Write the layout as an IFC4 file. Returns human-readable warnings."""
+    warnings: list[str] = []
+    f = ifcopenshell.api.project.create_file(version="IFC4")
+
+    project = ifcopenshell.api.root.create_entity(
+        f, ifc_class="IfcProject", name=layout.project)
+    units = ifcopenshell.api.unit.add_si_unit(f, unit_type="LENGTHUNIT",
+                                              prefix="MILLI")
+    ifcopenshell.api.unit.assign_unit(f, units=[units])
+    model_ctx = ifcopenshell.api.context.add_context(f, context_type="Model")
+    body_ctx = ifcopenshell.api.context.add_context(
+        f, context_type="Model", context_identifier="Body",
+        target_view="MODEL_VIEW", parent=model_ctx)
+
+    site = ifcopenshell.api.root.create_entity(f, ifc_class="IfcSite",
+                                               name="Site")
+    building = ifcopenshell.api.root.create_entity(
+        f, ifc_class="IfcBuilding", name=layout.project)
+    ifcopenshell.api.aggregate.assign_object(f, products=[site],
+                                             relating_object=project)
+    ifcopenshell.api.aggregate.assign_object(f, products=[building],
+                                             relating_object=site)
+
+    arm = layout.arm
+    storeys = []
+    for el in layout.elements:
+        storey = ifcopenshell.api.root.create_entity(
+            f, ifc_class="IfcBuildingStorey", name=el.name)
+        storey.Description = el.kind
+        storeys.append(storey)
+
+        products = []
+        quad, url = _image_quad(f, body_ctx, el, ifc_path.parent, warnings)
+        products.append(quad)
+        products.append(_annotation(
+            f, body_ctx, f"{el.name} Datum A",
+            _datum_cross_polylines(el.datum_a.cx, el.datum_a.cy, arm)))
+        products.append(_annotation(
+            f, body_ctx, f"{el.name} Datum B",
+            _datum_cross_polylines(el.datum_b.cx, el.datum_b.cy, arm)))
+        if el.section_line is not None:
+            sl: LinePrim = el.section_line
+            products.append(_annotation(
+                f, body_ctx, f"{el.name} Section Line",
+                [[(sl.x1, sl.y1), (sl.x2, sl.y2)]]))
+        ifcopenshell.api.spatial.assign_container(
+            f, products=products, relating_structure=storey)
+
+        # Data-level link to the PNG, independent of texture support.
+        doc = f.create_entity("IfcDocumentReference", Location=url,
+                              Name=f"{el.name} render")
+        f.create_entity(
+            "IfcRelAssociatesDocument",
+            GlobalId=ifcopenshell.guid.new(),
+            RelatedObjects=[storey], RelatingDocument=doc)
+
+    if storeys:
+        ifcopenshell.api.aggregate.assign_object(
+            f, products=storeys, relating_object=building)
+
+    if layout.z0_line is not None:
+        z0 = layout.z0_line
+        ann = _annotation(f, body_ctx, "Z0 Level",
+                          [[(z0.x1, z0.y1), (z0.x2, z0.y2)]])
+        ifcopenshell.api.spatial.assign_container(
+            f, products=[ann], relating_structure=building)
+
+    f.write(str(ifc_path))
+    return warnings

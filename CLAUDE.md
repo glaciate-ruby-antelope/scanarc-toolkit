@@ -41,7 +41,8 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── project.py       TOML loader + dataclasses (Project, SectionDef, PlanDef)
 │   ├── layout.py        sections.json → flat-layout primitives shared by every exporter
 │   ├── freecad_macro.py .FCMacro emitter (consumes layout.py's Layout)
-│   ├── dxf_export.py    DXF emitter (ezdxf; IMAGE refs relative to the DXF)
+│   ├── dxf_export.py    DXF emitter (ezdxf; combined sheet + per-element split)
+│   ├── ifc_export.py    IFC4 emitter (ifcopenshell; storey per element)
 │   ├── freecad_export.py .FCStd export via headless freecadcmd
 │   ├── gui.py           PyQt6 main window, TOML I/O, cloud loader thread
 │   └── canvas.py        QGraphicsView canvases + interactive items
@@ -63,6 +64,7 @@ cloud2section/          ← repo root (also used as a project here for testing)
 | `Pillow` | PNG output |
 | `click` | CLI |
 | `ezdxf` | DXF export (IMAGE/IMAGEDEF entities) |
+| `ifcopenshell` | IFC4 export (Site/Building/Storey hierarchy + textured quads) |
 
 ## Point cloud formats
 
@@ -88,7 +90,8 @@ cloud2section run   project.toml --jobs 0  # opt-in parallel: auto, capped at 4 
 cloud2section run   project.toml --no-macro  # skip the .FCMacro (GUI background queue)
 cloud2section probe project.toml <name>    # diagnose slab placement
 cloud2section info  project.toml           # print summary
-cloud2section export dxf     project.toml  # DXF of the flat layout (from sections.json)
+cloud2section export dxf     project.toml  # DXF sheet + per-element DXFs (--no-split for sheet only)
+cloud2section export ifc     project.toml  # IFC4 (Site > Building > Storey per element)
 cloud2section export macro   project.toml  # regenerate .FCMacro only (no rendering)
 cloud2section export freecad project.toml  # .FCStd via headless FreeCAD (--force to overwrite)
 ```
@@ -495,7 +498,7 @@ equals real-world Z (plus a constant offset common to all elements). Draw a
 horizontal reference line at any window/slab height and it will cross all facades
 and sections at the correct elevation.
 
-## Exports: layout.py + DXF + .FCStd (v0.10.0)
+## Exports: layout.py + DXF + IFC + .FCStd (v0.10.0, extended v0.11.0)
 
 **`layout.py` is the single source of the flat-layout geometry.**
 `compute_layout(meta)` / `load_layout(sections.json)` turn the rendered-image
@@ -514,15 +517,50 @@ are re-exported by `freecad_macro` for back-compat. Three emitters consume a
   `golden*.FCMacro`, `tests/test_layout.py`). Regenerate goldens ONLY for a
   deliberate, reviewed macro-template/layout change — never to make a
   refactor pass.
-- **`dxf_export.write_dxf(layout, dxf_path)`** — DXF R2010, `$INSUNITS=4`
-  (mm), one layer per element (sanitized/de-duplicated) + a `Z0` layer.
-  Images are `IMAGE`/`IMAGEDEF` entities referencing the PNGs **relative to
-  the DXF file** (`sections/EG.png` from a project-root DXF → portable
-  folder); insert point is the image's bottom-left (layout stores centres).
-  Datum crosses = 2 LINEs + a POINT; everything flat at **z=0** (the macro's
-  Z=−100 mm is a FreeCAD-only stacking trick). Missing PNGs warn but still
-  write the reference. Note: QCAD/AutoCAD render DXF images fine; LibreCAD's
-  IMAGE support is weak (lines/layers still correct).
+- **`dxf_export.write_dxf(layout, dxf_path)`** — the combined sheet: DXF
+  R2010, `$INSUNITS=4` (mm), one layer per element (sanitized/de-duplicated)
+  + a `Z0` layer. Images are `IMAGE`/`IMAGEDEF` entities referencing the PNGs
+  **relative to the DXF file** (`sections/EG.png` from a project-root DXF →
+  portable folder); insert point is the image's bottom-left (layout stores
+  centres). Datum crosses = 2 LINEs + a POINT; everything flat at **z=0**
+  (the macro's Z=−100 mm is a FreeCAD-only stacking trick). Missing PNGs warn
+  but still write the reference.
+  **CAD decode budget (v0.11.0):** Qt-based CADs (QCAD, LibreCAD) silently
+  refuse raster images whose *decoded* size exceeds Qt's allocation limit
+  (~128 MB — e.g. a 12000×6000 RGB render; verified with a headless QCAD
+  probe, which is why large facade/section images showed nothing while small
+  plan images displayed). `_prepare_image` estimates the decoded size
+  (1 B/px greyscale, 4 B/px colour) and above `_CAD_DECODE_BUDGET` (96 MB)
+  writes a downsampled `<name>_dxfview.png` sidecar next to the original
+  (mtime-cached) and references that instead; the full-resolution PNG is
+  untouched. `PIL.Image.MAX_IMAGE_PIXELS` is disabled in this module (our
+  renders routinely exceed PIL's decompression-bomb limit). FreeCAD's own
+  DXF *importer* ignores IMAGE entities entirely — that is inherent to
+  FreeCAD; use the macro/.FCStd for FreeCAD.
+- **`dxf_export.write_dxf_split(layout, out_dir)` (v0.11.0)** — one DXF per
+  element written into the sections folder next to the PNGs, image referenced
+  by **basename only** (the most portable convention; matches PointCab's
+  per-slice exports). Verticals are in element-local coordinates — P1 at X=0,
+  real-world Z=0 at Y=0 with a local `Z0` line (the element's sheet anchor
+  `(anchor_x, anchor_y) = (fp1_x, image_zero)` is stored on `ElementLayout`
+  for exactly this translation); the datum pair keeps its sheet-frame offset
+  below the image so |A−B| plan alignment still works. Plans keep real-world
+  XY and get no Z0 line. `export dxf` writes sheet + split by default;
+  `--no-split` opts out.
+- **`ifc_export.write_ifc(layout, ifc_path)` (v0.11.0)** — IFC4 via
+  **ifcopenshell** (core dep; written directly — the FreeCAD 1.1 Flatpak
+  ships only a disabled IfcOpenShell stub, so routing through freecadcmd was
+  rejected). Hierarchy mirrors the macro: IfcProject → IfcSite "Site" →
+  IfcBuilding (project name) → one **IfcBuildingStorey per element** (its
+  `Description` carries the kind "plan"/"facade"/"section"), Z0 Level at
+  building level. Each storey holds a textured image quad
+  (IfcBuildingElementProxy with a 2-triangle IfcTriangulatedFaceSet +
+  IfcImageTexture/IfcIndexedTriangleTextureMap, URL relative to the IFC) and
+  IfcAnnotation polylines for datum crosses / section line. Texture rendering
+  is viewer-dependent (Bonsai/BlenderBIM yes, many viewers only show the
+  quad), so each storey also gets an IfcDocumentReference to its PNG. Length
+  unit = mm; all geometry flat at z=0 (same coordinates as the DXF sheet).
+  Output passes `ifcopenshell.validate` with zero errors.
 - **`freecad_export.export_fcstd(macro_path, fcstd_path)`** — runs the macro
   inside **headless FreeCAD** and saves the document. `find_freecadcmd()`
   discovers a native `freecadcmd` or the org.freecad.FreeCAD Flatpak; when
@@ -534,7 +572,7 @@ are re-exported by `freecad_macro` for back-compat. Three emitters consume a
   `obj.ViewObject` access is skipped when None (headless), and
   viewTop/ViewFit only run `if FreeCAD.GuiUp`.
 
-**CLI**: `cloud2section export dxf|macro|freecad <toml> [-o out]`. All are pure
+**CLI**: `cloud2section export dxf|ifc|macro|freecad <toml> [-o out]`. All are pure
 transforms of the existing `sections.json` (no cloud access) and error
 helpfully if it doesn't exist yet. Defaults land at the project root as
 `<Project>.dxf` / `.FCMacro` / `.FCStd` (`proj.name.replace(" ", "_")`, same
@@ -542,8 +580,10 @@ rule as `run`'s macro). `export freecad` refuses to overwrite an existing
 .FCStd without `--force` (it may contain the user's tracing work) and
 regenerates the macro first so it always matches sections.json.
 
-**GUI**: top-level **Export** menu (between Process and Window): Export DXF… /
-Export FreeCAD (.FCStd)… / Export FreeCAD Macro. `_run_export(kind)` saves the
+**GUI**: **File → Export** submenu (moved from a top-level menu in v0.11.0;
+`self._export_menu` is created inside the File block and populated in the
+export block of `_build_menu`): Export DXF… / Export IFC… / Export FreeCAD
+(.FCStd)… / Export FreeCAD Macro. `_run_export(kind)` saves the
 project, then `_ensure_ready_for_export` computes staleness
 (`_stale_export_names`: names missing from sections.json, PNG files missing on
 disk, or in the background queue's dirty/inflight sets) and offers to render
@@ -1055,7 +1095,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.10.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.11.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin (v0.4.0)
 
