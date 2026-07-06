@@ -1,0 +1,22 @@
+{
+  "project": "",
+  "images": [
+    {
+      "type": "plan",
+      "name": "Slab OG",
+      "filepath": "/nonexistent/proj/sections/Slab OG.png",
+      "center_mm": [0.0, 0.0, 3200.0],
+      "xsize_mm": 9600.0,
+      "ysize_mm": 7200.0,
+      "alpha_deg": 0.0,
+      "cell_size": 0.005,
+      "render_mode": "surface",
+      "z_bottom": 3.0,
+      "z_top": 3.4,
+      "u_min_m": -4.8,
+      "u_max_m": 4.8,
+      "v_min_m": -3.6,
+      "v_max_m": 3.6
+    }
+  ]
+}

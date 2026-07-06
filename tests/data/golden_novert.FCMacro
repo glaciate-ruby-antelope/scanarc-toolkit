@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+# cloud2section — FreeCAD BIM import macro
+# Generated automatically — do not edit.
+# Regenerate:  cloud2section run <project.toml>
+#
+# Builds a BIM (Arch) hierarchy:
+#   Site
+#    └ Building (<project>)
+#       ├ Plans      (group) → one Level per plan      (image + 2 datums)
+#       ├ Facades    (group) → one Level per facade    (image + 2 datums + line)
+#       └ Sections   (group) → one Level per section   (image + 2 datums + line)
+#
+# Each Level is an Arch BuildingPart: double-click it to activate, then draw —
+# your Draft/BIM lines land inside that Level automatically.
+#
+# Layout is unchanged from the Draft version: every image is flat on XY at
+# Z=-100 mm, in three bands (plans / datums+section-lines / images), with the
+# same real-world height on the same Y across all facades and sections.
+# A black "Z0 Level" line marks Z=0 across the image band.
+#
+# Align a plan Level to a facade/section (datum crosses share |A-B|):
+#   1. Duplicate the plan Level.  2. Draft Move: snap its Datum A -> section Datum A.
+#   3. Draft Rotate around A: align Datum B -> section Datum B.
+
+import os
+import Part
+import FreeCAD
+import FreeCADGui
+
+try:
+    import Arch
+except Exception as exc:                      # pragma: no cover - runs in FreeCAD
+    Arch = None
+    FreeCAD.Console.PrintError(
+        "[cloud2section] Arch/BIM workbench not available: %s\n"
+        "  Enable the BIM workbench, then re-run this macro.\n" % exc)
+
+doc = FreeCAD.activeDocument()
+if doc is None:
+    doc = FreeCAD.newDocument("Sections")
+
+
+def _find_arch(label):
+    """An existing Arch container (Site/Building/Level) with this Label, if any.
+    Arch objects carry an IfcType property; images/datums/lines do not — so a
+    Level never collides with same-named geometry placed inside it."""
+    for o in doc.Objects:
+        if getattr(o, "Label", None) == label and hasattr(o, "IfcType"):
+            return o
+    return None
+
+
+def _upsert_site(label):
+    obj = _find_arch(label)
+    if obj is None and Arch is not None:
+        obj = Arch.makeSite()
+    if obj is not None:
+        obj.Label = label
+    return obj
+
+
+def _upsert_building(label):
+    obj = _find_arch(label)
+    if obj is None and Arch is not None:
+        obj = Arch.makeBuilding()
+    if obj is not None:
+        obj.Label = label
+    return obj
+
+
+def _upsert_level(label, storey=False):
+    """Arch BuildingPart used as a grouping/drawing container (a BIM Level)."""
+    obj = _find_arch(label)
+    if obj is None and Arch is not None:
+        obj = Arch.makeBuildingPart()
+    if obj is not None:
+        obj.Label = label
+        if storey:
+            try:
+                obj.IfcType = "Building Storey"
+            except Exception:
+                pass
+    return obj
+
+
+def _upsert_group(name, label):
+    obj = doc.getObject(name)
+    if obj is None:
+        obj = doc.addObject("App::DocumentObjectGroup", name)
+    obj.Label = label
+    return obj
+
+
+def _upsert_plane(name, label, filepath, cx_mm, cy_mm, cz_mm,
+                  xsize_mm, ysize_mm, alpha_deg=0.0):
+    if not os.path.isfile(filepath):
+        FreeCAD.Console.PrintError(f"[cloud2section] Image not found: {filepath}\n")
+        return None
+    obj = doc.getObject(name)
+    if obj is None:
+        obj = doc.addObject("Image::ImagePlane", name)
+    obj.Label     = label
+    obj.ImageFile = filepath
+    obj.XSize     = xsize_mm
+    obj.YSize     = ysize_mm
+    rot = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), alpha_deg)
+    obj.Placement = FreeCAD.Placement(FreeCAD.Vector(cx_mm, cy_mm, cz_mm), rot)
+    try:
+        obj.ViewObject.Transparency = 0
+        obj.ViewObject.Selectable   = False
+    except Exception:
+        pass
+    return obj
+
+
+def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
+                 color=(0.0, 0.0, 0.0), width=2.0):
+    """Coloured line between two XY positions."""
+    obj = doc.getObject(name)
+    if obj is None:
+        obj = doc.addObject("Part::Feature", name)
+    obj.Shape = Part.makeLine(
+        FreeCAD.Vector(x1, y1, cz_mm),
+        FreeCAD.Vector(x2, y2, cz_mm))
+    obj.Label = label
+    try:
+        obj.ViewObject.LineColor = color
+        obj.ViewObject.LineWidth = width
+    except Exception:
+        pass
+    return obj
+
+
+def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, arm_mm=640.0):
+    """Black cross (one horizontal + one vertical line through the centre) with a
+    centre vertex as the snap point. Each line is 2*arm_mm long. Snap to the centre
+    via endpoint snap (the lone vertex) or the lines' intersection."""
+    c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
+    hx = FreeCAD.Vector(arm_mm, 0, 0)
+    vy = FreeCAD.Vector(0, arm_mm, 0)
+    hline = Part.makeLine(c.sub(hx), c.add(hx))
+    vline = Part.makeLine(c.sub(vy), c.add(vy))
+    obj = doc.getObject(name)
+    if obj is None:
+        obj = doc.addObject("Part::Feature", name)
+    obj.Shape = Part.Compound([hline, vline, Part.Vertex(c)])
+    obj.Label = label
+    try:
+        obj.ViewObject.LineColor  = (0.0, 0.0, 0.0)
+        obj.ViewObject.LineWidth  = 2.0
+        obj.ViewObject.PointColor = (0.0, 0.0, 0.0)
+        obj.ViewObject.PointSize  = 6.0
+    except Exception:
+        pass
+    return obj
+
+
+def _nest(parent, *children):
+    """File children into a group-like parent (Site / Building / group / Level)."""
+    if parent is None:
+        return
+    for c in children:
+        if c is None:
+            continue
+        try:
+            if c not in parent.Group:
+                parent.addObject(c)
+        except Exception:
+            try:
+                Arch.addComponents(c, parent)
+            except Exception:
+                pass
+
+
+# ── Site > Building
+_site = _upsert_site('Site')
+_building = _upsert_building('Building')
+_nest(_site, _building)
+
+# ── Type groups under the Building (Plans / Facades / Sections)
+_folder_plans = _upsert_group('FolderPlans', 'Plans')
+_nest(_building, _folder_plans)
+
+# ── Slab OG
+_level = _upsert_level('Slab OG', storey=True)
+_img = _upsert_plane('SlabOGImage', 'Slab OG Image', '/nonexistent/proj/sections/Slab OG.png', 0.000, 0.000, -100.0, 9600.000, 7200.000)
+_da = _upsert_datum('SlabOGDatumA', 'Slab OG Datum A', -5056.000, -3856.000, -100.0)
+_db = _upsert_datum('SlabOGDatumB', 'Slab OG Datum B', 5056.000, 3856.000, -100.0)
+_nest(_level, _img, _da, _db)
+_nest(_folder_plans, _level)
+
+
+doc.recompute()
+try:
+    FreeCADGui.activeDocument().activeView().viewTop()
+    FreeCADGui.SendMsgToActiveView("ViewFit")
+except Exception:
+    pass
+FreeCAD.Console.PrintMessage(
+    "[cloud2section] Done — 1 image(s) loaded into Site > Building.\n"
+    "  Plans / Facades / Sections groups, each holding Level objects (BuildingParts).\n"
+    "  Double-click a Level to activate it, then draw — your lines land inside it.\n"
+    "  Z0 Level line = Z=0 across the image band.\n"
+    "  Align plan to section: duplicate plan Level -> Move Datum A -> Rotate Datum B.\n"
+)
