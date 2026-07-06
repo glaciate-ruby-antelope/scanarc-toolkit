@@ -575,13 +575,13 @@ Plans: u=world X, v=world Y, n=world Z.
 MainWindow:
   MenuBar: File | Process
   QSplitter(Horizontal):
-    Left: QTabWidget (tabs at bottom, South position)
-      Tab 0 "Plans":              SideViewCanvas (XZ elevation X-ray)  ← default, leftmost
-      Tab 1 "Facades & Sections": TopViewCanvas (XY top-down X-ray)
-    Right: QSplitter(Vertical, min 320 px, children not collapsible) — three
-    independently resizable, bordered QGroupBox blocks, each user-draggable
-    against its neighbours (v0.9.2 restructure; previously a single fixed
-    QVBoxLayout with hardcoded stretch factors):
+    Left: sidebar `side_split` — QSplitter(Vertical, min 320 px, children not
+    collapsible) — three independently resizable, bordered QGroupBox blocks,
+    each user-draggable against its neighbours (v0.9.2 restructure; previously
+    a single fixed QVBoxLayout with hardcoded stretch factors; moved from the
+    RIGHT side to the LEFT in v0.9.6 — with the tab bar at the bottom of the
+    canvas, the sidebar blocks' bottom edges no longer visually compete with
+    the tab bar, which killed the recurring "step"/misaligned-corner reports):
       QGroupBox "Clouds"     — cloud rows + [Add point cloud] + [Generate preview]
       QGroupBox "Sections"   — context buttons ABOVE the tree (was below, at the
                                panel's very bottom, before this restructure):
@@ -591,8 +591,17 @@ MainWindow:
       QGroupBox "Parameters" — QScrollArea(_AutoStackedWidget — props forms),
                                scrollbar only appears if the block is resized
                                smaller than the current form's content
+    Right: QTabWidget (tabs at bottom, South position)
+      Tab 0 "Plans":              SideViewCanvas (XZ elevation X-ray)  ← default, leftmost
+      Tab 1 "Facades & Sections": TopViewCanvas (XY top-down X-ray)
   StatusBar
 ```
+
+Sidebar stretch factors are back to even Sections/Parameters shares
+(`0` Clouds / `1` / `1`, `setSizes([160, 340, 340])`): the v0.9.5 rebalance
+(`3`/`1`, `[160, 380, 340]`) only existed to shrink Parameters dead space that
+read as a bottom-edge misalignment against the tab bar — moot now that the
+sidebar is on the left — and was reverted in v0.9.6.
 
 ### Menus
 
@@ -924,7 +933,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.9.5**
+Current: **0.9.6**
 
 ## Image margin (v0.4.0)
 
@@ -1052,21 +1061,9 @@ crash, just a less capable equivalent of the same action.
   `QGroupBox::title` specifically so nested group boxes (Overrides, Render
   from) don't inherit it.
 - Cloud names in the Clouds list are no longer bold (still red when missing).
-- `self._tabs` and `right_split` both get an explicit `Expanding`/`Expanding`
-  size policy, so the tab widget's outer bounds (tab bar included) are forced
-  to fill `h_split` exactly like the right panel does.
-- `right_split`'s stretch factors are **not** even across the three blocks
-  (`0` Clouds / `3` Sections / `1` Parameters, `setSizes([160, 380, 340])`
-  initial). Parameters' content is a handful of fixed rows that stops getting
-  more useful past roughly its own content height (with a "Render from" group
-  for 2+ clouds, ~340 px covers it without its own scrollbar) — giving it an
-  equal stretch share with Sections left a visibly growing gap of dead space
-  below the props form on any window taller than both blocks needed (reported
-  as a "step"/misaligned corner at the bottom of the Parameters block).
-  Sections' tree directly benefits from extra room (more facades/sections/
-  plans visible without scrolling), so it gets the majority of the growth
-  instead. A small share (`1`, not `0`) is still given to Parameters so it
-  isn't hard-pinned at its initial size regardless of window height.
+- `self._tabs` and the sidebar splitter both get an explicit
+  `Expanding`/`Expanding` size policy, so the tab widget's outer bounds (tab
+  bar included) are forced to fill `h_split` exactly like the sidebar does.
 
 **`_OptSpinInt` step behavior around the floor/blank boundary** (motivated by
 `cut_point_size`, default 1, floor 0 = disable): pressing the down arrow used

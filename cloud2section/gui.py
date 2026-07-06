@@ -1114,10 +1114,6 @@ class MainWindow(QMainWindow):
         # ── CENTRE: tab widget with canvases (tabs at bottom) ──────────────────
         self._tabs = QTabWidget()
         self._tabs.setTabPosition(QTabWidget.TabPosition.South)
-        # Force-fill the full h_split height (same as the right panel), so the
-        # tab bar's bottom edge lines up with the right panel's bottom edge
-        # instead of the tab widget sizing to its own content and leaving a
-        # gap the right panel doesn't have (a "step" at the bottom).
         self._tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._top_canvas  = TopViewCanvas()
         self._side_canvas = SideViewCanvas()
@@ -1125,19 +1121,20 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(self._side_canvas, "Plans")
         self._tabs.addTab(self._top_canvas,  "Facades && Sections")
         self._tabs.currentChanged.connect(self._on_tab_changed)
-        h_split.addWidget(self._tabs)
 
         self._top_canvas.item_selected.connect(self._on_canvas_select)
         self._side_canvas.item_selected.connect(self._on_canvas_select)
         self._top_canvas.facade_draw_requested.connect(self._on_facade_drawn)
         self._side_canvas.plan_draw_requested.connect(self._on_plan_drawn)
 
-        # ── RIGHT panel: Clouds / Sections / Parameters, each its own bordered,
-        # independently resizable block (vertical splitter) ───────────────────
-        right_split = QSplitter(Qt.Orientation.Vertical)
-        right_split.setMinimumWidth(320)
-        right_split.setChildrenCollapsible(False)
-        right_split.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        # ── LEFT panel: Clouds / Sections / Parameters, each its own bordered,
+        # independently resizable block (vertical splitter). Sitting on the left
+        # keeps the tab bar (bottom of the canvas) visually independent of the
+        # panel blocks, so their bottom edges no longer need to line up. ───────
+        side_split = QSplitter(Qt.Orientation.Vertical)
+        side_split.setMinimumWidth(320)
+        side_split.setChildrenCollapsible(False)
+        side_split.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         # ── Clouds block ────────────────────────────────────────────────────────
         clouds_box = QGroupBox("Clouds")
@@ -1160,7 +1157,7 @@ class MainWindow(QMainWindow):
         self._gen_preview_btn.setEnabled(False)
         clouds_lay.addWidget(self._gen_preview_btn)
         clouds_lay.addStretch(1)   # keep rows pinned to the top if given extra height
-        right_split.addWidget(clouds_box)
+        side_split.addWidget(clouds_box)
 
         # ── Sections block: add/delete buttons ABOVE the tree, then the tree ────
         sections_box = QGroupBox("Sections")
@@ -1210,7 +1207,7 @@ class MainWindow(QMainWindow):
         self._btn_generate.clicked.connect(self._on_generate_button)
         sections_lay.addWidget(self._btn_generate)
 
-        right_split.addWidget(sections_box)
+        side_split.addWidget(sections_box)
 
         # ── Parameters block ─────────────────────────────────────────────────
         params_box = QGroupBox("Parameters")
@@ -1242,27 +1239,21 @@ class MainWindow(QMainWindow):
         params_scroll.setWidget(self._props_stack)
         params_box_lay.addWidget(params_scroll)
 
-        right_split.addWidget(params_box)
+        side_split.addWidget(params_box)
 
         # Initial proportions (all three remain freely resizable by dragging the
-        # handles between them). Sections gets most of the growth on a taller
-        # window: it directly benefits from extra room (more facades/sections/
-        # plans visible without scrolling), whereas Parameters' content is a
-        # handful of fixed rows that stops getting more useful past roughly its
-        # own content height -- giving it an equal stretch share left visible
-        # dead space below the props form on any window taller than the two
-        # other blocks needed. It still gets a *small* share (not zero) so a
-        # section with 2+ clouds (an extra "Render from" row group) doesn't
-        # need its own scrollbar in a normally-sized window.
-        right_split.setStretchFactor(0, 0)
-        right_split.setStretchFactor(1, 3)
-        right_split.setStretchFactor(2, 1)
-        right_split.setSizes([160, 380, 340])
+        # handles between them): Clouds compact, Sections/Parameters share the rest.
+        side_split.setStretchFactor(0, 0)
+        side_split.setStretchFactor(1, 1)
+        side_split.setStretchFactor(2, 1)
+        side_split.setSizes([160, 340, 340])
 
-        h_split.addWidget(right_split)
-        h_split.setStretchFactor(0, 1)
-        h_split.setStretchFactor(1, 0)
-        h_split.setSizes([1020, 340])
+        # Sidebar on the LEFT, canvas tabs on the right.
+        h_split.addWidget(side_split)
+        h_split.addWidget(self._tabs)
+        h_split.setStretchFactor(0, 0)
+        h_split.setStretchFactor(1, 1)
+        h_split.setSizes([340, 1020])
         root.addWidget(h_split, stretch=1)
 
         # Sync the add/delete button group to the default (Plans) tab.
