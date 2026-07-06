@@ -9,8 +9,11 @@ import pytest
 from click.testing import CliRunner
 from PIL import Image
 
+import cloud2section.dxf_export as dxf_export
 from cloud2section.cli import main as cli_main
-from cloud2section.dxf_export import write_dxf, _sanitize_layer, _layer_names
+from cloud2section.dxf_export import (
+    write_dxf, write_dxf_split, _sanitize_layer, _layer_names,
+)
 from cloud2section.layout import load_layout
 
 DATA = Path(__file__).parent / "data"
@@ -97,6 +100,56 @@ def test_layer_dedup(project_dir):
     assert len(set(v.lower() for v in names.values())) == len(names)
 
 
+def test_dxf_split_per_element(project_dir):
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    written, warnings = write_dxf_split(layout, project_dir / "sections")
+    assert warnings == []
+    names = {p.name for p in written}
+    assert names == {"nord.dxf", "AA.dxf", "EG.dxf", "1. OG.dxf"}
+
+    # Vertical: element-local frame — image lower-left at (u_min, v_min) mm,
+    # basename image reference, local Z0 line at Y=0.
+    doc = ezdxf.readfile(project_dir / "sections" / "nord.dxf")
+    msp = doc.modelspace()
+    img = msp.query("IMAGE")[0]
+    assert img.image_def.dxf.filename == "nord.png"
+    assert img.dxf.insert.x == pytest.approx(-1.0 * 1000)   # u_min_m
+    assert img.dxf.insert.y == pytest.approx(-0.5 * 1000)   # v_min_m
+    z0 = [l for l in msp.query("LINE") if l.dxf.layer == "Z0"]
+    assert len(z0) == 1
+    assert z0[0].dxf.start.y == pytest.approx(0.0)
+    # |A-B| preserved in the local frame
+    import math
+    lay_el = next(e for e in layout.elements if e.name == "nord")
+    sheet = math.hypot(lay_el.datum_a.cx - lay_el.datum_b.cx,
+                       lay_el.datum_a.cy - lay_el.datum_b.cy)
+    pts = msp.query("POINT")
+    local = math.hypot(pts[0].dxf.location.x - pts[1].dxf.location.x,
+                       pts[0].dxf.location.y - pts[1].dxf.location.y)
+    assert local == pytest.approx(sheet)
+
+    # Plan: keeps real-world XY (no translation), no Z0 layer.
+    doc = ezdxf.readfile(project_dir / "sections" / "EG.dxf")
+    img = doc.modelspace().query("IMAGE")[0]
+    eg = next(e for e in layout.elements if e.name == "EG")
+    assert img.dxf.insert.x == pytest.approx(eg.image.cx - eg.image.xsize / 2)
+    assert "Z0" not in {ly.dxf.name for ly in doc.layers}
+
+
+def test_oversized_image_gets_dxfview_sidecar(project_dir, monkeypatch):
+    # Shrink the budget so the tiny test PNG counts as oversized.
+    monkeypatch.setattr(dxf_export, "_CAD_DECODE_BUDGET", 8)  # bytes
+    dxf_path, warnings = _write(project_dir)
+    assert any("_dxfview" in w for w in warnings)
+    sidecar = project_dir / "sections" / "nord_dxfview.png"
+    assert sidecar.is_file()
+    doc = ezdxf.readfile(dxf_path)
+    files = {i.image_def.dxf.filename for i in doc.modelspace().query("IMAGE")}
+    assert "sections/nord_dxfview.png" in files
+    with Image.open(sidecar) as im:
+        assert im.size[0] < 4                     # downscaled from 4x3
+
+
 def test_cli_export_dxf(project_dir):
     toml = project_dir / "Test.toml"
     toml.write_text(
@@ -109,7 +162,13 @@ def test_cli_export_dxf(project_dir):
     res = runner.invoke(cli_main, ["export", "dxf", str(toml)])
     assert res.exit_code == 0, res.output
     assert (project_dir / "Test_House.dxf").is_file()
-    assert "DXF →" in res.output
+    assert "DXF sheet →" in res.output
+    assert (project_dir / "sections" / "nord.dxf").is_file()
+    assert "4 per-element DXF(s)" in res.output
+
+    res = runner.invoke(cli_main, ["export", "dxf", "--no-split", str(toml)])
+    assert res.exit_code == 0, res.output
+    assert "per-element" not in res.output
 
 
 def test_cli_export_macro(project_dir):

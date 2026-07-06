@@ -80,6 +80,13 @@ class ElementLayout:
     datum_a: DatumCross
     datum_b: DatumCross
     section_line: LinePrim | None    # None for plans
+    # Sheet-frame anchor of this element's column: (fp1_x, image_zero) — where
+    # P1/u=0 lands in X and where real-world Z=0 lands in Y.  Subtracting it
+    # from the element's primitives yields element-local coordinates (image
+    # lower-left at (u_min, v_min) mm, Z=0 at Y=0) — used by the per-element
+    # DXF export.  (0, 0) for plans (they already sit at real-world XY).
+    anchor_x: float = 0.0
+    anchor_y: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -88,6 +95,7 @@ class Layout:
     elements: list[ElementLayout]    # in sections.json image order
     z0_line: LinePrim | None         # None when there are no facades/sections
     arm: float                       # scaled _DATUM_ARM_MM (datum cross half-arm)
+    cross_offset: float = 0.0        # scaled _CROSS_OFFSET_MM (Z0-line margin)
 
 
 def load_layout(metadata_path: Path) -> Layout:
@@ -225,6 +233,7 @@ def compute_layout(meta: dict) -> Layout:
         xs   = item["xsize_mm"]
         ys   = item["ysize_mm"]
 
+        anchor_x = anchor_y = 0.0
         if is_plan:
             cx = item["center_mm"][0]
             cy = item["center_mm"][1]
@@ -254,6 +263,7 @@ def compute_layout(meta: dict) -> Layout:
                 x2=fp1_x + e["pick_L"] * 1000, y2=datum_zero_y,
                 z=_Z_FLAT_MM, color=(0.0, 0.0, 0.0), width=3.0,
             )
+            anchor_x, anchor_y = fp1_x, image_zero
 
         elements.append(ElementLayout(
             name=name, kind=item["type"],
@@ -266,6 +276,7 @@ def compute_layout(meta: dict) -> Layout:
             datum_b=DatumCross(name=base + "DatumB", label=f"{name} Datum B",
                                cx=db_x, cy=db_y, cz=_Z_FLAT_MM),
             section_line=section_line,
+            anchor_x=anchor_x, anchor_y=anchor_y,
         ))
 
     z0_line = None
@@ -273,4 +284,5 @@ def compute_layout(meta: dict) -> Layout:
         z0_line = LinePrim(name="Z0Line", label="Z0 Level",
                            x1=z0_x1, y1=z0_y, x2=z0_x2, y2=z0_y, z=_Z_FLAT_MM)
 
-    return Layout(project=proj_name, elements=elements, z0_line=z0_line, arm=arm)
+    return Layout(project=proj_name, elements=elements, z0_line=z0_line,
+                  arm=arm, cross_offset=cross_offset)

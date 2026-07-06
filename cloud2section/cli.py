@@ -735,26 +735,41 @@ def export():
 @click.option(
     "--output", "-o",
     type=click.Path(path_type=Path), default=None,
-    help="Output DXF path (default: <Project>.dxf next to the TOML).",
+    help="Combined-sheet DXF path (default: <Project>.dxf next to the TOML).",
 )
-def export_dxf(project_file: Path, output: Path | None):
+@click.option(
+    "--split/--no-split", "split", default=True,
+    help="Also write one DXF per element next to the PNGs (default: on).",
+)
+def export_dxf(project_file: Path, output: Path | None, split: bool):
     """
-    Write the section layout as a DXF (images, datums, section lines, Z0).
+    Write the section layout as DXF (images, datums, section lines, Z0).
 
-    The PNGs are referenced as external raster images with paths relative to
-    the DXF file, so the DXF at the project root points at sections/<name>.png
-    and the folder stays portable.  Unlike the FreeCAD macro, the DXF is a
-    one-shot snapshot: re-export after changing sections.
+    Two outputs: a combined sheet at the project root (PNGs referenced as
+    sections/<name>.png relative to the DXF), plus — unless --no-split — one
+    DXF per element inside the sections folder, with the image referenced by
+    basename and verticals in element-local coordinates (P1 at X=0, Z=0 at
+    Y=0).  Images too large for most CADs to display are automatically
+    referenced through a downsampled <name>_dxfview.png sidecar.  Unlike the
+    FreeCAD macro, DXF exports are one-shot snapshots: re-export after
+    changing sections.
     """
-    from .dxf_export import write_dxf
+    from .dxf_export import write_dxf, write_dxf_split
     from .layout import load_layout
 
     proj, meta_path, base_name = _export_paths(project_file)
     dxf_path = output or project_file.parent / f"{base_name}.dxf"
-    warnings = write_dxf(load_layout(meta_path), dxf_path)
+    layout = load_layout(meta_path)
+    warnings = write_dxf(layout, dxf_path)
+    if split:
+        written, w2 = write_dxf_split(layout, proj.output_dir)
+        warnings += [w for w in w2 if w not in warnings]
     for w in warnings:
         click.echo(f"  [WARNING] {w}", err=True)
-    click.echo(f"✓  DXF → {dxf_path}")
+    click.echo(f"✓  DXF sheet → {dxf_path}")
+    if split:
+        click.echo(f"✓  {len(written)} per-element DXF(s) → "
+                   f"{proj.output_dir.name}/")
 
 
 @export.command("macro")
