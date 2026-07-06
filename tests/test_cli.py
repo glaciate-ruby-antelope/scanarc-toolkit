@@ -143,3 +143,48 @@ class TestMergeImages:
         fresh = [{"type": "facade", "name": "s", "v": "new"}]
         merged = _merge_images(fresh, tmp_path / "none.json", proj)
         assert merged == fresh
+
+
+class TestRunNoMacro:
+    """`run --no-macro` writes sections.json but skips the .FCMacro."""
+
+    @pytest.fixture
+    def project(self, tmp_path, monkeypatch):
+        import numpy as np
+        import cloud2section.cli as cli
+        toml = tmp_path / "T.toml"
+        toml.write_text(
+            '[project]\nname = "T House"\noutput_dir = "sections"\n'
+            'las_file = "fake.laz"\n\n'
+            '[[facades]]\nname = "nord"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n',
+            encoding="utf-8",
+        )
+        (tmp_path / "fake.laz").touch()
+        monkeypatch.setattr(
+            cli, "_load_all_clouds",
+            lambda clouds: (np.zeros((1, 3)), None,
+                            np.zeros(1, dtype=np.uint8), {"fake.laz": 0}))
+        monkeypatch.setattr(
+            cli, "_run_vertical_job",
+            lambda kw: {"type": kw["sec_type"], "name": kw["name"],
+                        "filepath": str(tmp_path / "sections" / "nord.png"),
+                        "center_mm": [0.0, 0.0, 0.0], "xsize_mm": 1000.0,
+                        "ysize_mm": 1000.0, "u_min_m": 0.0, "u_max_m": 1.0,
+                        "v_min_m": 0.0, "v_max_m": 1.0,
+                        "p1_xy": [0.0, 0.0], "p2_xy": [10.0, 0.0]})
+        return toml
+
+    def test_no_macro_skips_fcmacro(self, project):
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        res = CliRunner().invoke(cli_main, ["run", str(project), "--no-macro"])
+        assert res.exit_code == 0, res.output
+        assert (project.parent / "sections" / "sections.json").is_file()
+        assert not (project.parent / "T_House.FCMacro").exists()
+
+    def test_default_still_writes_macro(self, project):
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        res = CliRunner().invoke(cli_main, ["run", str(project)])
+        assert res.exit_code == 0, res.output
+        assert (project.parent / "T_House.FCMacro").is_file()

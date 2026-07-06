@@ -30,7 +30,8 @@ def win(app, tmp_path):
     w._state["plans"] = [_plan("EG")]
     w._write_current()
     yield w
-    w._bg_shutdown() if hasattr(w, "_bg_shutdown") else None
+    w._bg_shutdown()
+    w._dirty = False        # a modal save prompt in closeEvent would hang pytest
     w.close()
 
 

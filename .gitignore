@@ -10,3 +10,6 @@ __pycache__/
 
 # Local test project (not part of the repo)
 /TestProject/
+
+# Background-render shadow snapshots (GUI render queue)
+.*.autogen.toml

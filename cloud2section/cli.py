@@ -539,7 +539,13 @@ def main():
          "generation multiplies peak memory — only raise this for small clouds "
          "or machines with plenty of RAM.",
 )
-def run(project_file: Path, only: tuple[str, ...], jobs: int):
+@click.option(
+    "--no-macro", is_flag=True, default=False,
+    help="Skip regenerating the .FCMacro (sections.json is still written). "
+         "Used by the GUI's background render queue so exports never reflect "
+         "unsaved state.",
+)
+def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
     """
     Process all sections in PROJECT_FILE and generate the FreeCAD macro.
 
@@ -682,7 +688,8 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2, ensure_ascii=False)
 
-    generate_macro(meta_path, macro_path)
+    if not no_macro:
+        generate_macro(meta_path, macro_path)
 
     n = len(metadata["images"])
     if filter_names is not None:
@@ -692,10 +699,11 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
         )
     else:
         click.echo(f"✓  {n} image(s) → {proj.output_dir.name}/")
-    click.echo(f"✓  FreeCAD macro → {macro_path.name}  (project root)")
-    click.echo()
-    click.echo("Next step in FreeCAD:")
-    click.echo(f"  Macro > Macros... > {macro_path.name} > Execute")
+    if not no_macro:
+        click.echo(f"✓  FreeCAD macro → {macro_path.name}  (project root)")
+        click.echo()
+        click.echo("Next step in FreeCAD:")
+        click.echo(f"  Macro > Macros... > {macro_path.name} > Execute")
     click.echo()
 
 

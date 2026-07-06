@@ -1295,11 +1295,19 @@ class MainWindow(QMainWindow):
         # Export kind waiting for a foreground render to finish (chained from
         # _on_proc_done when the user accepted the "render first" prompt).
         self._pending_export: Optional[str] = None
-        # Background render queue bookkeeping (see _bg_* methods): names whose
-        # PNG is out of date / being rendered / failed-and-held.
+        # Background render queue (see the "background render queue" section):
+        # names whose PNG is out of date / being rendered / failed-and-held,
+        # plus the queue's own proc handle and debounce timer (a few seconds
+        # after the last edit, mirroring the undo _commit_timer pattern).
         self._bg_dirty:    set[str] = set()
         self._bg_inflight: set[str] = set()
         self._bg_failed:   set[str] = set()
+        self._bg_proc: Optional[QProcess] = None
+        self._bg_shadow: Optional[Path] = None
+        self._bg_timer = QTimer(self)
+        self._bg_timer.setSingleShot(True)
+        self._bg_timer.setInterval(3000)
+        self._bg_timer.timeout.connect(self._bg_maybe_start)
 
     # ── tab change ────────────────────────────────────────────────────────────
 
@@ -1416,7 +1424,11 @@ class MainWindow(QMainWindow):
         items = self._state.get(sec_type + "s", [])
         if not (0 <= index < len(items)):
             return
+        old_name = items[index].get("name", "")
         items[index]["name"] = new_name
+        if old_name and old_name != new_name:
+            self._bg_discard(old_name)
+        self._bg_enqueue(new_name)
         ci = self._canvas_items.get((sec_type, index))
         if ci:
             ci.set_name(new_name)
@@ -1544,6 +1556,7 @@ class MainWindow(QMainWindow):
             ci.set_geometry(sec["p1"], sec["p2"], ci.w_front, ci.w_back)
         self._select_item(sec_type, index)
         self._mark_dirty()
+        self._bg_enqueue(sec.get("name", ""))
 
     # ── canvas geometry callbacks ─────────────────────────────────────────────
 
@@ -1563,6 +1576,7 @@ class MainWindow(QMainWindow):
         if self._selected_key == key:
             self._load_props(sec_type, items[index])
         self._mark_dirty()
+        self._bg_enqueue(items[index].get("name", ""))
 
     def _canvas_plan_changed(self, key, z_bottom, z_top):
         _, index = key
@@ -1574,6 +1588,7 @@ class MainWindow(QMainWindow):
         if self._selected_key == key:
             self._load_props("plan", plans[index])
         self._mark_dirty()
+        self._bg_enqueue(plans[index].get("name", ""))
 
     # ── properties callbacks ──────────────────────────────────────────────────
 
@@ -1583,10 +1598,12 @@ class MainWindow(QMainWindow):
         sel_type, index = self._selected_key
         if sel_type != sec_type:
             return
+        old_name = ""
         if sec_type in ("facade", "section"):
             items = self._state.get(sec_type + "s", [])
             if not (0 <= index < len(items)):
                 return
+            old_name = items[index].get("name", "")
             d = self._props_for(sec_type)[0].get_state()
             items[index].update(d)
             ci = self._canvas_items.get((sec_type, index))
@@ -1600,6 +1617,7 @@ class MainWindow(QMainWindow):
             plans = self._state.get("plans", [])
             if not (0 <= index < len(plans)):
                 return
+            old_name = plans[index].get("name", "")
             d = self._plan_props.get_state()
             plans[index].update(d)
             ci = self._canvas_items.get(("plan", index))
@@ -1608,6 +1626,10 @@ class MainWindow(QMainWindow):
                 ci.set_name(d["name"])
                 self._update_tree_label("plan", index, d["name"])
         self._mark_dirty()
+        new_name = d.get("name", "")
+        if old_name and old_name != new_name:
+            self._bg_discard(old_name)     # renamed: old PNG name is obsolete
+        self._bg_enqueue(new_name)
 
     def _update_tree_label(self, sec_type: str, index: int, name: str):
         root = self._tree_roots.get(sec_type)
@@ -1649,6 +1671,7 @@ class MainWindow(QMainWindow):
             for index in sorted(set(indices), reverse=True):
                 if not (0 <= index < len(items)):
                     continue
+                self._bg_discard(items[index].get("name", ""))
                 items.pop(index)
                 ci = self._canvas_items.pop((sec_type, index), None)
                 if ci:
@@ -1718,6 +1741,7 @@ class MainWindow(QMainWindow):
         self._add_facade_canvas_item(sec_type, index, new_item)
         self._populate_tree()
         self._mark_dirty()
+        self._bg_enqueue(new_item["name"])
         self._select_item(sec_type, index)
 
     def _on_plan_drawn(self, z_bottom: float, z_top: float):
@@ -1732,6 +1756,7 @@ class MainWindow(QMainWindow):
         self._add_plan_canvas_item(index, new_plan)
         self._populate_tree()
         self._mark_dirty()
+        self._bg_enqueue(new_plan["name"])
         self._select_item("plan", index)
 
     # ── cloud loading ──────────────────────────────────────────────────────────
@@ -1934,6 +1959,7 @@ class MainWindow(QMainWindow):
             self._load_props(sec_type, items[index])
 
     def _remove_cloud(self, name: str):
+        self._bg_cancel(requeue=True)   # in-flight renders used the old cloud set
         clouds = self._state.get("clouds", [])
         self._state["clouds"] = [c for c in clouds if c.get("name") != name]
         # Scrub the removed name from every section/plan selection.
@@ -1974,6 +2000,7 @@ class MainWindow(QMainWindow):
             return False
         new_path = Path(path)
         _remember_dir(new_path)
+        self._bg_cancel(requeue=True)   # in-flight renders used the old path
         # Drop the stale point-count cache entry for the old location.
         self._point_count_cache.pop(str(cur), None)
         cloud["path"] = self._store_cloud_path(new_path)
@@ -2066,6 +2093,7 @@ class MainWindow(QMainWindow):
                and c.get("path") == stored for c in clouds):
             return  # already present
         clouds.append({"name": self._unique_item_name("clouds", las_path.name), "path": stored})
+        self._bg_cancel(requeue=True)   # renders should now include the new cloud
         self._rebuild_cloud_panel()
         self._mark_dirty()
         # Persist the new cloud. The preview is NOT rendered here — the user runs
@@ -2201,6 +2229,9 @@ class MainWindow(QMainWindow):
             return
         if not self._ensure_clouds_present():
             return
+        # Foreground wins: kill any background batch (its names requeue and are
+        # cleared again in _on_proc_done for whatever this run covers).
+        self._bg_cancel(requeue=True)
         self._save()
         self._log_win.append(f"\n▶ cloud2section run {self._toml_path.name} {' '.join(extra)}\n")
         self._proc = QProcess()
@@ -2258,6 +2289,9 @@ class MainWindow(QMainWindow):
         pending, self._pending_export = self._pending_export, None
         if pending is not None and code == 0:
             self._run_export(pending, precheck_done=True)
+        # Resume the background queue for anything still dirty.
+        if self._bg_dirty:
+            self._bg_maybe_start()
 
     def _on_proc_error(self, err):
         # FailedToStart is the only error not followed by finished(), so it is the
@@ -2273,6 +2307,142 @@ class MainWindow(QMainWindow):
             "Could not start the cloud2section CLI subprocess.\n\n"
             f"Command: {sys.executable} -m cloud2section run …",
         )
+
+    # ── background render queue ───────────────────────────────────────────────
+    # A few seconds after a facade/section/plan is drawn or edited, its PNG is
+    # re-rendered by a background `run --no-macro --only …` subprocess, so the
+    # images are (mostly) ready by the time the user exports.  The batch runs
+    # from a hidden shadow TOML snapshot (same folder → relative output_dir and
+    # cloud paths resolve identically), so the user's project file is only ever
+    # written on explicit save, and --no-macro keeps every export artifact
+    # untouched by unsaved state.  The UI stays fully live (no _set_generating);
+    # a foreground Process run always wins (_bg_cancel with requeue).
+
+    def _bg_enqueue(self, name: str):
+        """Mark one element's PNG out of date and (re)arm the debounce timer."""
+        if not name:
+            return
+        self._bg_dirty.add(name)
+        self._bg_failed.discard(name)      # an edit re-arms a held name
+        self._bg_timer.start()
+
+    def _bg_discard(self, name: str):
+        self._bg_dirty.discard(name)
+        self._bg_failed.discard(name)
+
+    def _bg_running(self) -> bool:
+        return bool(self._bg_proc and
+                    self._bg_proc.state() != QProcess.ProcessState.NotRunning)
+
+    def _bg_maybe_start(self):
+        """Start a background batch if nothing blocks it. Silent on every
+        guard (never a dialog from a timer); the dirty set survives skips and
+        the next enqueue/save/finished-generate retries."""
+        if self._bg_running():
+            return
+        if self._toml_path is None:
+            return
+        if self._loader and self._loader.isRunning():
+            return
+        if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        if self._export_proc and \
+                self._export_proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        if not self._state.get("clouds") or self._missing_clouds():
+            return
+        valid = set(self._element_names())
+        names = sorted((self._bg_dirty - self._bg_failed) & valid)
+        if not names:
+            return
+
+        shadow = self._toml_path.parent / f".{self._toml_path.stem}.autogen.toml"
+        try:
+            _write_toml(self._state, shadow)
+        except OSError:
+            return
+        self._bg_shadow = shadow
+
+        argv = ["-m", "cloud2section", "run", str(shadow), "--no-macro"]
+        for n in names:
+            argv += ["--only", n]
+        self._bg_inflight = set(names)
+        self._bg_dirty -= self._bg_inflight
+        self._log_win.append(
+            f"\n▶ (background) cloud2section run --no-macro "
+            f"--only {' --only '.join(names)}\n")
+        self._status.showMessage(
+            f"Rendering in background: {', '.join(names)}…")
+        self._bg_proc = self._bg_spawn(argv)
+
+    def _bg_spawn(self, argv: list[str]) -> QProcess:
+        """Create and start the queue's QProcess (overridable for tests)."""
+        proc = QProcess()
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        proc.readyReadStandardOutput.connect(self._bg_on_output)
+        proc.finished.connect(self._bg_on_done)
+        proc.errorOccurred.connect(self._bg_on_error)
+        proc.start(sys.executable, argv)
+        return proc
+
+    def _bg_on_output(self):
+        if self._bg_proc is None:
+            return
+        raw = bytes(self._bg_proc.readAllStandardOutput()
+                    ).decode("utf-8", errors="replace")
+        self._log_win.append(raw)
+
+    def _bg_on_done(self, code: int, _status=None):
+        names, self._bg_inflight = self._bg_inflight, set()
+        if code == 0:
+            self._log_win.append("\n✓ Background render done\n")
+            self._status.showMessage(
+                f"Background render done ({len(names)} image(s))", 5000)
+            if self._bg_dirty:
+                self._bg_maybe_start()     # next batch (guards re-checked)
+        else:
+            # Hold the failed names: no auto-retry (avoids render loops) until
+            # one of them is edited again (_bg_enqueue clears the hold).
+            self._bg_failed |= names
+            self._log_win.append(f"\n✗ Background render exited {code}\n")
+            self._status.showMessage(
+                "Background render failed — see Log (Ctrl+L)", 8000)
+
+    def _bg_on_error(self, err):
+        if err != QProcess.ProcessError.FailedToStart:
+            return                          # others still emit finished()
+        self._log_win.append("\n✗ Background render could not start\n")
+        self._bg_on_done(-1)
+
+    def _bg_cancel(self, requeue: bool = True):
+        """Stop the timer and kill any running batch (silently — a deliberate
+        cancel must not mark names as failed)."""
+        self._bg_timer.stop()
+        if self._bg_running():
+            for sig in (self._bg_proc.finished,
+                        self._bg_proc.errorOccurred,
+                        self._bg_proc.readyReadStandardOutput):
+                try:
+                    sig.disconnect()
+                except TypeError:
+                    pass
+            self._bg_proc.kill()
+        self._bg_proc = None
+        if requeue:
+            self._bg_dirty |= self._bg_inflight
+        self._bg_inflight.clear()
+
+    def _bg_shutdown(self):
+        """Full reset on project close/open/new and app quit."""
+        self._bg_cancel(requeue=False)
+        self._bg_dirty.clear()
+        self._bg_failed.clear()
+        if self._bg_shadow is not None:
+            try:
+                self._bg_shadow.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._bg_shadow = None
 
     # ── export (DXF / FreeCAD / macro) ────────────────────────────────────────
 
@@ -2524,6 +2694,10 @@ class MainWindow(QMainWindow):
         self._dirty = False
         self._update_title()
         self._status.showMessage(f"Saved {self._toml_path.name}", 3000)
+        # A first save unblocks the background queue (it needs a TOML folder).
+        # Deferred so a save inside _run_generate can't spawn a batch that the
+        # foreground run would immediately kill.
+        QTimer.singleShot(0, self._bg_maybe_start)
 
     def _save(self):
         if self._toml_path is None:
@@ -2603,6 +2777,7 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "Error loading project", str(e))
             return
+        self._bg_shutdown()
         self._toml_path = path
         self._state = state
         self._reset_project_view(dirty=False)
@@ -2639,6 +2814,7 @@ class MainWindow(QMainWindow):
         """Close the current project, prompting to save unsaved changes first."""
         if not self._prompt_save_if_dirty():
             return
+        self._bg_shutdown()
         self._toml_path = None
         self._state = _default_state()
         self._point_count_cache.clear()
@@ -2654,6 +2830,7 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
+        self._bg_shutdown()
         self._toml_path = _ensure_toml_suffix(path)
         _remember_dir(self._toml_path)
         self._state = _default_state()
@@ -2705,6 +2882,7 @@ class MainWindow(QMainWindow):
             elif r == QMessageBox.StandardButton.Cancel:
                 event.ignore()
                 return
+        self._bg_shutdown()
         # Remember the window size/position for next launch.
         _settings().setValue("window_geometry", self.saveGeometry())
         event.accept()
