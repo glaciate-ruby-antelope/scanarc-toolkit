@@ -1,0 +1,141 @@
+"""DXF export tests: structure readback via ezdxf + CLI end-to-end."""
+
+import json
+import shutil
+from pathlib import Path
+
+import ezdxf
+import pytest
+from click.testing import CliRunner
+from PIL import Image
+
+from cloud2section.cli import main as cli_main
+from cloud2section.dxf_export import write_dxf, _sanitize_layer, _layer_names
+from cloud2section.layout import load_layout
+
+DATA = Path(__file__).parent / "data"
+
+
+@pytest.fixture
+def project_dir(tmp_path: Path) -> Path:
+    """Tmp project: sections/ with tiny real PNGs + a sections.json whose
+    filepaths point at them (rewritten from the shared layout fixture)."""
+    sections = tmp_path / "sections"
+    sections.mkdir()
+    meta = json.loads((DATA / "layout_fixture.json").read_text())
+    for img in meta["images"]:
+        png = sections / (Path(img["filepath"]).name)
+        Image.new("RGB", (4, 3), "white").save(png)
+        img["filepath"] = str(png)
+    (sections / "sections.json").write_text(json.dumps(meta), encoding="utf-8")
+    return tmp_path
+
+
+def _write(project_dir: Path) -> tuple[Path, list[str]]:
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    dxf_path = project_dir / "Test_House.dxf"
+    warnings = write_dxf(layout, dxf_path)
+    return dxf_path, warnings
+
+
+def test_dxf_structure(project_dir):
+    dxf_path, warnings = _write(project_dir)
+    assert warnings == []
+    doc = ezdxf.readfile(dxf_path)
+    assert doc.dxfversion == "AC1024"          # R2010
+    assert doc.header["$INSUNITS"] == 4        # millimetres
+
+    layer_names = {ly.dxf.name for ly in doc.layers}
+    for expected in ("nord", "AA", "EG", "1. OG", "Z0"):
+        assert expected in layer_names
+
+    msp = doc.modelspace()
+    images = msp.query("IMAGE")
+    lines = msp.query("LINE")
+    points = msp.query("POINT")
+    assert len(images) == 4                    # one per element
+    # 4 datum-cross lines per element + 1 section line per vertical + 1 Z0
+    assert len(lines) == 4 * 4 + 2 + 1
+    assert len(points) == 2 * 4                # datum centre snap points
+
+
+def test_dxf_image_placement_and_relative_path(project_dir):
+    dxf_path, _ = _write(project_dir)
+    doc = ezdxf.readfile(dxf_path)
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    eg = next(el for el in layout.elements if el.name == "EG")
+
+    img = next(i for i in doc.modelspace().query("IMAGE")
+               if i.dxf.layer == "EG")
+    assert img.dxf.insert.x == pytest.approx(eg.image.cx - eg.image.xsize / 2)
+    assert img.dxf.insert.y == pytest.approx(eg.image.cy - eg.image.ysize / 2)
+    # displayed size = u_pixel_size * image_size_in_pixels
+    shown_w = img.dxf.u_pixel.magnitude * img.dxf.image_size.x
+    shown_h = img.dxf.v_pixel.magnitude * img.dxf.image_size.y
+    assert shown_w == pytest.approx(eg.image.xsize)
+    assert shown_h == pytest.approx(eg.image.ysize)
+    assert img.image_def.dxf.filename == "sections/EG.png"
+
+
+def test_dxf_missing_png_warns_but_writes(project_dir):
+    (project_dir / "sections" / "nord.png").unlink()
+    dxf_path, warnings = _write(project_dir)
+    assert len(warnings) == 1 and "nord" in warnings[0]
+    doc = ezdxf.readfile(dxf_path)
+    assert len(doc.modelspace().query("IMAGE")) == 4
+
+
+def test_sanitize_layer():
+    assert _sanitize_layer("a/b:c") == "a_b_c"
+    assert _sanitize_layer("  ") == "Layer"
+    assert _sanitize_layer("EG") == "EG"
+
+
+def test_layer_dedup(project_dir):
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    names = _layer_names(layout)
+    assert len(set(v.lower() for v in names.values())) == len(names)
+
+
+def test_cli_export_dxf(project_dir):
+    toml = project_dir / "Test.toml"
+    toml.write_text(
+        '[project]\nname = "Test House"\noutput_dir = "sections"\n'
+        'las_file = "fake.laz"\n',
+        encoding="utf-8",
+    )
+    (project_dir / "fake.laz").touch()
+    runner = CliRunner()
+    res = runner.invoke(cli_main, ["export", "dxf", str(toml)])
+    assert res.exit_code == 0, res.output
+    assert (project_dir / "Test_House.dxf").is_file()
+    assert "DXF →" in res.output
+
+
+def test_cli_export_macro(project_dir):
+    toml = project_dir / "Test.toml"
+    toml.write_text(
+        '[project]\nname = "Test House"\noutput_dir = "sections"\n'
+        'las_file = "fake.laz"\n',
+        encoding="utf-8",
+    )
+    (project_dir / "fake.laz").touch()
+    runner = CliRunner()
+    res = runner.invoke(cli_main, ["export", "macro", str(toml)])
+    assert res.exit_code == 0, res.output
+    assert (project_dir / "Test_House.FCMacro").is_file()
+
+
+def test_cli_export_without_sections_json(tmp_path):
+    toml = tmp_path / "Empty.toml"
+    toml.write_text(
+        '[project]\nname = "Empty"\noutput_dir = "sections"\n'
+        'las_file = "fake.laz"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "fake.laz").touch()
+    runner = CliRunner()
+    res = runner.invoke(cli_main, ["export", "dxf", str(toml)])
+    assert res.exit_code != 0
+    assert "sections.json" in res.output
+    assert "cloud2section run" in res.output

@@ -699,6 +699,71 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int):
     click.echo()
 
 
+# ── export commands ──────────────────────────────────────────────────────────
+# All exports are pure transforms of the already-rendered images + sections.json
+# (no cloud access): DXF and .FCStd next to the TOML, like the .FCMacro.
+
+
+def _export_paths(project_file: Path) -> tuple[Project, Path, str]:
+    """(proj, sections.json path, base output name) shared by export commands."""
+    proj = load_project(project_file)
+    meta_path = proj.output_dir / "sections.json"
+    if not meta_path.is_file():
+        raise click.ClickException(
+            f"no {meta_path.name} in {proj.output_dir.name}/ — render the images "
+            f"first:  cloud2section run {project_file.name}"
+        )
+    base_name = proj.name.replace(" ", "_")
+    return proj, meta_path, base_name
+
+
+@main.group("export")
+def export():
+    """Export the flat section layout from already-rendered images."""
+
+
+@export.command("dxf")
+@click.argument("project_file", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--output", "-o",
+    type=click.Path(path_type=Path), default=None,
+    help="Output DXF path (default: <Project>.dxf next to the TOML).",
+)
+def export_dxf(project_file: Path, output: Path | None):
+    """
+    Write the section layout as a DXF (images, datums, section lines, Z0).
+
+    The PNGs are referenced as external raster images with paths relative to
+    the DXF file, so the DXF at the project root points at sections/<name>.png
+    and the folder stays portable.  Unlike the FreeCAD macro, the DXF is a
+    one-shot snapshot: re-export after changing sections.
+    """
+    from .dxf_export import write_dxf
+    from .layout import load_layout
+
+    proj, meta_path, base_name = _export_paths(project_file)
+    dxf_path = output or project_file.parent / f"{base_name}.dxf"
+    warnings = write_dxf(load_layout(meta_path), dxf_path)
+    for w in warnings:
+        click.echo(f"  [WARNING] {w}", err=True)
+    click.echo(f"✓  DXF → {dxf_path}")
+
+
+@export.command("macro")
+@click.argument("project_file", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--output", "-o",
+    type=click.Path(path_type=Path), default=None,
+    help="Output macro path (default: <Project>.FCMacro next to the TOML).",
+)
+def export_macro(project_file: Path, output: Path | None):
+    """Regenerate the .FCMacro from existing images (no rendering)."""
+    proj, meta_path, base_name = _export_paths(project_file)
+    macro_path = output or project_file.parent / f"{base_name}.FCMacro"
+    generate_macro(meta_path, macro_path)
+    click.echo(f"✓  FreeCAD macro → {macro_path}")
+
+
 @main.command("init")
 @click.argument("project_name")
 @click.argument("las_file")
