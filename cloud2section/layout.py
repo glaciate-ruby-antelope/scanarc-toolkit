@@ -21,6 +21,10 @@ from pathlib import Path
 
 
 _Z_FLAT_MM            =  -100.0   # Z=-10 cm for all flat images
+# The Z0 Level line crosses every image, so it sits slightly ABOVE the image
+# plane (unlike datums/section lines, which never overlap an image) —
+# otherwise FreeCAD draws it hidden underneath the opaque image planes.
+_Z_LINE_LIFT_MM       =     1.0
 # Spacing reference values, calibrated for a project ~_REF_SIZE_MM across.  At
 # generation time they are all multiplied by `scale = char_size / _REF_SIZE_MM`
 # (clamped to _MIN_SCALE), so small projects stay compact and large ones spread.
@@ -282,7 +286,8 @@ def compute_layout(meta: dict) -> Layout:
     z0_line = None
     if verticals:
         z0_line = LinePrim(name="Z0Line", label="Z0 Level",
-                           x1=z0_x1, y1=z0_y, x2=z0_x2, y2=z0_y, z=_Z_FLAT_MM)
+                           x1=z0_x1, y1=z0_y, x2=z0_x2, y2=z0_y,
+                           z=_Z_FLAT_MM + _Z_LINE_LIFT_MM)
 
     return Layout(project=proj_name, elements=elements, z0_line=z0_line,
                   arm=arm, cross_offset=cross_offset)

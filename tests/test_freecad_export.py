@@ -71,7 +71,65 @@ def test_driver_source_paths_are_reprd(tmp_path):
     assert repr(str(fcstd.resolve())) in src
     assert "doc.saveAs(FCSTD)" in src
     assert "doc.recompute()" in src
+    assert "[c2s-manifest]" in src              # tree-fix manifest emitted
     compile(src, "<driver>", "exec")            # must be valid Python
+
+
+# ── GuiDocument.xml synthesis (headless FCStd tree fix) ──────────────────────
+
+def test_synth_gui_document():
+    from cloud2section.freecad_export import _synth_gui_document
+    xml = _synth_gui_document({
+        "arch": [["Site", True], ["BuildingPart", False],
+                 ["BuildingPart001", False]],
+        "images": ["nordImage"],
+    })
+    assert 'ViewProviderData Count="4"' in xml
+    assert 'module="ArchSite" class="_ViewProviderSite"' in xml
+    assert xml.count('class="ViewProviderBuildingPart"') == 2
+    assert '<ViewProvider name="nordImage"' in xml
+    assert '<Bool value="false"/>' in xml       # Selectable off for images
+    assert xml.count("bnVsbA==") == 3           # base64 "null" proxy state
+
+
+def test_inject_gui_document(tmp_path):
+    import zipfile
+    from cloud2section.freecad_export import _inject_gui_document
+    fcstd = tmp_path / "t.FCStd"
+    with zipfile.ZipFile(fcstd, "w") as z:
+        z.writestr("Document.xml", "<Document/>")
+    _inject_gui_document(fcstd, {"arch": [["Site", True]], "images": []})
+    with zipfile.ZipFile(fcstd) as z:
+        assert "GuiDocument.xml" in z.namelist()
+        n_before = len(z.namelist())
+    # GUI-saved file (GuiDocument already there) is left alone
+    _inject_gui_document(fcstd, {"arch": [["Site", True]], "images": []})
+    with zipfile.ZipFile(fcstd) as z:
+        assert len(z.namelist()) == n_before
+
+
+def test_export_fcstd_injects_gui_document(tmp_path, monkeypatch):
+    import json as jsonlib
+    import zipfile
+    macro = tmp_path / "m.FCMacro"; macro.write_text("pass")
+    out = tmp_path / "out.FCStd"
+    manifest = {"arch": [["Site", True], ["BuildingPart", False]],
+                "images": ["EGImage"]}
+
+    def fake_run(cmd, **kw):
+        with zipfile.ZipFile(out, "w") as z:
+            z.writestr("Document.xml", "<Document/>")
+        return SimpleNamespace(
+            returncode=0,
+            stdout=f"[c2s-manifest] {jsonlib.dumps(manifest)}\nsaved\n",
+            stderr="")
+
+    monkeypatch.setattr(freecad_export, "find_freecadcmd", lambda: ["freecadcmd"])
+    monkeypatch.setattr(freecad_export.subprocess, "run", fake_run)
+    export_fcstd(macro, out, echo=lambda *a: None)
+    with zipfile.ZipFile(out) as z:
+        xml = z.read("GuiDocument.xml").decode()
+    assert "_ViewProviderSite" in xml and "EGImage" in xml
 
 
 # ── export_fcstd (subprocess stubbed) ────────────────────────────────────────

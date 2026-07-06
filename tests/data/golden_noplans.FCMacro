@@ -208,7 +208,7 @@ _nest(_level, _img, _da, _db, _sl)
 _nest(_folder_sections, _level)
 
 # ── Z0 Level: global Z=0 reference line (runs across the image band)
-_z0 = _upsert_line('Z0Line', 'Z0 Level', -218.667, 5570.667, 15692.000, 5570.667, -100.0)
+_z0 = _upsert_line('Z0Line', 'Z0 Level', -218.667, 5570.667, 15692.000, 5570.667, -99.0)
 _nest(_building, _z0)
 
 

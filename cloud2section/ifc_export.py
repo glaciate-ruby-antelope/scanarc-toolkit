@@ -114,8 +114,16 @@ def _image_quad(f, ctx, el: ElementLayout, ifc_dir: Path,
         TexCoords=tex_verts, TexCoordIndex=[(1, 2, 3), (1, 3, 4)])
     tex_style = f.create_entity("IfcSurfaceStyleWithTextures",
                                 Textures=[texture])
+    # A rendering style must accompany the texture style: implementations
+    # (Bonsai/BlenderBIM included) build their material from the rendering
+    # entry and modulate it with the texture — without it the quad stays a
+    # bare untextured surface.
+    white = f.create_entity("IfcColourRgb", Red=1.0, Green=1.0, Blue=1.0)
+    rendering = f.create_entity(
+        "IfcSurfaceStyleRendering", SurfaceColour=white, Transparency=0.0,
+        ReflectanceMethod="FLAT")
     surf_style = f.create_entity("IfcSurfaceStyle", Side="BOTH",
-                                 Styles=[tex_style])
+                                 Styles=[rendering, tex_style])
     f.create_entity("IfcStyledItem", Item=faceset, Styles=[surf_style])
 
     rep = f.create_entity(

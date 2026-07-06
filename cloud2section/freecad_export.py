@@ -64,9 +64,15 @@ def find_freecadcmd() -> list[str] | None:
     return None
 
 
+_MANIFEST_MARK = "[c2s-manifest]"
+
+
 def _driver_source(macro_path: Path, fcstd_path: Path) -> str:
-    """Python driver executed by freecadcmd: run the macro, save the doc."""
+    """Python driver executed by freecadcmd: run the macro, save the doc,
+    print a manifest of Arch containers/image planes (for GuiDocument.xml
+    synthesis — see _synth_gui_document)."""
     return (
+        "import json\n"
         "import FreeCAD\n"
         f"MACRO = {str(macro_path.resolve())!r}\n"
         f"FCSTD = {str(fcstd_path.resolve())!r}\n"
@@ -78,8 +84,81 @@ def _driver_source(macro_path: Path, fcstd_path: Path) -> str:
         "    raise SystemExit('[cloud2section] macro produced no document')\n"
         "doc.recompute()\n"
         "doc.saveAs(FCSTD)\n"
+        "manifest = {'arch': [], 'images': []}\n"
+        "for o in doc.Objects:\n"
+        "    if hasattr(o, 'IfcType'):\n"
+        "        manifest['arch'].append(\n"
+        "            [o.Name, getattr(o, 'IfcType', '') == 'Site'])\n"
+        "    elif o.TypeId == 'Image::ImagePlane':\n"
+        "        manifest['images'].append(o.Name)\n"
+        f"print({_MANIFEST_MARK!r}, json.dumps(manifest))\n"
         "print('[cloud2section] saved', FCSTD)\n"
     )
+
+
+# ── GuiDocument.xml synthesis ────────────────────────────────────────────────
+# A headless freecadcmd save writes no GuiDocument.xml, so FreeCAD reopens the
+# file with generic view providers: the Arch containers' children are all in
+# their `Group` data properties, but nothing CLAIMS them in the model tree, so
+# it displays flat.  We synthesize a minimal GuiDocument.xml declaring the
+# Arch view-provider proxies (`bnVsbA==` = base64 "null" proxy state; FreeCAD
+# instantiates the class on load and it claims its children) plus
+# Selectable=false for the image planes.  Structure copied from a GUI-saved
+# reference file (FreeCAD 1.1); unlisted properties fall back to defaults.
+
+_GUI_DOC_ARCH_VP = """\
+        <ViewProvider name="{name}" expanded="0" treeRank="-1" Extensions="True">
+            <Extensions Count="1">
+                <Extension type="Gui::ViewProviderGroupExtensionPython" name="ViewProviderGroupExtensionPython">
+                </Extension>
+            </Extensions>
+            <Properties Count="1" TransientCount="0">
+                <Property name="Proxy" type="App::PropertyPythonObject" status="1">
+                    <Python value="bnVsbA==" encoded="yes" module="{module}" class="{cls}"/>
+                </Property>
+            </Properties>
+        </ViewProvider>
+"""
+
+_GUI_DOC_IMAGE_VP = """\
+        <ViewProvider name="{name}" expanded="0" treeRank="-1">
+            <Properties Count="1" TransientCount="0">
+                <Property name="Selectable" type="App::PropertyBool" status="1">
+                    <Bool value="false"/>
+                </Property>
+            </Properties>
+        </ViewProvider>
+"""
+
+
+def _synth_gui_document(manifest: dict) -> str:
+    blocks = []
+    for name, is_site in manifest.get("arch", []):
+        module, cls = (("ArchSite", "_ViewProviderSite") if is_site
+                       else ("ArchBuildingPart", "ViewProviderBuildingPart"))
+        blocks.append(_GUI_DOC_ARCH_VP.format(name=name, module=module,
+                                              cls=cls))
+    for name in manifest.get("images", []):
+        blocks.append(_GUI_DOC_IMAGE_VP.format(name=name))
+    return (
+        "<?xml version='1.0' encoding='utf-8'?>\n"
+        '<Document SchemaVersion="1" HasExpansion="1">\n'
+        "    <Expand />\n"
+        f'    <ViewProviderData Count="{len(blocks)}">\n'
+        + "".join(blocks)
+        + "    </ViewProviderData>\n"
+        '    <Camera settings=""/>\n'
+        "</Document>\n"
+    )
+
+
+def _inject_gui_document(fcstd_path: Path, manifest: dict) -> None:
+    """Append a synthesized GuiDocument.xml to a headless-saved .FCStd."""
+    import zipfile
+    with zipfile.ZipFile(fcstd_path, "a") as z:
+        if "GuiDocument.xml" in z.namelist():
+            return                       # GUI-saved file: leave it alone
+        z.writestr("GuiDocument.xml", _synth_gui_document(manifest))
 
 
 def export_fcstd(macro_path: Path, fcstd_path: Path, echo=print) -> None:
@@ -110,8 +189,16 @@ def export_fcstd(macro_path: Path, fcstd_path: Path, echo=print) -> None:
             ) from None
         except OSError as e:
             raise RuntimeError(f"could not start FreeCAD: {e}") from None
-        if result.stdout.strip():
-            echo(result.stdout.strip())
+        manifest = None
+        for line in result.stdout.splitlines():
+            if line.startswith(_MANIFEST_MARK):
+                import json
+                try:
+                    manifest = json.loads(line[len(_MANIFEST_MARK):])
+                except json.JSONDecodeError:
+                    pass
+            elif line.strip():
+                echo(line)
         if result.returncode != 0:
             tail = "\n".join(result.stderr.strip().splitlines()[-8:])
             raise RuntimeError(
@@ -127,3 +214,7 @@ def export_fcstd(macro_path: Path, fcstd_path: Path, echo=print) -> None:
         raise RuntimeError(
             f"FreeCAD reported success but {fcstd_path.name} was not written"
         )
+    # Restore the model-tree hierarchy: headless saves carry no view
+    # providers, which is why the tree showed flat (data Groups are intact).
+    if manifest:
+        _inject_gui_document(fcstd_path, manifest)

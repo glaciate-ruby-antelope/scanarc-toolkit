@@ -208,3 +208,62 @@ def test_draw_enqueues_new_item(win):
     new_name = win._state["sections"][-1]["name"]
     assert new_name in win._bg_dirty
     assert win._bg_timer.isActive()
+
+
+# ── on-load staleness enqueue ────────────────────────────────────────────────
+
+def test_load_file_enqueues_stale_sections(app, tmp_path):
+    toml = tmp_path / "P.toml"
+    toml.write_text(
+        '[project]\nname = "P"\noutput_dir = "sections"\n\n'
+        '[[clouds]]\nname = "scan.laz"\npath = "scan.laz"\n\n'
+        '[[facades]]\nname = "nord"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "scan.laz").touch()
+    w = MainWindow()
+    try:
+        w._load_file(toml)               # no sections.json → everything stale
+        assert w._bg_dirty == {"nord"}
+        assert w._bg_timer.isActive()
+    finally:
+        w._bg_shutdown()
+        w._dirty = False
+        w.close()
+
+
+def test_load_file_geometry_change_detected(app, tmp_path):
+    import json as jsonlib
+    toml = tmp_path / "P.toml"
+    toml.write_text(
+        '[project]\nname = "P"\noutput_dir = "sections"\n\n'
+        '[[clouds]]\nname = "scan.laz"\npath = "scan.laz"\n\n'
+        '[[facades]]\nname = "nord"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "scan.laz").touch()
+    sections = tmp_path / "sections"; sections.mkdir()
+    png = sections / "nord.png"; png.write_bytes(b"\x89PNG")
+    def write_meta(p2):
+        (sections / "sections.json").write_text(jsonlib.dumps({
+            "project": "P", "images": [{
+                "name": "nord", "type": "facade", "filepath": str(png),
+                "p1_xy": [0.0, 0.0], "p2_xy": p2}]}))
+
+    write_meta([10.0, 0.0])              # matches the TOML → up to date
+    w = MainWindow()
+    try:
+        w._load_file(toml)
+        assert w._bg_dirty == set()
+
+        write_meta([9.0, 0.0])           # rendered with OLD geometry → stale
+        w2 = MainWindow()
+        try:
+            w2._load_file(toml)
+            assert w2._bg_dirty == {"nord"}
+        finally:
+            w2._bg_shutdown(); w2._dirty = False; w2.close()
+    finally:
+        w._bg_shutdown()
+        w._dirty = False
+        w.close()

@@ -49,14 +49,27 @@ def _plan(name):
 
 
 def _write_sections_json(win, names, with_png=True):
+    """sections.json whose entries match the fixture elements' geometry."""
     out = win._output_dir()
     out.mkdir(parents=True, exist_ok=True)
+    by_name = {d["name"]: (d, t)
+               for key, t in (("facades", "facade"), ("sections", "section"),
+                              ("plans", "plan"))
+               for d in win._state.get(key, [])}
     images = []
     for n in names:
         png = out / f"{n}.png"
         if with_png:
             png.write_bytes(b"\x89PNG")
-        images.append({"name": n, "type": "facade", "filepath": str(png)})
+        item, sec_type = by_name.get(n, ({}, "facade"))
+        entry = {"name": n, "type": sec_type, "filepath": str(png)}
+        if sec_type == "plan":
+            entry["z_bottom"] = item.get("z_bottom", 0.0)
+            entry["z_top"] = item.get("z_top", 3.0)
+        else:
+            entry["p1_xy"] = item.get("p1", [0.0, 0.0])
+            entry["p2_xy"] = item.get("p2", [10.0, 0.0])
+        images.append(entry)
     (out / "sections.json").write_text(
         json.dumps({"project": "My House", "images": images}))
 

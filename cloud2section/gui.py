@@ -1238,14 +1238,6 @@ class MainWindow(QMainWindow):
         self._tree_roots: dict[str, QTreeWidgetItem] = {}
         self._build_tree_roots()
 
-        self._btn_generate = QPushButton("Generate All")
-        self._btn_generate.setToolTip(
-            "No selection: generate every facade/section/plan.\n"
-            "One or more selected: generate only those."
-        )
-        self._btn_generate.clicked.connect(self._on_generate_button)
-        sections_lay.addWidget(self._btn_generate)
-
         side_split.addWidget(sections_box)
 
         # ── Parameters block ─────────────────────────────────────────────────
@@ -1297,7 +1289,6 @@ class MainWindow(QMainWindow):
 
         # Sync the add/delete button group to the default (Plans) tab.
         self._on_tab_changed(self._tabs.currentIndex())
-        self._update_generate_button()
 
         self._proc: Optional[QProcess] = None
         # Export subprocess (separate from the generate proc so a slow FreeCAD
@@ -1403,7 +1394,6 @@ class MainWindow(QMainWindow):
             self._select_item(sec_type, index, from_tree=True)
         else:
             self._show_no_props()
-        self._update_generate_button()
 
     def _show_no_props(self):
         """Deselect on canvas and blank the props panel (0 or 2+ tree items selected)."""
@@ -1697,7 +1687,6 @@ class MainWindow(QMainWindow):
 
         self._show_no_props()
         self._populate_tree()
-        self._update_generate_button()
         self._mark_dirty()
 
     def keyPressEvent(self, event):
@@ -2181,7 +2170,6 @@ class MainWindow(QMainWindow):
         self._tree.setEnabled(not generating)
         self._btn_facade_grp.setEnabled(not generating)
         self._btn_plan_grp.setEnabled(not generating)
-        self._btn_generate.setEnabled(not generating)
         self._gen_all_act.setEnabled(not generating)
         self._gen_sel_act.setEnabled(not generating and self._selected_key is not None)
         has_cloud = bool(self._state.get("clouds"))
@@ -2200,34 +2188,6 @@ class MainWindow(QMainWindow):
             name = items[idx].get("name", "")
             if name:
                 self._run_generate(["--only", name])
-
-    def _update_generate_button(self):
-        """Label the Sections-panel Generate button to match the tree selection."""
-        keys = self._selected_tree_keys()
-        if not keys:
-            self._btn_generate.setText("Generate All")
-        elif len(keys) == 1:
-            items = self._state.get(keys[0][0] + "s", [])
-            idx = keys[0][1]
-            name = items[idx].get("name", "") if 0 <= idx < len(items) else ""
-            self._btn_generate.setText(f"Generate '{name}'" if name else "Generate Selected")
-        else:
-            self._btn_generate.setText(f"Generate {len(keys)} Selected")
-
-    def _on_generate_button(self):
-        """No tree selection -> generate everything; one or more -> just those."""
-        keys = self._selected_tree_keys()
-        if not keys:
-            self._run_generate([])
-            return
-        extra: list[str] = []
-        for sec_type, index in keys:
-            items = self._state.get(sec_type + "s", [])
-            if 0 <= index < len(items):
-                name = items[index].get("name", "")
-                if name:
-                    extra += ["--only", name]
-        self._run_generate(extra)
 
     def _run_generate(self, extra: list[str]):
         if self._toml_path is None:
@@ -2471,8 +2431,29 @@ class MainWindow(QMainWindow):
                 for d in self._state.get(key, [])
                 if d.get("name")]
 
+    @staticmethod
+    def _geometry_matches(item: dict, sec_type: str, img: dict) -> bool:
+        """True if the rendered image's recorded geometry still matches the
+        element definition (drag/edit detection across sessions)."""
+        def close(a, b):
+            try:
+                return abs(float(a) - float(b)) < 1e-6
+            except (TypeError, ValueError):
+                return False
+
+        if sec_type == "plan":
+            return (close(item.get("z_bottom"), img.get("z_bottom"))
+                    and close(item.get("z_top"), img.get("z_top")))
+        p1, p2 = item.get("p1"), item.get("p2")
+        j1, j2 = img.get("p1_xy"), img.get("p2_xy")
+        if not (p1 and p2 and j1 and j2):
+            return False
+        return all(close(a, b) for a, b in
+                   zip(list(p1) + list(p2), list(j1) + list(j2)))
+
     def _stale_export_names(self) -> set[str]:
-        """Element names whose PNG is missing or not up to date."""
+        """Element names whose PNG is missing or not up to date (absent from
+        sections.json, PNG file gone, or geometry changed since the render)."""
         names = set(self._element_names())
         stale = set(self._bg_dirty) | set(self._bg_inflight)
         out_dir = self._output_dir()
@@ -2484,10 +2465,17 @@ class MainWindow(QMainWindow):
                 images = {i.get("name"): i for i in json.load(f).get("images", [])}
         except (OSError, json.JSONDecodeError):
             return names
-        for n in names:
-            img = images.get(n)
-            if img is None or not Path(img.get("filepath", "")).is_file():
-                stale.add(n)
+        for key, sec_type in (("facades", "facade"), ("sections", "section"),
+                              ("plans", "plan")):
+            for item in self._state.get(key, []):
+                n = item.get("name")
+                if not n:
+                    continue
+                img = images.get(n)
+                if (img is None
+                        or not Path(img.get("filepath", "")).is_file()
+                        or not self._geometry_matches(item, sec_type, img)):
+                    stale.add(n)
         return stale & names
 
     def _ensure_ready_for_export(self, kind: str) -> bool:
@@ -2793,6 +2781,13 @@ class MainWindow(QMainWindow):
         self._toml_path = path
         self._state = state
         self._reset_project_view(dirty=False)
+
+        # Queue a background render for any element whose PNG is missing or
+        # out of date (name absent from sections.json / PNG file gone), so a
+        # freshly opened project converges to fully-rendered without a manual
+        # Process run. Elements already up to date enqueue nothing.
+        for name in sorted(self._stale_export_names()):
+            self._bg_enqueue(name)
 
         # Reopening a project: show the cached X-ray preview rather than
         # re-reading the (multi-GB) clouds. Only fall back to the clouds if there

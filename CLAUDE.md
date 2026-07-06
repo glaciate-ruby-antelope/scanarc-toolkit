@@ -465,6 +465,10 @@ internal object Names.
 
 Layout constants in `freecad_macro.py` (generator side, not in generated code):
 - `_Z_FLAT_MM = -100.0` — Z elevation of all images
+- `_Z_LINE_LIFT_MM = 1.0` — the Z0 Level line sits at `_Z_FLAT_MM + 1` (it
+  crosses every image, so it must be ABOVE the opaque image planes or FreeCAD
+  hides it; datums/section lines never overlap an image and stay at
+  `_Z_FLAT_MM`) — v0.12.0
 - `_CROSS_OFFSET_MM = 800.0` — gap from plan/image bbox edge to datum centre
 - `_GAP_BETWEEN_MM = 1000.0` — horizontal gap between adjacent facade/section columns (full datum-cross extent so crosses never overlap)
 - `_GAP_PLAN_MM = 3000.0` — vertical gap between each band (plans → datums, datums → images)
@@ -556,11 +560,17 @@ are re-exported by `freecad_macro` for back-compat. Three emitters consume a
   building level. Each storey holds a textured image quad
   (IfcBuildingElementProxy with a 2-triangle IfcTriangulatedFaceSet +
   IfcImageTexture/IfcIndexedTriangleTextureMap, URL relative to the IFC) and
-  IfcAnnotation polylines for datum crosses / section line. Texture rendering
-  is viewer-dependent (Bonsai/BlenderBIM yes, many viewers only show the
-  quad), so each storey also gets an IfcDocumentReference to its PNG. Length
-  unit = mm; all geometry flat at z=0 (same coordinates as the DXF sheet).
-  Output passes `ifcopenshell.validate` with zero errors.
+  IfcAnnotation polylines for datum crosses / section line. The
+  IfcSurfaceStyle carries BOTH an `IfcSurfaceStyleRendering` (white, opaque —
+  v0.12.0; implementations build the material from the rendering entry and
+  modulate it with the texture, without it the quad stays untextured grey)
+  and the `IfcSurfaceStyleWithTextures`. Texture rendering is
+  viewer-dependent (Bonsai/BlenderBIM renders it — requires Material
+  Preview/Rendered viewport shading and the IFC placed so the relative
+  `sections/*.png` URLs resolve; many viewers only show the quad), so each
+  storey also gets an IfcDocumentReference to its PNG. Length unit = mm; all
+  geometry flat at z=0 (same coordinates as the DXF sheet). Output passes
+  `ifcopenshell.validate` with zero errors.
 - **`freecad_export.export_fcstd(macro_path, fcstd_path)`** — runs the macro
   inside **headless FreeCAD** and saves the document. `find_freecadcmd()`
   discovers a native `freecadcmd` or the org.freecad.FreeCAD Flatpak; when
@@ -571,6 +581,21 @@ are re-exported by `freecad_macro` for back-compat. Three emitters consume a
   The macro template is headless-safe: `import FreeCADGui` is guarded,
   `obj.ViewObject` access is skipped when None (headless), and
   viewTop/ViewFit only run `if FreeCAD.GuiUp`.
+  **Model-tree fix (v0.12.0):** a headless save writes no GuiDocument.xml, so
+  FreeCAD reopened the file with generic view providers and the tree showed
+  FLAT (the `Group` data was always correct — Arch view providers, which
+  claim children, are only attached when `FreeCAD.GuiUp`). The driver now
+  prints a `[c2s-manifest]` line (Arch object Names + which is the Site +
+  ImagePlane Names) and `export_fcstd` post-injects a **synthesized minimal
+  GuiDocument.xml** into the .FCStd zip: per Arch object a ViewProvider block
+  with the proxy binding (`module="ArchSite" class="_ViewProviderSite"` for
+  the Site, `ArchBuildingPart`/`ViewProviderBuildingPart` for Building and
+  Levels, proxy state `bnVsbA==` = base64 "null") + the
+  ViewProviderGroupExtensionPython extension, and `Selectable=false` for the
+  image planes. Plain `App::DocumentObjectGroup` folders need no entry
+  (default C++ VPs already nest). Verified in GUI FreeCAD 1.1:
+  `claimChildren()` returns the full Site > Building > groups > Levels tree.
+  Injection is skipped if GuiDocument.xml already exists (GUI-saved file).
 
 **CLI**: `cloud2section export dxf|ifc|macro|freecad <toml> [-o out]`. All are pure
 transforms of the existing `sections.json` (no cloud access) and error
@@ -609,6 +634,13 @@ re-rendered in the background so images are (mostly) ready at export time.
   (validated against state again at batch start). `_mark_dirty` itself is NOT
   hooked (it also fires for cloud/project edits and undo restores); undo/redo
   is an accepted gap — the export staleness check still catches missing names.
+- **On-load staleness check (v0.12.0)**: `_load_file` ends by enqueueing every
+  name in `_stale_export_names()`, so a freshly opened project converges to
+  fully rendered without a manual Process run. Staleness now also compares
+  **geometry** (`_geometry_matches`: state `p1`/`p2` vs sections.json
+  `p1_xy`/`p2_xy` for verticals, `z_bottom`/`z_top` for plans, 1e-6
+  tolerance), catching TOMLs edited outside the app and the undo/redo gap on
+  the next load — not just missing names/PNG files.
 - **Debounce + batch**: `_bg_timer` (single-shot, 3000 ms, mirrors the undo
   `_commit_timer`) fires `_bg_maybe_start`, which batches ALL dirty names into
   one background `run <shadow> --no-macro --only n1 --only n2 …` QProcess
@@ -1095,7 +1127,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.11.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.12.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin (v0.4.0)
 
@@ -1202,18 +1234,12 @@ step from the old single-item version just runs once per deleted index. The
 confirmation dialog says `Delete 'name'?` for one item, `Delete N selected
 items?` for more.
 
-**Generate button** (`_btn_generate`, below the tree in the Sections block):
-label and behavior both track `_selected_tree_keys()` live (updated from
-`_on_tree_selection_changed` and after delete/populate):
-- No selection → label "Generate All" → `_run_generate([])`.
-- One selected → label `Generate 'name'` → `_run_generate(["--only", name])`.
-- N selected → label `Generate N Selected` → one `--only` per selected name
-  (`--only` is `multiple=True` in the CLI, so repeating the flag processes
-  exactly that set — see `cli.py`'s `run` command).
-This is independent of the Process menu's `_gen_all_act`/`_gen_sel_act`, which
-still key off the single-item `_selected_key` and simply disable/revert their
-text whenever 0 or 2+ tree items are selected (via `_show_no_props`) — no
-crash, just a less capable equivalent of the same action.
+**Generate button — REMOVED in v0.12.0.** The `_btn_generate` button (below
+the tree, v0.9.4) and its `_update_generate_button`/`_on_generate_button`
+helpers are gone: the background render queue + the on-load staleness check
+make images converge automatically, so manual generation is only needed for
+special cases and lives in the Process menu (`_gen_all_act` Ctrl+R /
+`_gen_sel_act` Ctrl+Shift+R, which key off the single-item `_selected_key`).
 
 **Right-panel polish:**
 - The "Overrides (blank = project default)" group box title is gone (now a
