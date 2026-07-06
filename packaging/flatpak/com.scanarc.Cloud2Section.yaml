@@ -13,6 +13,9 @@ finish-args:
   # The app reads point clouds and writes outputs anywhere the user picks, and the
   # generated .FCMacro embeds absolute image paths that FreeCAD must later read.
   - --filesystem=host
+  # Export -> FreeCAD drives the host's freecadcmd (native or the
+  # org.freecad.FreeCAD Flatpak) via `flatpak-spawn --host`.
+  - --talk-name=org.freedesktop.Flatpak
   # No runtime network access: the app is fully local.
 
 modules:

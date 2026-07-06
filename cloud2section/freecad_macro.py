@@ -94,7 +94,10 @@ _MACRO_HEADER = '''\
 import os
 import Part
 import FreeCAD
-import FreeCADGui
+try:
+    import FreeCADGui
+except ImportError:                           # headless (freecadcmd)
+    FreeCADGui = None
 
 try:
     import Arch
@@ -174,11 +177,12 @@ def _upsert_plane(name, label, filepath, cx_mm, cy_mm, cz_mm,
     obj.YSize     = ysize_mm
     rot = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), alpha_deg)
     obj.Placement = FreeCAD.Placement(FreeCAD.Vector(cx_mm, cy_mm, cz_mm), rot)
-    try:
-        obj.ViewObject.Transparency = 0
-        obj.ViewObject.Selectable   = False
-    except Exception:
-        pass
+    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
+        try:
+            obj.ViewObject.Transparency = 0
+            obj.ViewObject.Selectable   = False
+        except Exception:
+            pass
     return obj
 
 
@@ -192,11 +196,12 @@ def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
         FreeCAD.Vector(x1, y1, cz_mm),
         FreeCAD.Vector(x2, y2, cz_mm))
     obj.Label = label
-    try:
-        obj.ViewObject.LineColor = color
-        obj.ViewObject.LineWidth = width
-    except Exception:
-        pass
+    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
+        try:
+            obj.ViewObject.LineColor = color
+            obj.ViewObject.LineWidth = width
+        except Exception:
+            pass
     return obj
 
 
@@ -214,13 +219,14 @@ def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_r}):
         obj = doc.addObject("Part::Feature", name)
     obj.Shape = Part.Compound([hline, vline, Part.Vertex(c)])
     obj.Label = label
-    try:
-        obj.ViewObject.LineColor  = (0.0, 0.0, 0.0)
-        obj.ViewObject.LineWidth  = 2.0
-        obj.ViewObject.PointColor = (0.0, 0.0, 0.0)
-        obj.ViewObject.PointSize  = 6.0
-    except Exception:
-        pass
+    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
+        try:
+            obj.ViewObject.LineColor  = (0.0, 0.0, 0.0)
+            obj.ViewObject.LineWidth  = 2.0
+            obj.ViewObject.PointColor = (0.0, 0.0, 0.0)
+            obj.ViewObject.PointSize  = 6.0
+        except Exception:
+            pass
     return obj
 
 
@@ -245,11 +251,12 @@ def _nest(parent, *children):
 _MACRO_FOOTER = '''\
 
 doc.recompute()
-try:
-    FreeCADGui.activeDocument().activeView().viewTop()
-    FreeCADGui.SendMsgToActiveView("ViewFit")
-except Exception:
-    pass
+if FreeCAD.GuiUp and FreeCADGui is not None:
+    try:
+        FreeCADGui.activeDocument().activeView().viewTop()
+        FreeCADGui.SendMsgToActiveView("ViewFit")
+    except Exception:
+        pass
 FreeCAD.Console.PrintMessage(
     "[cloud2section] Done — {n} image(s) loaded into Site > Building.\\n"
     "  Plans / Facades / Sections groups, each holding Level objects (BuildingParts).\\n"

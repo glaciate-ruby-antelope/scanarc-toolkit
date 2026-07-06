@@ -764,6 +764,45 @@ def export_macro(project_file: Path, output: Path | None):
     click.echo(f"✓  FreeCAD macro → {macro_path}")
 
 
+@export.command("freecad")
+@click.argument("project_file", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--output", "-o",
+    type=click.Path(path_type=Path), default=None,
+    help="Output .FCStd path (default: <Project>.FCStd next to the TOML).",
+)
+@click.option(
+    "--force", "-f", is_flag=True, default=False,
+    help="Overwrite an existing .FCStd without asking.",
+)
+def export_freecad(project_file: Path, output: Path | None, force: bool):
+    """
+    Build a ready-to-open FreeCAD file (.FCStd) via headless FreeCAD.
+
+    Regenerates the .FCMacro from the existing images, runs it inside
+    freecadcmd (native install or the org.freecad.FreeCAD Flatpak) and saves
+    the resulting document.  Unlike the macro, the .FCStd is a one-shot
+    snapshot: re-export after changing sections.
+    """
+    from .freecad_export import export_fcstd
+
+    proj, meta_path, base_name = _export_paths(project_file)
+    macro_path = project_file.parent / f"{base_name}.FCMacro"
+    fcstd_path = output or project_file.parent / f"{base_name}.FCStd"
+    if fcstd_path.exists() and not force:
+        raise click.ClickException(
+            f"{fcstd_path.name} exists — it may contain your tracing work. "
+            "Re-run with --force to overwrite."
+        )
+    generate_macro(meta_path, macro_path)
+    click.echo(f"✓  FreeCAD macro → {macro_path.name}")
+    try:
+        export_fcstd(macro_path, fcstd_path, echo=click.echo)
+    except RuntimeError as e:
+        raise click.ClickException(str(e)) from None
+    click.echo(f"✓  FreeCAD file → {fcstd_path}")
+
+
 @main.command("init")
 @click.argument("project_name")
 @click.argument("las_file")
