@@ -56,14 +56,66 @@ Workflow — align a plan Level to a facade/section:
 
 from pathlib import Path
 
+from PIL import Image
+
 # Layout math (band placement, scale, datum/section-line positions) lives in
-# layout.py so the DXF/FCStd exporters share it; the constants are re-exported
+# layout.py so the DXF/IFC exporters share it; the constants are re-exported
 # here for back-compat.
 from .layout import (          # noqa: F401  (re-exports)
     _Z_FLAT_MM, _CROSS_OFFSET_MM, _GAP_BETWEEN_MM, _GAP_PLAN_MM,
     _DATUM_ARM_MM, _REF_SIZE_MM, _MIN_SCALE,
     _ident, Layout, load_layout,
 )
+
+# Our renders are large but trusted local files; PIL's decompression-bomb
+# limit (~89 MP) is below a routine 2 mm/px facade render.
+Image.MAX_IMAGE_PIXELS = None
+
+# FreeCAD's Image workbench loads via the same Qt image machinery as QCAD/
+# LibreCAD (see dxf_export._CAD_DECODE_BUDGET) and hits the same ~128 MB
+# decoded-image allocation ceiling -- an oversized ImagePlane silently shows
+# as a blank/white rectangle instead of erroring, which is what motivated
+# this budget in the first place. Stay safely under it.
+_CAD_DECODE_BUDGET = 96 * 1024 * 1024
+
+
+def _decoded_bytes(size: tuple[int, int], mode: str) -> int:
+    """Estimate the decoded in-memory size FreeCAD's image loader will allocate."""
+    w, h = size
+    return w * h * (1 if mode in ("L", "1") else 4)
+
+
+def _prepare_image(filepath: str, warnings: list[str], owner: str) -> str:
+    """Path the macro should reference for this image.
+
+    Returns `filepath` unchanged when it fits the decode budget, or is
+    missing/unreadable (`_upsert_plane` already reports that case at macro-
+    execution time, so nothing changes here). Otherwise writes (or reuses) a
+    downsampled `<stem>_fcview.png` sidecar next to it and returns that path
+    instead -- same convention as dxf_export's `_dxfview.png`. The full-
+    resolution PNG is left untouched.
+    """
+    src = Path(filepath)
+    try:
+        with Image.open(src) as im:
+            size, mode = im.size, im.mode
+    except OSError:
+        return filepath
+    if _decoded_bytes(size, mode) <= _CAD_DECODE_BUDGET:
+        return filepath
+    scale = (_CAD_DECODE_BUDGET / _decoded_bytes(size, mode)) ** 0.5
+    new_size = (max(1, int(size[0] * scale)), max(1, int(size[1] * scale)))
+    sidecar = src.with_name(src.stem + "_fcview.png")
+    if not sidecar.is_file() or sidecar.stat().st_mtime < src.stat().st_mtime:
+        with Image.open(src) as im:
+            im.resize(new_size, Image.Resampling.LANCZOS).save(sidecar)
+    warnings.append(
+        f"{owner}: {src.name} ({size[0]}x{size[1]}) exceeds what FreeCAD's "
+        f"Image workbench can reliably display — macro references a "
+        f"downsampled copy {sidecar.name} ({new_size[0]}x{new_size[1]}); the "
+        "full-resolution PNG is unchanged."
+    )
+    return str(sidecar)
 
 
 _MACRO_HEADER = '''\
@@ -267,14 +319,26 @@ FreeCAD.Console.PrintMessage(
 '''
 
 
-def generate_macro(metadata_path: Path, macro_path: Path) -> None:
-    """Read sections.json and write a FreeCAD BIM macro to macro_path."""
+def generate_macro(metadata_path: Path, macro_path: Path) -> list[str]:
+    """Read sections.json and write a FreeCAD BIM macro to macro_path.
+
+    Returns any oversized-image sidecar warnings (see `_prepare_image`).
+    """
     layout = load_layout(metadata_path)
-    macro_path.write_text(render_macro(layout), encoding="utf-8")
+    warnings: list[str] = []
+    macro_path.write_text(render_macro(layout, warnings), encoding="utf-8")
+    return warnings
 
 
-def render_macro(layout: Layout) -> str:
-    """Emit the macro text for a computed Layout (pure string builder)."""
+def render_macro(layout: Layout, warnings: list[str] | None = None) -> str:
+    """Emit the macro text for a computed Layout (pure string builder).
+
+    Appends any oversized-image sidecar notices to `warnings` if given (see
+    `_prepare_image`) -- the macro then references the downsampled sidecar
+    instead of the full-resolution PNG for that element.
+    """
+    if warnings is None:
+        warnings = []
     header = _MACRO_HEADER.replace("{datum_r}", f"{layout.arm:.1f}")
     lines  = [header]
 
@@ -309,9 +373,10 @@ def render_macro(layout: Layout) -> str:
         lines.append(
             f"_level = _upsert_level({repr(el.name)}, storey={el.kind == 'plan'})"
         )
+        macro_filepath = _prepare_image(img.filepath, warnings, el.name)
         lines.append(
             f"_img = _upsert_plane({repr(img.name)}, {repr(img.label)}, "
-            f"{repr(img.filepath)}, "
+            f"{repr(macro_filepath)}, "
             f"{img.cx:.3f}, {img.cy:.3f}, {img.cz:.1f}, "
             f"{img.xsize:.3f}, {img.ysize:.3f})"
         )

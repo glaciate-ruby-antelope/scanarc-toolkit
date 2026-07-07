@@ -39,8 +39,20 @@ flatpak install --user -y flathub \
 # --- Build into a local repo, then export a single-file bundle ---
 BUILD_DIR="$SCRIPT_DIR/.build"
 REPO_DIR="$SCRIPT_DIR/.repo"
+STATE_DIR="$SCRIPT_DIR/.flatpak-builder"
 
-flatpak-builder --user --force-clean --repo="$REPO_DIR" "$BUILD_DIR" "$MANIFEST"
+# The single "cloud2section" module is a `type: dir` source over the whole
+# working tree, so its cache checksum changes on virtually every edit during
+# development -- flatpak-builder's module cache never actually gets reused
+# here, it just accumulates and makes the post-build "Pruning cache" step
+# slower over time. Resetting it before each build keeps that prune
+# effectively instant (nothing to prune) without changing what gets built;
+# removing this directory is explicitly documented as safe (`man
+# flatpak-builder`, CACHING section).
+rm -rf "$STATE_DIR"
+
+flatpak-builder --user --force-clean --disable-cache \
+    --state-dir="$STATE_DIR" --repo="$REPO_DIR" "$BUILD_DIR" "$MANIFEST"
 
 flatpak build-bundle "$REPO_DIR" "$BUNDLE" "$APP_ID"
 

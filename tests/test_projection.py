@@ -5,6 +5,7 @@ import pytest
 
 from cloud2section.geometry import define_vertical_plane
 from cloud2section.projection import (
+    _close_radius_px, _fill_interior_holes,
     generate_surface, generate_xray, overlay_section_cut,
     render_side_view, render_top_view,
 )
@@ -67,7 +68,7 @@ def test_surface_renders_rgb_and_reports_cell_size():
     origin, u_hat, v_hat, n_hat, _ = _plane()
     cloud = _wall_cloud()
     colors = np.full((len(cloud), 3), 200, dtype=np.uint8)
-    img, u_min, u_max, v_min, v_max, eff_cell = generate_surface(
+    img, u_min, u_max, v_min, v_max, eff_cell, _auto = generate_surface(
         cloud, colors, origin, u_hat, v_hat, n_hat,
         cell_size=0.01, w_min=-1.0, w_max=1.0, auto_cell=True,
     )
@@ -99,15 +100,16 @@ def test_surface_depth_buffer_keeps_frontmost():
     assert (arr == 220).all(axis=2).sum() == 0   # far wall never shows through
 
 
-def test_auto_point_size_fills_sparse_cloud_without_blurring_dense():
-    """A sparse cloud merged with a much denser one should render solid using
-    its own auto-derived point size, without needing a manual point_size that
-    would also blur the dense cloud."""
+def test_no_overrides_renders_every_cloud_at_native_size():
+    """Absent any point_size_overrides, a merged dense+sparse render must be
+    pixel-identical whether or not `source` is supplied -- there is no more
+    automatic per-cloud density-based sizing; every cloud renders at native
+    size (1px) by default, and `auto_sizes` reports `1` for each of them."""
     origin, u_hat, v_hat, n_hat, _ = _plane()   # +w is at -y
 
-    xd, zd = np.meshgrid(np.arange(0, 10, 0.04), np.arange(0, 3, 0.04))
+    xd, zd = np.meshgrid(np.arange(0, 10, 0.01), np.arange(0, 3, 0.01))
     dense = np.column_stack([xd.ravel(), np.zeros(xd.size), zd.ravel()])
-    xs, zs = np.meshgrid(np.arange(0, 10, 0.3), np.arange(3, 4, 0.3))
+    xs, zs = np.meshgrid(np.arange(0, 10, 0.5), np.arange(3, 4, 0.5))
     sparse = np.column_stack([xs.ravel(), np.zeros(xs.size), zs.ravel()])
 
     points = np.vstack([dense, sparse])
@@ -122,24 +124,15 @@ def test_auto_point_size_fills_sparse_cloud_without_blurring_dense():
     kwargs = dict(
         cell_size=0.005, w_min=-1.0, w_max=1.0, auto_cell=True, clip_percentile=0.0,
     )
-    img_src, u_min, u_max, v_min, v_max, _ = generate_surface(
+    img_src, *_, auto_sizes = generate_surface(
         points, colors, origin, u_hat, v_hat, n_hat, source=source, **kwargs
     )
     img_uniform, *_ = generate_surface(
         points, colors, origin, u_hat, v_hat, n_hat, source=None, **kwargs
     )
 
-    def filled_fraction_in_sparse_band(img):
-        arr = np.asarray(img)
-        h = arr.shape[0]
-        row_for_v = lambda v: int((v_max - v) / (v_max - v_min) * h)   # noqa: E731
-        r0, r1 = row_for_v(3.85), row_for_v(3.05)   # comfortably inside [3, 4]
-        band = arr[r0:r1]
-        return (band != 255).any(axis=2).mean()
-
-    assert filled_fraction_in_sparse_band(img_src) > (
-        3 * filled_fraction_in_sparse_band(img_uniform)
-    )
+    assert np.array_equal(np.asarray(img_src), np.asarray(img_uniform))
+    assert auto_sizes == {0: 1, 1: 1}
 
 
 def test_explicit_point_size_bypasses_per_cloud_auto():
@@ -164,6 +157,151 @@ def test_explicit_point_size_bypasses_per_cloud_auto():
         points, colors, origin, u_hat, v_hat, n_hat, source=None, **kwargs
     )
     assert np.array_equal(np.asarray(img_src), np.asarray(img_none))
+
+
+def test_point_size_override_enlarges_one_cloud_only():
+    """A manual per-cloud override (`point_size_overrides`) enlarges only that
+    cloud's splat -- the other cloud's own auto-derived size is untouched, and
+    the reported `auto_sizes` still shows what auto would have given the
+    overridden cloud (not the override itself)."""
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    x, z = np.meshgrid(np.arange(0, 10, 0.04), np.arange(0, 3, 0.04))
+    a = np.column_stack([x.ravel(), np.zeros(x.size), z.ravel()])
+    b = a + np.array([0.0, 0.5, 0.0])
+    points = np.vstack([a, b])
+    colors = np.vstack([
+        np.full((len(a), 3), 80, dtype=np.uint8),
+        np.full((len(b), 3), 150, dtype=np.uint8),
+    ])
+    source = np.concatenate([np.zeros(len(a), dtype=np.uint8), np.ones(len(b), dtype=np.uint8)])
+    kwargs = dict(cell_size=0.05, w_min=-1.0, w_max=1.0, auto_cell=True, clip_percentile=0.0)
+
+    img_auto, *_, auto_plain = generate_surface(
+        points, colors, origin, u_hat, v_hat, n_hat, source=source, **kwargs
+    )
+    img_override, *_, auto_override = generate_surface(
+        points, colors, origin, u_hat, v_hat, n_hat, source=source,
+        point_size_overrides={0: 9}, **kwargs
+    )
+
+    # Overriding cloud 0 doesn't change what auto would have reported for it
+    # (or for the untouched cloud 1).
+    assert auto_override == auto_plain
+
+    def filled_count(img):
+        return (np.asarray(img) != 255).any(axis=2).sum()
+
+    assert filled_count(img_override) > filled_count(img_auto)
+
+
+def test_uniform_point_size_reports_no_auto_sizes():
+    """The explicit-uniform-override branch never runs the per-cloud path, so
+    it reports no auto sizes at all."""
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud(n=500, seed=2)
+    colors = np.full((len(cloud), 3), 120, dtype=np.uint8)
+    *_, auto_sizes = generate_surface(
+        cloud, colors, origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0, point_size=2,
+    )
+    assert auto_sizes == {}
+
+
+def test_single_cloud_surface_has_no_interior_pinholes():
+    """A single dense, well-covered cloud renders every point at its true,
+    un-inflated size (`size_i == 1`, a no-op in `_depth_aware_splat` -- points
+    are never force-splatted just to guarantee solidity). Real-world coverage
+    gaps (grazing angles, sensor noise) must still not read as see-through:
+    that job belongs entirely to `_fill_interior_holes`'s morphological
+    closing, which reclassifies narrow gaps as interior without enlarging any
+    point."""
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud(n=3000, seed=1)
+    colors = np.full((len(cloud), 3), 150, dtype=np.uint8)
+    img, *_ = generate_surface(
+        cloud, colors, origin, u_hat, v_hat, n_hat,
+        cell_size=0.02, w_min=-1.0, w_max=1.0, auto_cell=True, clip_percentile=0.0,
+    )
+    arr = np.asarray(img)
+    h, w = arr.shape[:2]
+    # Stay well clear of the 10% margin band on every side.
+    interior = arr[int(h * 0.2):int(h * 0.8), int(w * 0.2):int(w * 0.8)]
+    assert (interior == 255).all(axis=2).mean() < 0.01
+
+
+def test_close_radius_matches_old_fixed_value_at_default_cell_size():
+    """5 mm/px was the project default when the closing radius was a fixed
+    1 px; the new resolution-aware version must reproduce that exact value
+    so existing default-cell-size projects render identically."""
+    assert _close_radius_px(0.005) == 1
+
+
+def test_close_radius_floors_at_one_for_coarse_grids():
+    """A sparse-cloud auto-coarsened grid (e.g. ~18 mm/px, a real value seen
+    on a photogrammetry roof) must not shrink below the old constant -- only
+    finer-than-default grids should ever grow the radius."""
+    assert _close_radius_px(0.018) == 1
+    assert _close_radius_px(0.10) == 1
+
+
+def test_close_radius_grows_for_finer_grids():
+    """At 2 mm/px the real-world gap a 1 px closing radius bridges shrinks
+    from 10 mm to 4 mm -- exactly the regression reported when cell_size
+    dropped from 5 mm to 2 mm (previously-solid grazing-angle surfaces
+    started showing interior gaps as exterior/see-through). The radius must
+    grow so the bridged real-world distance stays close to constant."""
+    r = _close_radius_px(0.002)
+    assert r > 1
+    # Bridged distance (2*r*cell_size) should land near the 10 mm target,
+    # not regress toward the 4 mm a fixed 1 px radius would give.
+    assert 2 * r * 0.002 >= 0.006
+
+
+def test_larger_close_radius_bridges_a_wider_gap():
+    """A full-height, 5-pixel-wide vertical gap between two filled blocks
+    reaches the image border by construction, so without enough closing
+    radius it's (correctly) classified as exterior background and left
+    white. Once the radius is large enough to bridge the 5 px channel, it's
+    reclassified as an interior hole and filled -- confirms
+    _fill_interior_holes actually uses the passed-in radius, not a
+    hardcoded one."""
+    n = 21
+    depth = np.full((n, n), -np.inf, dtype=np.float32)
+    rgb = np.zeros((n, n, 3), dtype=np.uint8)
+    depth[:, :8] = 1.0; rgb[:, :8] = 100          # filled left block, all rows
+    depth[:, 13:] = 1.0; rgb[:, 13:] = 200        # filled right block, all rows
+    # columns 8..12 (5 px wide) are empty at every row -> a channel from the
+    # top border straight through to the bottom border.
+
+    d1 = depth.copy()
+    _fill_interior_holes(d1, rgb.copy(), close_radius=1)
+    assert d1[10, 10] == -np.inf                  # 2*1=2 px < 5 px gap: stays exterior
+
+    d3 = depth.copy()
+    _fill_interior_holes(d3, rgb.copy(), close_radius=3)
+    assert d3[10, 10] > -np.inf                   # 2*3=6 px >= 5 px gap: now bridged
+
+
+def test_depth_aware_splat_uses_disk_above_circle_threshold():
+    """Small splats (the anti-pinhole floor, small manual overrides) stay a
+    filled square -- unchanged, lowest risk. Large auto-derived splats (a
+    sparse cloud sharing a grid with a much denser one) switch to a disk to
+    soften the blocky look without shrinking the coverage radius."""
+    from cloud2section.projection import _depth_aware_splat
+
+    n = 21
+    depth = np.full((n, n), -np.inf, dtype=np.float32)
+    rgb = np.zeros((n, n, 3), dtype=np.uint8)
+    depth[n // 2, n // 2] = 1.0
+    rgb[n // 2, n // 2] = 100
+
+    out_d, _ = _depth_aware_splat(depth, rgb, point_size=3)   # half=2, at the threshold
+    assert (out_d > -np.inf).sum() == 5 * 5          # full square, no corners cut
+
+    out_d, _ = _depth_aware_splat(depth, rgb, point_size=5)   # half=4, above the threshold
+    filled = out_d > -np.inf
+    assert filled.sum() < 9 * 9                      # corners of the square are excluded
+    assert filled[n // 2 - 4, n // 2] and filled[n // 2, n // 2 - 4]   # but the disk extremes are filled
 
 
 def test_overlay_section_cut_marks_plane_points():

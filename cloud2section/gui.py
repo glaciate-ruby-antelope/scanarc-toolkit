@@ -24,7 +24,7 @@ from PyQt6.QtCore import Qt, QLocale, QProcess, QSettings, QThread, QTimer, pyqt
 from PyQt6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
-    QFileDialog, QFormLayout,
+    QFileDialog, QFormLayout, QFrame,
     QAbstractSpinBox, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSpinBox, QSplitter, QStackedWidget, QStatusBar, QStyle, QTabWidget,
@@ -141,6 +141,7 @@ def _write_toml(state: dict, path: Path) -> None:
                 v = plan[key]
                 lines.append(f"{key:14s} = {repr(v) if isinstance(v, str) else v}")
         lines += _clouds_line(plan.get("clouds"))
+        lines += _cloud_point_sizes_line(plan.get("cloud_point_sizes"))
         lines.append("")
     path.write_text("\n".join(lines), encoding="utf-8")
 
@@ -150,6 +151,14 @@ def _clouds_line(clouds) -> list[str]:
     if not clouds:
         return []
     return [f'clouds         = [{", ".join(repr(c) for c in clouds)}]']
+
+
+def _cloud_point_sizes_line(sizes) -> list[str]:
+    """Emit a `cloud_point_sizes = { name = px, ... }` line, or nothing if empty."""
+    if not sizes:
+        return []
+    body = ", ".join(f"{k!r} = {v}" for k, v in sizes.items())
+    return [f"cloud_point_sizes = {{ {body} }}"]
 
 
 def _sec_lines(sec: dict, table: str) -> list[str]:
@@ -168,6 +177,7 @@ def _sec_lines(sec: dict, table: str) -> list[str]:
             v = sec[key]
             lines.append(f"{key:14s} = {repr(v) if isinstance(v, str) else v}")
     lines += _clouds_line(sec.get("clouds"))
+    lines += _cloud_point_sizes_line(sec.get("cloud_point_sizes"))
     lines.append("")
     return lines
 
@@ -181,6 +191,10 @@ def _load_state_from_toml(path: Path) -> dict:
     def _clouds(d: dict):
         sel = d.get("clouds")
         return [str(c) for c in sel] if sel else None
+
+    def _cloud_point_sizes(d: dict):
+        raw = d.get("cloud_point_sizes")
+        return {str(k): int(v) for k, v in raw.items()} if raw else None
 
     def _sec(s: dict, strip_w_back: bool = False) -> dict:
         pts = s["points"]
@@ -200,6 +214,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "point_size":     s.get("point_size"),
             "cut_point_size": s.get("cut_point_size"),
             "clouds":         _clouds(s),
+            "cloud_point_sizes": _cloud_point_sizes(s),
         }
 
     def _plan(p: dict) -> dict:
@@ -212,6 +227,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "render_mode":    p.get("render_mode"),
             "point_size":     p.get("point_size"),
             "clouds":         _clouds(p),
+            "cloud_point_sizes": _cloud_point_sizes(p),
         }
 
     # Clouds: new [[clouds]] tables, or a synthesized entry from legacy las_file.
@@ -473,19 +489,21 @@ class _OptSpinInt(_OptBlankMixin, QSpinBox):
         return flags
 
 
-class _OptCombo(QComboBox):
+class _ReqCombo(QComboBox):
+    """Combo with no blank row — always shows a concrete choice.
+
+    `set_value(None, default)` (a legacy TOML entry without the key) falls
+    back to the effective default the caller passes, so the combo always
+    displays what will actually render; the next save then writes that
+    choice out explicitly.
+    """
     def __init__(self, choices, parent=None):
         super().__init__(parent)
-        self.addItem("")
         for c in choices:
             self.addItem(c)
 
-    def set_value_or_blank(self, v):
-        self.setCurrentIndex(0 if v is None else max(0, self.findText(v)))
-
-    def get_optional(self):
-        t = self.currentText()
-        return None if t == "" else t
+    def set_value(self, v, default: str):
+        self.setCurrentIndex(max(0, self.findText(v if v is not None else default)))
 
 
 _RENDER_MODES = ["xray", "surface"]
@@ -606,6 +624,73 @@ class AboutDialog(QDialog):
         layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignRight)
 
 
+# ── Project Information dialog ──────────────────────────────────────────────
+
+class ProjectInfoDialog(QDialog):
+    """Read-only summary of the current project: name, file paths, render
+    defaults, clouds and element counts. Non-modal (like the Log window) so
+    it can stay open for reference while editing; call `refresh()` before
+    showing to pick up the latest state."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Project Information")
+        self.setMinimumSize(480, 340)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 12)
+        layout.setSpacing(8)
+
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self._fields: dict[str, QLineEdit] = {}
+        for key, label in (
+            ("name",        "Project name:"),
+            ("toml",        "Project file:"),
+            ("output",      "Output folder:"),
+            ("cell_size",   "Cell size:"),
+            ("render_mode", "Render mode:"),
+            ("counts",      "Elements:"),
+        ):
+            edit = QLineEdit()
+            edit.setReadOnly(True)
+            form.addRow(label, edit)
+            self._fields[key] = edit
+        layout.addLayout(form)
+
+        layout.addWidget(QLabel("Clouds:"))
+        self._clouds_view = QTextEdit()
+        self._clouds_view.setReadOnly(True)
+        layout.addWidget(self._clouds_view)
+
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.close)
+        layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignRight)
+
+    def refresh(self, state: dict, toml_path, output_dir):
+        proj = state.get("project", {})
+        self._fields["name"].setText(proj.get("name") or "(untitled)")
+        self._fields["toml"].setText(str(toml_path) if toml_path else "(not saved yet)")
+        self._fields["output"].setText(str(output_dir) if output_dir else "—")
+        self._fields["cell_size"].setText(f"{proj.get('cell_size', 0.005) * 1000:.2f} mm")
+        self._fields["render_mode"].setText(proj.get("render_mode", "xray"))
+        n_facades  = len(state.get("facades", []))
+        n_sections = len(state.get("sections", []))
+        n_plans    = len(state.get("plans", []))
+        self._fields["counts"].setText(
+            f"{n_facades} facade(s), {n_sections} section(s), {n_plans} plan(s)"
+        )
+        for f in self._fields.values():
+            f.setCursorPosition(0)   # show the start of a long path, not the end
+
+        clouds = state.get("clouds", [])
+        if clouds:
+            text = "\n".join(f"{c.get('name', '?')}  —  {c.get('path', '?')}"
+                             for c in clouds)
+        else:
+            text = "(none)"
+        self._clouds_view.setPlainText(text)
+
+
 # ── Properties widgets (no Delete button — handled by toolbar "-") ─────────────
 
 class _PropsBase(QWidget):
@@ -649,13 +734,24 @@ def _make_form() -> QFormLayout:
     return f
 
 
-class _CloudCheckRow(QGroupBox):
-    """'Render from' group: one checkbox per project cloud.
+class _CloudRenderRow(QGroupBox):
+    """'Render from' group: one [checkbox, point-size] row per project cloud.
 
     All checked = render from every cloud (stored as None). Unchecking a cloud
-    excludes it from this render (e.g. disable LiDAR on the roof plan). The group
-    hides itself when the project has 0–1 clouds (no choice to make), and never
-    lets the user uncheck the last remaining box.
+    excludes it from this render (e.g. disable LiDAR on the roof plan) and
+    disables (greys) its point-size field, since an override is moot for a
+    cloud that isn't rendered here at all — but does NOT clear a stored value,
+    so re-checking restores it. Never lets the user uncheck the last remaining
+    box.
+
+    The point-size field is the per-cloud splat-size override
+    (TOML: cloud_point_sizes): a plain spin box, default 1 px = native point
+    size; any value above 1 is stored as an override for just that cloud.
+    Point size only affects surface renders (it's the splat footprint), so
+    the owning props widget hides the size column via `set_sizes_visible`
+    while render mode is xray. With a single cloud the checkbox is hidden
+    too (no render-from choice to make); the whole group disappears when
+    neither column has anything to show.
     """
     def __init__(self, on_changed, parent=None):
         super().__init__("Render from", parent)
@@ -663,42 +759,87 @@ class _CloudCheckRow(QGroupBox):
         self._lay = QVBoxLayout(self)
         self._lay.setContentsMargins(6, 4, 6, 4)
         self._lay.setSpacing(2)
-        self._boxes: dict[str, QCheckBox] = {}
+        self._rows: dict[str, tuple[QCheckBox, QSpinBox]] = {}
+        self._single = False
+        self._sizes_visible = True
 
     def set_clouds(self, names: list[str]):
-        """Rebuild the checkbox set for the current project clouds (all checked)."""
-        for b in self._boxes.values():
-            b.setParent(None)
-            b.deleteLater()
-        self._boxes.clear()
+        """Rebuild the row set for the current project clouds (all checked, size 1)."""
+        for cb, spin in self._rows.values():
+            cb.setParent(None); cb.deleteLater()
+            spin.setParent(None); spin.deleteLater()
+        self._rows.clear()
+        self._single = len(names) <= 1
         for n in names:
+            row = QWidget()
+            hl = QHBoxLayout(row)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.setSpacing(4)
             cb = QCheckBox(n)
             cb.setChecked(True)
             cb.toggled.connect(self._on_toggle)
-            self._lay.addWidget(cb)
-            self._boxes[n] = cb
-        self.setVisible(len(names) > 1)
+            spin = QSpinBox()
+            spin.setRange(1, 9999)
+            spin.setSuffix(" px")
+            spin.setValue(1)
+            spin.setFixedWidth(120)
+            spin.setToolTip(
+                "Point size for this cloud in surface renders.\n"
+                "1 px = native size (default); increase if this cloud renders\n"
+                "too sparse / see-through here (TOML: cloud_point_sizes).")
+            cb.toggled.connect(spin.setEnabled)
+            spin.valueChanged.connect(lambda _v: self._on_changed())
+            hl.addWidget(cb)
+            hl.addStretch(1)
+            hl.addWidget(spin)
+            self._lay.addWidget(row)
+            self._rows[n] = (cb, spin)
+        self._apply_visibility()
+
+    def set_sizes_visible(self, visible: bool):
+        """Show/hide the point-size column (hidden for xray render mode)."""
+        self._sizes_visible = visible
+        self._apply_visibility()
+
+    def _apply_visibility(self):
+        for cb, spin in self._rows.values():
+            cb.setVisible(not self._single)   # no real choice with a single cloud
+            spin.setVisible(self._sizes_visible)
+        self.setVisible(bool(self._rows)
+                        and (self._sizes_visible or not self._single))
 
     def _on_toggle(self, _checked: bool):
         # Never allow zero checked — re-check the box the user just cleared.
-        if self._boxes and not any(b.isChecked() for b in self._boxes.values()):
+        if self._rows and not any(cb.isChecked() for cb, _ in self._rows.values()):
             s = self.sender()
             if isinstance(s, QCheckBox):
                 s.blockSignals(True); s.setChecked(True); s.blockSignals(False)
             return
         self._on_changed()
 
-    def load(self, sel):
-        for n, b in self._boxes.items():
-            b.blockSignals(True)
-            b.setChecked(sel is None or n in sel)
-            b.blockSignals(False)
+    def load(self, sel, sizes: dict | None = None):
+        sizes = sizes or {}
+        for n, (cb, spin) in self._rows.items():
+            checked = sel is None or n in sel
+            cb.blockSignals(True)
+            cb.setChecked(checked)
+            cb.blockSignals(False)
+            spin.blockSignals(True)
+            spin.setValue(sizes.get(n, 1))
+            spin.blockSignals(False)
+            spin.setEnabled(checked)
 
     def get_optional(self):
-        checked = [n for n, b in self._boxes.items() if b.isChecked()]
-        if not self._boxes or len(checked) == len(self._boxes):
+        checked = [n for n, (cb, _) in self._rows.items() if cb.isChecked()]
+        if not self._rows or len(checked) == len(self._rows):
             return None          # all (or none defined) → omit = all clouds
         return checked
+
+    def get_point_sizes(self):
+        # 1 px = native size = the default; only real overrides are stored.
+        out = {n: spin.value() for n, (_, spin) in self._rows.items()
+               if spin.value() != 1}
+        return out or None
 
 
 class FacadePropsWidget(_PropsBase):
@@ -731,7 +872,7 @@ class FacadePropsWidget(_PropsBase):
         gf = _make_form(); grp.setLayout(gf)
         self.w_front_spin = _std_field(_OptSpin("m"))
         self.w_back_spin  = _std_field(_OptSpin("m"))
-        self.render_combo = _std_field(_OptCombo(_RENDER_MODES))
+        self.render_combo = _std_field(_ReqCombo(_RENDER_MODES))
         # minimum=0 so 0 is itself a real, enterable value (disables the cut
         # overlay) rather than being the blank sentinel -- see cli._process_vertical.
         self.cutsize_spin = _std_field(_OptSpinInt("px", minimum=0))
@@ -763,9 +904,8 @@ class FacadePropsWidget(_PropsBase):
 
         # Facades render with the default depth slab (1 m front / full depth
         # behind) — only sections expose the front/behind depth controls and the
-        # cut-line point size. Surface-render point size is no longer a field
-        # here: it's auto-derived per source cloud from point density (see
-        # projection.generate_surface), so manual tuning isn't needed.
+        # cut-line point size. Surface-render point size lives per cloud in the
+        # "Render from" rows below (default 1 px = native size).
         if sec_type == "section":
             gf.addRow(self._mk_label("Depth in front:"), self.w_front_spin)
             gf.addRow(self._mk_label("Depth behind:"),   self.w_back_spin)
@@ -775,7 +915,7 @@ class FacadePropsWidget(_PropsBase):
         # Label column width is finalized once, across all props widgets --
         # see _finalize_labels_shared, called from MainWindow._build_ui.
 
-        self.cloud_row = _CloudCheckRow(self.changed.emit)
+        self.cloud_row = _CloudRenderRow(self.changed.emit)
 
         layout.addLayout(form)
         layout.addWidget(grp)
@@ -786,11 +926,19 @@ class FacadePropsWidget(_PropsBase):
                   self.w_front_spin, self.w_back_spin, self.cutsize_spin):
             w.valueChanged.connect(self.changed)
         self.render_combo.currentIndexChanged.connect(self.changed)
+        # Point size is a surface-render concept (splat footprint); hide the
+        # per-cloud size column while this element renders in xray mode.
+        self.render_combo.currentTextChanged.connect(self._sync_sizes_visible)
+        self._sync_sizes_visible()
+
+    def _sync_sizes_visible(self, _text: str = ""):
+        self.cloud_row.set_sizes_visible(self.render_combo.currentText() == "surface")
 
     def set_clouds(self, names: list[str]):
         self.cloud_row.set_clouds(names)
+        self._sync_sizes_visible()
 
-    def load(self, d: dict):
+    def load(self, d: dict, render_default: str = "xray"):
         self.name_edit.blockSignals(True)
         self.name_edit.setText(d.get("name", ""))
         self.name_edit.blockSignals(False)
@@ -803,9 +951,9 @@ class FacadePropsWidget(_PropsBase):
         if w_back is None:
             w_back = d.get("slab_depth")
         self.w_back_spin.set_value_or_blank(w_back)
-        self.render_combo.set_value_or_blank(d.get("render_mode"))
+        self.render_combo.set_value(d.get("render_mode"), render_default)
         self.cutsize_spin.set_value_or_blank(d.get("cut_point_size"))
-        self.cloud_row.load(d.get("clouds"))
+        self.cloud_row.load(d.get("clouds"), d.get("cloud_point_sizes"))
 
     def get_state(self) -> dict:
         return {
@@ -817,17 +965,19 @@ class FacadePropsWidget(_PropsBase):
             # Cut-line point size (sections only; blank for facades → None).
             "cut_point_size": self.cutsize_spin.get_optional(),
             # Removed from the UI; cleared so the project defaults apply. Legacy
-            # slab_depth is migrated into w_back on load (see load()). point_size
-            # is no longer user-editable -- surface renders auto-derive it per
-            # source cloud (projection.generate_surface) -- so it's always
-            # cleared here too; an existing TOML with an explicit non-default
-            # value is untouched by the loader and still honoured by the CLI.
+            # slab_depth is migrated into w_back on load (see load()). The
+            # uniform point_size scalar is no longer user-editable -- every
+            # cloud renders at native size (1 px) unless nudged per cloud via
+            # cloud_point_sizes below -- so point_size is always cleared here;
+            # an existing TOML with an explicit non-default value is untouched
+            # by the loader and still honoured by the CLI.
             "slab_depth":     None,
             "cell_size":      None,
             "n_voxel_layers": None,
-            "render_mode":    self.render_combo.get_optional(),
+            "render_mode":    self.render_combo.currentText(),
             "point_size":     None,
             "clouds":         self.cloud_row.get_optional(),
+            "cloud_point_sizes": self.cloud_row.get_point_sizes(),
         }
 
 
@@ -852,17 +1002,17 @@ class PlanPropsWidget(_PropsBase):
 
         grp = QGroupBox()
         gf = _make_form(); grp.setLayout(gf)
-        self.render_combo = _std_field(_OptCombo(_RENDER_MODES))
+        self.render_combo = _std_field(_ReqCombo(_RENDER_MODES))
         self.render_combo.setToolTip(
             "xray = greyscale depth accumulation; "
             "surface = outermost RGB surface (TOML: render_mode).")
         gf.addRow(self._mk_label("Render mode:"), self.render_combo)
-        # Surface-render point size is no longer a field here: it's auto-derived
-        # per source cloud from point density (see projection.generate_surface).
+        # Surface-render point size lives per cloud in the "Render from" rows
+        # below (default 1 px = native size).
         # Label column width is finalized once, across all props widgets --
         # see _finalize_labels_shared, called from MainWindow._build_ui.
 
-        self.cloud_row = _CloudCheckRow(self.changed.emit)
+        self.cloud_row = _CloudRenderRow(self.changed.emit)
 
         layout.addLayout(form)
         layout.addWidget(grp)
@@ -874,18 +1024,26 @@ class PlanPropsWidget(_PropsBase):
         # Without this, switching a plan's render mode never marked the project
         # dirty, so the change was silently lost on save/reopen.
         self.render_combo.currentIndexChanged.connect(self.changed)
+        # Point size is a surface-render concept (splat footprint); hide the
+        # per-cloud size column while this plan renders in xray mode.
+        self.render_combo.currentTextChanged.connect(self._sync_sizes_visible)
+        self._sync_sizes_visible()
+
+    def _sync_sizes_visible(self, _text: str = ""):
+        self.cloud_row.set_sizes_visible(self.render_combo.currentText() == "surface")
 
     def set_clouds(self, names: list[str]):
         self.cloud_row.set_clouds(names)
+        self._sync_sizes_visible()
 
-    def load(self, d: dict):
+    def load(self, d: dict, render_default: str = "xray"):
         self.name_edit.blockSignals(True)
         self.name_edit.setText(d.get("name", ""))
         self.name_edit.blockSignals(False)
         self.z_bottom.setValue(d.get("z_bottom", 0.0))
         self.z_top.setValue(d.get("z_top", 1.0))
-        self.render_combo.set_value_or_blank(d.get("render_mode"))
-        self.cloud_row.load(d.get("clouds"))
+        self.render_combo.set_value(d.get("render_mode"), render_default)
+        self.cloud_row.load(d.get("clouds"), d.get("cloud_point_sizes"))
 
     def get_state(self) -> dict:
         return {
@@ -893,12 +1051,14 @@ class PlanPropsWidget(_PropsBase):
             "z_bottom":       self.z_bottom.value(),
             "z_top":          self.z_top.value(),
             # Removed from the UI; cleared so the project default applies.
-            # point_size is auto-derived per source cloud (see FacadePropsWidget).
+            # point_size: every cloud renders at native size (1 px) unless
+            # nudged per cloud via cloud_point_sizes below (see FacadePropsWidget).
             "cell_size":      None,
             "n_voxel_layers": None,
-            "render_mode":    self.render_combo.get_optional(),
+            "render_mode":    self.render_combo.currentText(),
             "point_size":     None,
             "clouds":         self.cloud_row.get_optional(),
+            "cloud_point_sizes": self.cloud_row.get_point_sizes(),
         }
 
 
@@ -1014,6 +1174,7 @@ class MainWindow(QMainWindow):
         self._log_win      = LogWindow(self)
         self._progress_dlg = ProgressDialog(self)
         self._about_dlg    = AboutDialog(self)
+        self._info_dlg     = ProjectInfoDialog(self)
         self.setWindowTitle("cloud2section")
         self.resize(1400, 860)
         self.setAcceptDrops(True)  # drop a .toml file anywhere to open it
@@ -1102,14 +1263,6 @@ class MainWindow(QMainWindow):
         self._export_dxf_act.triggered.connect(lambda: self._run_export("dxf"))
         xm.addAction(self._export_dxf_act)
 
-        self._export_fcstd_act = QAction("Export FreeCAD (.FCStd)…", self)
-        self._export_fcstd_act.setToolTip(
-            "Build a ready-to-open FreeCAD file via headless FreeCAD\n"
-            "(freecadcmd). One-shot snapshot — re-export after changes."
-        )
-        self._export_fcstd_act.triggered.connect(lambda: self._run_export("freecad"))
-        xm.addAction(self._export_fcstd_act)
-
         self._export_ifc_act = QAction("Export IFC…", self)
         self._export_ifc_act.setToolTip(
             "Write the layout as an IFC4 file: Site > Building > one Storey\n"
@@ -1134,6 +1287,9 @@ class MainWindow(QMainWindow):
         log_act.setShortcut(QKeySequence("Ctrl+L"))
         log_act.triggered.connect(self._show_log)
         wm.addAction(log_act)
+        info_act = QAction("Project Information", self)
+        info_act.triggered.connect(self._show_project_info)
+        wm.addAction(info_act)
         wm.addSeparator()
         about_act = QAction("About cloud2section", self)
         about_act.triggered.connect(self._show_about)
@@ -1181,20 +1337,30 @@ class MainWindow(QMainWindow):
         clouds_lay = QVBoxLayout(clouds_box)
         clouds_lay.setContentsMargins(6, 10, 6, 6)
         clouds_lay.setSpacing(4)
-        # One row per cloud (name · point count · remove), rebuilt from state.
+        # One row per cloud (name · point count · relink · remove), rebuilt from state.
         self._cloud_list_widget = QWidget()
         self._cloud_list_lay = QVBoxLayout(self._cloud_list_widget)
         self._cloud_list_lay.setContentsMargins(0, 0, 0, 0)
         self._cloud_list_lay.setSpacing(2)
         clouds_lay.addWidget(self._cloud_list_widget)
-        add_cloud_btn = QPushButton("Add point cloud")
-        add_cloud_btn.clicked.connect(self._open_cloud_file)
-        clouds_lay.addWidget(add_cloud_btn)
-        # Preview is only (re)computed on demand — adding a cloud never reads it.
-        self._gen_preview_btn = QPushButton("Generate preview")
-        self._gen_preview_btn.clicked.connect(self._regenerate_preview)
-        self._gen_preview_btn.setEnabled(False)
-        clouds_lay.addWidget(self._gen_preview_btn)
+        # Separator + "+" button, right-aligned under the rows' "-" column.
+        # Hidden/re-anchored when the list is empty (nothing to separate from —
+        # see _rebuild_cloud_panel).
+        self._cloud_sep = QFrame()
+        self._cloud_sep.setFrameShape(QFrame.Shape.HLine)
+        self._cloud_sep.setFrameShadow(QFrame.Shadow.Sunken)
+        self._cloud_sep.setVisible(False)   # no clouds yet in the default state
+        clouds_lay.addWidget(self._cloud_sep)
+        add_row = QWidget()
+        add_hl = QHBoxLayout(add_row)
+        add_hl.setContentsMargins(0, 0, 0, 0)
+        add_hl.addStretch(1)
+        self._add_cloud_btn = QPushButton("+")
+        self._add_cloud_btn.setFixedWidth(24)
+        self._add_cloud_btn.setToolTip("Add point cloud")
+        self._add_cloud_btn.clicked.connect(self._open_cloud_file)
+        add_hl.addWidget(self._add_cloud_btn)
+        clouds_lay.addWidget(add_row)
         clouds_lay.addStretch(1)   # keep rows pinned to the top if given extra height
         side_split.addWidget(clouds_box)
 
@@ -1330,6 +1496,12 @@ class MainWindow(QMainWindow):
     def _show_about(self):
         self._about_dlg.exec()
 
+    def _show_project_info(self):
+        self._info_dlg.refresh(self._state, self._toml_path, self._output_dir())
+        self._info_dlg.show()
+        self._info_dlg.raise_()
+        self._info_dlg.activateWindow()
+
     # ── tree ──────────────────────────────────────────────────────────────────
 
     def _build_tree_roots(self):
@@ -1428,8 +1600,9 @@ class MainWindow(QMainWindow):
         old_name = items[index].get("name", "")
         items[index]["name"] = new_name
         if old_name and old_name != new_name:
-            self._bg_discard(old_name)
-        self._bg_enqueue(new_name)
+            if not self._try_rename_metadata_only(sec_type, old_name, new_name):
+                self._bg_discard(old_name)
+                self._bg_enqueue(new_name)
         ci = self._canvas_items.get((sec_type, index))
         if ci:
             ci.set_name(new_name)
@@ -1437,6 +1610,76 @@ class MainWindow(QMainWindow):
         if self._selected_key == (sec_type, index):
             self._load_props(sec_type, items[index])
         self._mark_dirty()
+
+    def _try_rename_metadata_only(self, sec_type: str, old_name: str, new_name: str) -> bool:
+        """Rename a facade/section/plan's cached render in place (PNG file +
+        sections.json entry) instead of triggering a full re-render.
+
+        A pure rename shouldn't need to touch pixels at all, but the PNG
+        filename is derived from the element's name (`<name>.png`), so
+        without this the only option was a full re-projection from the point
+        cloud -- which, for a project whose images were originally rendered
+        by an older app version, can legitimately come back with slightly
+        different dimensions and shift every later column in the flat layout
+        (see layout.py's cumulative x_cursor). Patching the cached metadata in
+        place guarantees that can never happen for a rename.
+
+        Returns True on success (caller must skip the discard+enqueue
+        re-render). Returns False -- touching nothing on disk -- when it's
+        not safe to do this, so the caller falls back to the normal
+        re-render path."""
+        out_dir = self._output_dir()
+        if out_dir is None:
+            return False
+        meta_path = out_dir / "sections.json"
+        if not meta_path.is_file():
+            return False
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return False
+        images = data.get("images", [])
+
+        # A background batch already in flight for either name: it's working
+        # from a frozen shadow-TOML snapshot and will rewrite sections.json
+        # when it finishes -- racing that write is unsafe, so skip the
+        # optimization this one time and let the normal path handle it.
+        if old_name in self._bg_inflight or new_name in self._bg_inflight:
+            return False
+
+        idx = next((i for i, img in enumerate(images)
+                    if img.get("type") == sec_type and img.get("name") == old_name), None)
+        if idx is None:
+            return False
+        # sections.json is keyed by name alone elsewhere (_stale_export_names),
+        # so refuse a collision rather than clobber another element's entry/PNG.
+        if any(img.get("name") == new_name for i, img in enumerate(images) if i != idx):
+            return False
+
+        old_png = Path(images[idx].get("filepath", ""))
+        if not old_png.is_file():
+            return False
+        new_png = out_dir / f"{new_name}.png"
+        if new_png.exists():
+            return False
+
+        try:
+            old_png.rename(new_png)
+        except OSError:
+            return False
+
+        images[idx]["name"] = new_name
+        images[idx]["filepath"] = str(new_png.resolve())
+        try:
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+        except OSError:
+            # Best-effort: the PNG is already renamed but the JSON write
+            # failed. Not worse than an interrupted background render; the
+            # next full run/bg-enqueue will resync sections.json from disk.
+            return False
+        return True
 
     def _on_tree_reordered(self, sec_type: str, from_idx: int, to_idx: int):
         """Move an item within its category list, then rebuild tree + canvas."""
@@ -1506,7 +1749,10 @@ class MainWindow(QMainWindow):
     def _load_props(self, sec_type: str, item: dict):
         """Load an item into its props form without firing change signals."""
         self._block_prop_signals = True
-        self._props_for(sec_type)[0].load(item)
+        # Fallback shown when a hand-edited TOML entry has no render_mode:
+        # the project-level default is what the CLI would actually use.
+        default = self._state.get("project", {}).get("render_mode", "xray")
+        self._props_for(sec_type)[0].load(item, default)
         self._block_prop_signals = False
 
     def _select_item(self, sec_type: str, index: int,
@@ -1735,6 +1981,7 @@ class MainWindow(QMainWindow):
             "point_size":     None,
             "cut_point_size": None,
             "clouds":         None,
+            "cloud_point_sizes": None,
         }
         self._state.setdefault(sec_type + "s", []).append(new_item)
         index = len(self._state[sec_type + "s"]) - 1
@@ -1750,6 +1997,7 @@ class MainWindow(QMainWindow):
             "z_bottom": z_bottom, "z_top": z_top,
             "cell_size": None, "n_voxel_layers": None,
             "render_mode": "xray", "point_size": None, "clouds": None,
+            "cloud_point_sizes": None,
         }
         self._state.setdefault("plans", []).append(new_plan)
         index = len(self._state["plans"]) - 1
@@ -1938,8 +2186,9 @@ class MainWindow(QMainWindow):
             hl.addWidget(nm); hl.addStretch(1); hl.addWidget(cnt)
             hl.addWidget(relink); hl.addWidget(rm)
             self._cloud_list_lay.addWidget(row)
-        if hasattr(self, "_gen_preview_btn"):
-            self._gen_preview_btn.setEnabled(bool(self._state.get("clouds")))
+        # The separator only makes sense between the row list and the "+" button;
+        # with no clouds there is nothing above it to separate from.
+        self._cloud_sep.setVisible(bool(self._state.get("clouds")))
         self._refresh_props_clouds()
 
     def _refresh_props_clouds(self):
@@ -1973,7 +2222,11 @@ class MainWindow(QMainWindow):
         self._mark_dirty()
         if self._state.get("clouds"):
             self._save()
+            # The cached preview may still show the removed cloud's data — refresh it.
+            self._regenerate_preview()
         else:
+            self._top_canvas.clear_image()
+            self._side_canvas.clear_image()
             self._status.showMessage("No clouds", 3000)
 
     def _relink_cloud(self, name: str) -> bool:
@@ -2014,7 +2267,9 @@ class MainWindow(QMainWindow):
         self._rebuild_cloud_panel()
         self._mark_dirty()
         self._save()
-        self._status.showMessage(f"Re-linked cloud '{name}'", 4000)
+        self._status.showMessage(f"Re-linked cloud '{name}' — rendering preview…")
+        # The re-linked file's data may differ from what the cache shows.
+        self._regenerate_preview()
 
     def _ensure_clouds_present(self) -> bool:
         """Verify every cloud file exists, offering to re-link any that are missing.
@@ -2059,7 +2314,7 @@ class MainWindow(QMainWindow):
         """Re-read all clouds and rebuild + re-cache the merged top/side preview."""
         if not self._state.get("clouds"):
             QMessageBox.information(
-                self, "No cloud", "Add a point cloud first (Add point cloud)."
+                self, "No cloud", "Add a point cloud first (the + button)."
             )
             return
         if not self._ensure_saved_location():
@@ -2096,13 +2351,22 @@ class MainWindow(QMainWindow):
         self._bg_cancel(requeue=True)   # renders should now include the new cloud
         self._rebuild_cloud_panel()
         self._mark_dirty()
-        # Persist the new cloud. The preview is NOT rendered here — the user runs
-        # it explicitly with the "Generate preview" button.
         self._save()
-        self._status.showMessage(
-            f"Added cloud '{clouds[-1]['name']}' — click Generate preview to view", 5000)
+        self._status.showMessage(f"Added cloud '{clouds[-1]['name']}' — rendering preview…")
+        # Adding a cloud makes the cached preview stale; there is no more manual
+        # "Generate preview" button, so re-render it now.
+        self._regenerate_preview()
 
     def _start_cloud_load(self, las_paths):
+        # Non-modal (unlike Process all/selected): preview generation runs in
+        # the background, same as the section-render queue -- the rest of the
+        # GUI (drawing, editing, the tree) stays fully usable while it loads.
+        # A running loader is still a valid guard elsewhere (_run_generate,
+        # _bg_maybe_start), so this can't race a foreground/queued render; the
+        # check below just stops a second preview load from stacking.
+        if self._loader and self._loader.isRunning():
+            self._status.showMessage("A preview is already loading…", 3000)
+            return
         if isinstance(las_paths, Path):
             las_paths = [las_paths]
         missing = [p for p in las_paths if not p.exists()]
@@ -2128,6 +2392,7 @@ class MainWindow(QMainWindow):
         self._progress_dlg.cancel_requested.connect(self._cancel_load)
         self._progress_dlg.set_message(f"Loading {label}…")
         self._progress_dlg.set_progress(0)
+        self._progress_dlg.setModal(False)   # don't block the rest of the GUI
         self._progress_dlg.show()
 
     def _cancel_load(self):
@@ -2177,7 +2442,14 @@ class MainWindow(QMainWindow):
         self._set_exporting(generating)
 
     def _generate_all(self):
-        self._run_generate([])
+        # "Process all" is the natural place for parallel rendering: it's the
+        # slow, whole-project run, and jobs=0 (auto, capped at 4 -- see
+        # cli.run's --jobs) is the CLI's own conservative default for exactly
+        # this. "Process selected" stays sequential -- usually 1-2 items,
+        # where parallelism buys little and the background queue (which also
+        # stays sequential, being far less time-constrained) already covers
+        # the common single-item case.
+        self._run_generate(["--jobs", "0"])
 
     def _generate_selected(self):
         if self._selected_key is None:
@@ -2215,8 +2487,12 @@ class MainWindow(QMainWindow):
         # script path is install-specific (/app/bin in Flatpak, .venv/bin in dev)
         # and starting a missing binary fails *without* a finished() signal,
         # which silently hung the progress dialog forever.
+        # --no-macro: Process (all/selected) only renders PNGs now -- the macro
+        # is regenerated on demand via Export > Export FreeCAD Macro, same as
+        # the background render queue already does.
         self._proc.start(sys.executable,
-                         ["-m", "cloud2section", "run", str(self._toml_path)] + extra)
+                         ["-m", "cloud2section", "run", str(self._toml_path),
+                          "--no-macro"] + extra)
         self._set_generating(True)
 
         try:
@@ -2227,6 +2503,7 @@ class MainWindow(QMainWindow):
         label = extra[extra.index("--only") + 1] if "--only" in extra else "all sections"
         self._progress_dlg.set_message(f"Generating {label}…")
         self._progress_dlg.set_indeterminate()
+        self._progress_dlg.setModal(True)   # Process (all/selected) still blocks
         self._progress_dlg.show()
 
     def _cancel_generate(self):
@@ -2415,14 +2692,13 @@ class MainWindow(QMainWindow):
                 pass
             self._bg_shadow = None
 
-    # ── export (DXF / FreeCAD / macro) ────────────────────────────────────────
+    # ── export (DXF / IFC / macro) ────────────────────────────────────────────
 
     _EXPORT_KINDS = {
         # kind: (menu label for messages, output suffix)
-        "dxf":     ("DXF",           ".dxf"),
-        "ifc":     ("IFC",           ".ifc"),
-        "freecad": ("FreeCAD file",  ".FCStd"),
-        "macro":   ("FreeCAD macro", ".FCMacro"),
+        "dxf":   ("DXF",           ".dxf"),
+        "ifc":   ("IFC",           ".ifc"),
+        "macro": ("FreeCAD macro", ".FCMacro"),
     }
 
     def _element_names(self) -> list[str]:
@@ -2528,23 +2804,17 @@ class MainWindow(QMainWindow):
                      or self._toml_path.stem)
         target = self._toml_path.parent / (proj_name.replace(" ", "_") + suffix)
 
-        # Overwrite confirmation — the .FCStd may contain the user's tracing
-        # work, the DXF possibly downstream edits; the macro is always safe to
-        # regenerate (status quo of every run).
+        # Overwrite confirmation — the DXF/IFC may have downstream edits; the
+        # macro is always safe to regenerate (status quo of every run).
         if kind != "macro" and target.exists():
-            warn = (f"{target.name} already exists."
-                    + ("\nIt may contain your tracing work — overwrite?"
-                       if kind == "freecad" else "\nOverwrite?"))
             r = QMessageBox.question(
-                self, "Overwrite?", warn,
+                self, "Overwrite?", f"{target.name} already exists.\nOverwrite?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             )
             if r != QMessageBox.StandardButton.Yes:
                 return
 
         args = ["-m", "cloud2section", "export", kind, str(self._toml_path)]
-        if kind == "freecad":
-            args.append("--force")           # confirmation happened above
         self._log_win.append(f"\n▶ cloud2section export {kind} "
                              f"{self._toml_path.name}\n")
         self._export_proc = QProcess()
@@ -2556,32 +2826,12 @@ class MainWindow(QMainWindow):
         self._export_proc.errorOccurred.connect(self._on_export_error)
         self._export_proc.start(sys.executable, args)
         self._set_exporting(True)
-
-        if kind == "freecad":
-            # Headless FreeCAD takes a while — show the (modal) progress dialog.
-            try:
-                self._progress_dlg.cancel_requested.disconnect()
-            except Exception:
-                pass
-            self._progress_dlg.cancel_requested.connect(self._cancel_export)
-            self._progress_dlg.set_message("Exporting FreeCAD file…")
-            self._progress_dlg.set_indeterminate()
-            self._progress_dlg.show()
-        else:
-            self._status.showMessage(f"Exporting {label}…")
+        self._status.showMessage(f"Exporting {label}…")
 
     def _set_exporting(self, exporting: bool):
         for act in (self._export_dxf_act, self._export_ifc_act,
-                    self._export_fcstd_act, self._export_macro_act):
+                    self._export_macro_act):
             act.setEnabled(not exporting)
-
-    def _cancel_export(self):
-        if self._export_proc and \
-                self._export_proc.state() != QProcess.ProcessState.NotRunning:
-            self._export_proc.kill()
-        self._progress_dlg.hide()
-        self._set_exporting(False)
-        self._log_win.append("\n✗ Export cancelled\n")
 
     def _on_export_output(self):
         raw = bytes(self._export_proc.readAllStandardOutput()
@@ -2680,9 +2930,9 @@ class MainWindow(QMainWindow):
         self._redo_act.setEnabled(bool(self._redo_stack))
 
     def _update_title(self):
-        name = self._state.get("project", {}).get("name", "") or "Untitled"
-        path_s = f" — {self._toml_path}" if self._toml_path else ""
-        self.setWindowTitle(f"cloud2section — {name}{path_s}{' *' if self._dirty else ''}")
+        # Deliberately just the app name -- no project name/path/dirty marker
+        # (the project path is one click away via Window > Project Information).
+        self.setWindowTitle("cloud2section")
 
     def _write_current(self):
         """Write the project to the current `_toml_path` (assumed set)."""
@@ -2731,6 +2981,10 @@ class MainWindow(QMainWindow):
             cloud["path"] = self._store_cloud_path(abs_p)
         self._write_current()
         self._rebuild_cloud_panel()
+        # The preview cache lives next to the old TOML's output_dir; the new
+        # location doesn't have it yet, so re-render straight into the new spot.
+        if self._state.get("clouds"):
+            self._regenerate_preview()
 
     def _prompt_save_if_dirty(self) -> bool:
         """Offer to save pending edits. Returns False only if the user cancels."""
@@ -2790,8 +3044,10 @@ class MainWindow(QMainWindow):
             self._bg_enqueue(name)
 
         # Reopening a project: show the cached X-ray preview rather than
-        # re-reading the (multi-GB) clouds. Only fall back to the clouds if there
-        # is no cache, and even then leave it to the user to press Regenerate.
+        # re-reading the (multi-GB) clouds. `_load_preview_cache` already
+        # refuses a stale cache (cloud set/order changed since it was written —
+        # see its docstring), so falling through to a fresh render below covers
+        # both "never generated" and "out of date" without telling them apart.
         clouds = state.get("clouds", [])
         if not clouds:
             self._regen_act.setEnabled(False)
@@ -2805,16 +3061,18 @@ class MainWindow(QMainWindow):
             self._regen_act.setEnabled(True)
             self._status.showMessage(f"Loaded cached preview for {label}", 4000)
         elif not missing:
+            # No usable cache (missing or stale) but every cloud file is present:
+            # render it now instead of leaving a stale/blank preview on screen.
             self._regen_act.setEnabled(True)
-            self._status.showMessage(
-                f"No preview for {label} — click Generate preview", 6000)
+            self._status.showMessage(f"No cached preview for {label} — rendering…")
+            self._start_cloud_load(cloud_paths)
         else:
             self._regen_act.setEnabled(False)
             QMessageBox.warning(
                 self, "Cloud not found",
                 "These project clouds were not found:\n  "
                 + "\n  ".join(str(p) for p in missing)
-                + "\n\nUse Add point cloud to locate them."
+                + "\n\nUse the ⚙ re-link button to locate them."
             )
 
     def _close_project(self):
@@ -2877,7 +3135,26 @@ class MainWindow(QMainWindow):
         _remember_dir(path)
         self._load_file(path)
 
+    def _is_rendering(self) -> bool:
+        """True while a foreground generate/export or the background render
+        queue has a subprocess actually running."""
+        return ((self._proc is not None
+                 and self._proc.state() != QProcess.ProcessState.NotRunning)
+                or (self._export_proc is not None
+                    and self._export_proc.state() != QProcess.ProcessState.NotRunning)
+                or self._bg_running())
+
     def closeEvent(self, event):
+        if self._is_rendering():
+            r = QMessageBox.question(
+                self, "Render in progress",
+                "An image is still being generated. Quit anyway and interrupt it?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if r != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
         if self._dirty:
             r = QMessageBox.question(
                 self, "Unsaved changes", "Save before closing?",

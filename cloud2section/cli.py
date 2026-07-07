@@ -73,7 +73,9 @@ def _run_vertical_job(kw: dict) -> dict:
     pts, col, src = _select_subset(
         _WORKER_POINTS, _WORKER_COLORS, _WORKER_SOURCE, _WORKER_NAME_TO_IDX, sel
     )
-    return _process_vertical(cloud=pts, colors=col, source=src, **kw)
+    return _process_vertical(
+        cloud=pts, colors=col, source=src, name_to_idx=_WORKER_NAME_TO_IDX, **kw
+    )
 
 
 def _run_plan_job(kw: dict) -> dict:
@@ -82,7 +84,9 @@ def _run_plan_job(kw: dict) -> dict:
     pts, col, src = _select_subset(
         _WORKER_POINTS, _WORKER_COLORS, _WORKER_SOURCE, _WORKER_NAME_TO_IDX, sel
     )
-    return _process_plan(cloud=pts, colors=col, source=src, **kw)
+    return _process_plan(
+        cloud=pts, colors=col, source=src, name_to_idx=_WORKER_NAME_TO_IDX, **kw
+    )
 
 
 def _vertical_bounds(sec: SectionDef, proj: Project, sec_type: str) -> tuple[float, float]:
@@ -346,6 +350,8 @@ def _process_vertical(
     apply_cut_overlay: bool = False,
     cut_point_size: int = 1,
     source: np.ndarray | None = None,
+    cloud_point_sizes: dict[str, int] | None = None,
+    name_to_idx: dict[str, int] | None = None,
 ) -> dict:
     """
     Generate section image for a vertical section (facade or cut).
@@ -363,8 +369,14 @@ def _process_vertical(
         click.echo(f"    {name}: no RGB data — using xray")
         render_mode = "xray"
 
+    auto_sizes: dict[int, int] = {}
     if render_mode == "surface":
-        img, u_min_m, u_max_m, v_min_m, v_max_m, cell_size = generate_surface(
+        overrides = None
+        if cloud_point_sizes and name_to_idx:
+            overrides = {
+                name_to_idx[n]: v for n, v in cloud_point_sizes.items() if n in name_to_idx
+            }
+        img, u_min_m, u_max_m, v_min_m, v_max_m, cell_size, auto_sizes = generate_surface(
             cloud, colors,
             origin, u_hat, v_hat, n_hat,
             cell_size=cell_size,
@@ -374,6 +386,7 @@ def _process_vertical(
             padding_m=padding_m,
             auto_cell=True,
             source=source,
+            point_size_overrides=overrides,
         )
     else:
         img, u_min_m, u_max_m, v_min_m, v_max_m = generate_xray(
@@ -415,7 +428,7 @@ def _process_vertical(
         f"{render_mode} @ {cell_size*1000:.1f} mm/px"
     )
 
-    return {
+    meta = {
         "type":        sec_type,
         "name":        name,
         "filepath":    str(png_path.resolve()),
@@ -434,6 +447,12 @@ def _process_vertical(
         "p1_xy":       points_xy[0],
         "p2_xy":       points_xy[1],
     }
+    if auto_sizes and name_to_idx:
+        idx_to_name = {v: k for k, v in name_to_idx.items()}
+        meta["cloud_point_sizes_auto"] = {
+            idx_to_name[i]: s for i, s in auto_sizes.items() if i in idx_to_name
+        }
+    return meta
 
 
 def _process_plan(
@@ -447,6 +466,7 @@ def _process_plan(
     output_dir: Path,
     padding_m: float = 0.0,
     source: np.ndarray | None = None,
+    name_to_idx: dict[str, int] | None = None,
 ) -> dict:
     """
     Generate section image for a horizontal plan section.
@@ -458,8 +478,15 @@ def _process_plan(
     v_hat  = np.array([0.0, 1.0, 0.0])   # world Y (Northing)
     n_hat  = np.array([0.0, 0.0, 1.0])   # world Z (vertical)
 
+    auto_sizes: dict[int, int] = {}
     if render_mode == "surface":
-        img, u_min, u_max, v_min, v_max, cell_size = generate_surface(
+        overrides = None
+        if plan.cloud_point_sizes and name_to_idx:
+            overrides = {
+                name_to_idx[n]: v for n, v in plan.cloud_point_sizes.items()
+                if n in name_to_idx
+            }
+        img, u_min, u_max, v_min, v_max, cell_size, auto_sizes = generate_surface(
             cloud, colors,
             origin, u_hat, v_hat, n_hat,
             cell_size=cell_size,
@@ -469,6 +496,7 @@ def _process_plan(
             padding_m=padding_m,
             auto_cell=True,
             source=source,
+            point_size_overrides=overrides,
         )
     else:
         img, u_min, u_max, v_min, v_max = generate_xray(
@@ -497,7 +525,7 @@ def _process_plan(
         f"{render_mode} @ {cell_size*1000:.1f} mm/px"
     )
 
-    return {
+    meta = {
         "type":        "plan",
         "name":        plan.name,
         "filepath":    str(png_path.resolve()),
@@ -514,6 +542,12 @@ def _process_plan(
         "v_min_m":     v_min,
         "v_max_m":     v_max,
     }
+    if auto_sizes and name_to_idx:
+        idx_to_name = {v: k for k, v in name_to_idx.items()}
+        meta["cloud_point_sizes_auto"] = {
+            idx_to_name[i]: s for i, s in auto_sizes.items() if i in idx_to_name
+        }
+    return meta
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -611,6 +645,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
                 output_dir     = proj.output_dir,
                 padding_m      = proj.padding,
                 clouds         = sec.clouds,
+                cloud_point_sizes = sec.cloud_point_sizes,
             )
             if sec_type == "section":
                 kw["apply_cut_overlay"] = True
@@ -676,7 +711,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
 
     meta_path  = proj.output_dir / "sections.json"
     macro_name = proj.name.replace(" ", "_")
-    # Macro lives at project root (next to TOML and .FCStd), not inside sections/
+    # Macro lives at project root (next to the TOML), not inside sections/
     macro_path = project_file.parent / f"{macro_name}.FCMacro"
 
     # When only a subset was processed (--only), merge the freshly rendered images
@@ -689,7 +724,9 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
         json.dump(metadata, f, indent=2, ensure_ascii=False)
 
     if not no_macro:
-        generate_macro(meta_path, macro_path)
+        macro_warnings = generate_macro(meta_path, macro_path)
+        for w in macro_warnings:
+            click.echo(f"  [WARNING] {w}", err=True)
 
     n = len(metadata["images"])
     if filter_names is not None:
@@ -709,7 +746,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
 
 # ── export commands ──────────────────────────────────────────────────────────
 # All exports are pure transforms of the already-rendered images + sections.json
-# (no cloud access): DXF and .FCStd next to the TOML, like the .FCMacro.
+# (no cloud access): DXF and IFC next to the TOML, like the .FCMacro.
 
 
 def _export_paths(project_file: Path) -> tuple[Project, Path, str]:
@@ -812,47 +849,10 @@ def export_macro(project_file: Path, output: Path | None):
     """Regenerate the .FCMacro from existing images (no rendering)."""
     proj, meta_path, base_name = _export_paths(project_file)
     macro_path = output or project_file.parent / f"{base_name}.FCMacro"
-    generate_macro(meta_path, macro_path)
+    warnings = generate_macro(meta_path, macro_path)
+    for w in warnings:
+        click.echo(f"  [WARNING] {w}", err=True)
     click.echo(f"✓  FreeCAD macro → {macro_path}")
-
-
-@export.command("freecad")
-@click.argument("project_file", type=click.Path(exists=True, path_type=Path))
-@click.option(
-    "--output", "-o",
-    type=click.Path(path_type=Path), default=None,
-    help="Output .FCStd path (default: <Project>.FCStd next to the TOML).",
-)
-@click.option(
-    "--force", "-f", is_flag=True, default=False,
-    help="Overwrite an existing .FCStd without asking.",
-)
-def export_freecad(project_file: Path, output: Path | None, force: bool):
-    """
-    Build a ready-to-open FreeCAD file (.FCStd) via headless FreeCAD.
-
-    Regenerates the .FCMacro from the existing images, runs it inside
-    freecadcmd (native install or the org.freecad.FreeCAD Flatpak) and saves
-    the resulting document.  Unlike the macro, the .FCStd is a one-shot
-    snapshot: re-export after changing sections.
-    """
-    from .freecad_export import export_fcstd
-
-    proj, meta_path, base_name = _export_paths(project_file)
-    macro_path = project_file.parent / f"{base_name}.FCMacro"
-    fcstd_path = output or project_file.parent / f"{base_name}.FCStd"
-    if fcstd_path.exists() and not force:
-        raise click.ClickException(
-            f"{fcstd_path.name} exists — it may contain your tracing work. "
-            "Re-run with --force to overwrite."
-        )
-    generate_macro(meta_path, macro_path)
-    click.echo(f"✓  FreeCAD macro → {macro_path.name}")
-    try:
-        export_fcstd(macro_path, fcstd_path, echo=click.echo)
-    except RuntimeError as e:
-        raise click.ClickException(str(e)) from None
-    click.echo(f"✓  FreeCAD file → {fcstd_path}")
 
 
 @main.command("init")

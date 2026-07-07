@@ -92,6 +92,52 @@ class TestCutPointSizeZeroDisablesOverlay:
         assert called["n"] == 1
 
 
+class TestCloudPointSizeMetadata:
+    """cloud_point_sizes/name_to_idx threading from _process_vertical down to
+    generate_surface, and back up as cloud_point_sizes_auto metadata."""
+
+    def _cloud(self):
+        rng = np.random.default_rng(3)
+        a = rng.uniform(-1, 1, size=(300, 3)).astype(np.float64)
+        a[:, 0] = 0.0   # on the section plane
+        b = a.copy()
+        b[:, 2] += 0.5  # offset in z so "b" is a distinct, identifiable group
+        cloud = np.vstack([a, b])
+        colors = np.full((len(cloud), 3), 150, dtype=np.uint8)
+        source = np.concatenate(
+            [np.zeros(len(a), dtype=np.uint8), np.ones(len(b), dtype=np.uint8)]
+        )
+        return cloud, colors, source
+
+    def test_reports_auto_sizes_for_every_cloud(self, tmp_path):
+        import cloud2section.cli as cli_mod
+        cloud, colors, source = self._cloud()
+        meta = cli_mod._process_vertical(
+            name="s", sec_type="facade", points_xy=[[0, -1], [0, 1]],
+            cloud=cloud, colors=colors, source=source,
+            cell_size=0.05, w_min=-1.0, w_max=1.0,
+            n_voxel_layers=8, render_mode="surface", point_size=1,
+            output_dir=tmp_path,
+            cloud_point_sizes={"b": 5}, name_to_idx={"a": 0, "b": 1},
+        )
+        assert set(meta["cloud_point_sizes_auto"]) == {"a", "b"}
+        assert all(isinstance(v, int) for v in meta["cloud_point_sizes_auto"].values())
+
+    def test_no_metadata_key_without_name_to_idx(self, tmp_path):
+        """Direct callers that don't pass name_to_idx (e.g. no cloud selection
+        concept in play) simply don't get the key -- no crash."""
+        import cloud2section.cli as cli_mod
+        cloud, colors, source = self._cloud()
+        meta = cli_mod._process_vertical(
+            name="s", sec_type="facade", points_xy=[[0, -1], [0, 1]],
+            cloud=cloud, colors=colors, source=source,
+            cell_size=0.05, w_min=-1.0, w_max=1.0,
+            n_voxel_layers=8, render_mode="surface", point_size=1,
+            output_dir=tmp_path,
+        )
+        assert "cloud_point_sizes_auto" not in meta
+
+
 class TestSelectSubset:
     def setup_method(self):
         self.points = np.arange(12, dtype=float).reshape(4, 3)

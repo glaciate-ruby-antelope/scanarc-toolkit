@@ -37,6 +37,7 @@ def test_full_project_roundtrips(tmp_path):
         "cell_size": None, "n_voxel_layers": None,
         "render_mode": "surface", "point_size": 2,
         "cut_point_size": None, "clouds": None,
+        "cloud_point_sizes": {"lidar": 3, "photo": 6},
     }]
     state["sections"] = [{
         "name": "AA", "p1": [5.0, 0.0], "p2": [5.0, 12.0],
@@ -44,11 +45,13 @@ def test_full_project_roundtrips(tmp_path):
         "cell_size": None, "n_voxel_layers": None,
         "render_mode": None, "point_size": None,
         "cut_point_size": 5, "clouds": ["lidar"],
+        "cloud_point_sizes": None,
     }]
     state["plans"] = [{
         "name": "roof", "z_bottom": 3.0, "z_top": 6.0,
         "cell_size": None, "n_voxel_layers": None,
         "render_mode": "surface", "point_size": None, "clouds": ["photo"],
+        "cloud_point_sizes": {"photo": 4},
     }]
     out = _roundtrip(state, tmp_path)
 
@@ -57,12 +60,15 @@ def test_full_project_roundtrips(tmp_path):
     f = out["facades"][0]
     assert (f["name"], f["p1"], f["p2"]) == ("nord", [0.0, 0.0], [10.0, 0.0])
     assert f["render_mode"] == "surface" and f["point_size"] == 2
+    assert f["cloud_point_sizes"] == {"lidar": 3, "photo": 6}
     s = out["sections"][0]
     assert s["w_back"] == 0.1 and s["cut_point_size"] == 5
     assert s["clouds"] == ["lidar"]
+    assert s["cloud_point_sizes"] is None
     p = out["plans"][0]
     assert (p["z_bottom"], p["z_top"]) == (3.0, 6.0)
     assert p["clouds"] == ["photo"]
+    assert p["cloud_point_sizes"] == {"photo": 4}
 
 
 def test_facade_w_back_stripped_on_load(tmp_path):

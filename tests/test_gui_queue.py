@@ -1,5 +1,6 @@
 """Background render queue tests (offscreen QApplication, spawn stubbed)."""
 
+import json
 import os
 from pathlib import Path
 
@@ -147,6 +148,86 @@ def test_rename_swaps_queue_name(win):
     win._rename_item("facade", 0, "north")
     assert "nord" not in win._bg_dirty
     assert "north" in win._bg_dirty
+
+
+def _write_facade_sections_json(win, name, extra=None):
+    """A sections.json entry (+ a real PNG on disk) for one already-rendered
+    facade, matching its geometry -- so the rename path finds a valid cache
+    to patch in place instead of falling back to a re-render."""
+    out = win._output_dir()
+    out.mkdir(parents=True, exist_ok=True)
+    png = out / f"{name}.png"
+    png.write_bytes(b"\x89PNG")
+    entry = {
+        "type": "facade", "name": name, "filepath": str(png),
+        "p1_xy": [0.0, 0.0], "p2_xy": [10.0, 0.0],
+        "xsize_mm": 1234.5, "ysize_mm": 678.9, "center_mm": [1.0, 2.0, 3.0],
+    }
+    if extra:
+        entry.update(extra)
+    (out / "sections.json").write_text(
+        json.dumps({"project": "My House", "images": [entry]}))
+    return png
+
+
+def test_rename_patches_metadata_without_rerender(win):
+    """A pure rename with an existing, valid cached render should patch
+    sections.json + rename the PNG in place -- not enqueue a re-render."""
+    old_png = _write_facade_sections_json(win, "nord")
+    win._populate_tree()
+
+    win._rename_item("facade", 0, "north")
+
+    assert "nord" not in win._bg_dirty and "north" not in win._bg_dirty
+    assert not old_png.exists()
+    new_png = win._output_dir() / "north.png"
+    assert new_png.is_file()
+
+    data = json.loads((win._output_dir() / "sections.json").read_text())
+    entry = data["images"][0]
+    assert entry["name"] == "north"
+    assert entry["filepath"] == str(new_png.resolve())
+    # Every other cached field is untouched.
+    assert entry["xsize_mm"] == 1234.5 and entry["ysize_mm"] == 678.9
+    assert entry["center_mm"] == [1.0, 2.0, 3.0]
+
+
+def test_rename_falls_back_when_png_missing(win):
+    """No valid cached PNG to preserve -- fall back to the normal
+    discard+enqueue re-render, same as before this optimization existed."""
+    _write_facade_sections_json(win, "nord")
+    (win._output_dir() / "nord.png").unlink()   # PNG gone, entry still present
+    win._populate_tree()
+
+    win._rename_item("facade", 0, "north")
+
+    assert "nord" not in win._bg_dirty
+    assert "north" in win._bg_dirty
+
+
+def test_rename_falls_back_on_name_collision(win):
+    """Renaming to a name that already has a cached entry (a different
+    element that happens to occupy that name in sections.json) must not
+    clobber it -- fall back instead of overwriting someone else's PNG."""
+    _write_facade_sections_json(win, "nord")
+    out = win._output_dir()
+    (out / "eastwing.png").write_bytes(b"\x89PNG")
+    data = json.loads((out / "sections.json").read_text())
+    data["images"].append({
+        "type": "facade", "name": "eastwing", "filepath": str(out / "eastwing.png"),
+        "p1_xy": [0.0, 0.0], "p2_xy": [10.0, 0.0],
+    })
+    (out / "sections.json").write_text(json.dumps(data))
+    win._populate_tree()
+
+    win._rename_item("facade", 0, "eastwing")   # collides in sections.json
+
+    assert "nord" not in win._bg_dirty
+    assert "eastwing" in win._bg_dirty
+    # Nothing was touched on disk before the collision was detected.
+    assert (out / "nord.png").is_file()
+    data_after = json.loads((out / "sections.json").read_text())
+    assert {i["name"] for i in data_after["images"]} == {"nord", "eastwing"}
 
 
 def test_cancel_requeues_inflight(win):

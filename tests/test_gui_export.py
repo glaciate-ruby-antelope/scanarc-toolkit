@@ -77,10 +77,9 @@ def _write_sections_json(win, names, with_png=True):
 # ── menu ─────────────────────────────────────────────────────────────────────
 
 def test_export_menu_actions_exist(win):
-    labels = {a.text() for a in (win._export_dxf_act, win._export_fcstd_act,
+    labels = {a.text() for a in (win._export_dxf_act, win._export_ifc_act,
                                  win._export_macro_act)}
-    assert labels >= {"Export DXF…", "Export FreeCAD (.FCStd)…",
-                      "Export FreeCAD Macro"}
+    assert labels >= {"Export DXF…", "Export IFC…", "Export FreeCAD Macro"}
     # Export is a submenu of File, not a top-level menu.
     top = [m.title() for m in win.menuBar().findChildren(QMenu)
            if m.parent() is win.menuBar()]
@@ -90,6 +89,23 @@ def test_export_menu_actions_exist(win):
                      if m.title() == "File")
     assert win._export_menu.parent() is file_menu
     assert {a.text() for a in win._export_menu.actions()} >= labels
+
+
+# ── Process menu: parallel jobs ─────────────────────────────────────────────
+
+def test_process_all_requests_auto_jobs(win, monkeypatch):
+    runs = []
+    monkeypatch.setattr(win, "_run_generate", lambda extra: runs.append(extra))
+    win._generate_all()
+    assert runs == [["--jobs", "0"]]
+
+
+def test_process_selected_stays_sequential(win, monkeypatch):
+    runs = []
+    monkeypatch.setattr(win, "_run_generate", lambda extra: runs.append(extra))
+    win._selected_key = ("facade", 0)
+    win._generate_selected()
+    assert runs == [["--only", "nord"]]
 
 
 # ── staleness matrix ─────────────────────────────────────────────────────────
@@ -154,7 +170,7 @@ def test_ready_renders_all_when_everything_stale(win, monkeypatch):
                         staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
     runs = []
     monkeypatch.setattr(win, "_run_generate", lambda extra: runs.append(extra))
-    assert win._ensure_ready_for_export("freecad") is False
+    assert win._ensure_ready_for_export("ifc") is False
     assert runs == [[]]
 
 
@@ -193,24 +209,24 @@ def test_run_export_dxf_argv(win, record_proc):
     assert "--force" not in args
 
 
-def test_run_export_freecad_overwrite_cancel(win, record_proc, monkeypatch):
+def test_run_export_dxf_overwrite_cancel(win, record_proc, monkeypatch):
     _write_sections_json(win, ["nord", "EG"])
-    (win._toml_path.parent / "My_House.FCStd").write_bytes(b"tracings")
+    (win._toml_path.parent / "My_House.dxf").write_bytes(b"old dxf")
     monkeypatch.setattr(QMessageBox, "question",
                         staticmethod(lambda *a, **k: QMessageBox.StandardButton.Cancel))
-    win._run_export("freecad")
+    win._run_export("dxf")
     assert record_proc == []
 
 
-def test_run_export_freecad_overwrite_confirmed(win, record_proc, monkeypatch):
+def test_run_export_dxf_overwrite_confirmed(win, record_proc, monkeypatch):
     _write_sections_json(win, ["nord", "EG"])
-    (win._toml_path.parent / "My_House.FCStd").write_bytes(b"tracings")
+    (win._toml_path.parent / "My_House.dxf").write_bytes(b"old dxf")
     monkeypatch.setattr(QMessageBox, "question",
                         staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
-    win._run_export("freecad")
+    win._run_export("dxf")
     assert len(record_proc) == 1
     _, args = record_proc[0]
-    assert args[2:4] == ["export", "freecad"] and args[-1] == "--force"
+    assert args[2:4] == ["export", "dxf"]
 
 
 def test_run_export_macro_no_prompt(win, record_proc, monkeypatch):

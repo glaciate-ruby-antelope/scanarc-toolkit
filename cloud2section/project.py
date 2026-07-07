@@ -71,6 +71,7 @@ class SectionDef:
     w_front:     Optional[float] = None   # metres in front of plane (toward camera)
     w_back:      Optional[float] = None   # metres behind plane (into building/wall)
     clouds:      Optional[list[str]] = None  # render from these cloud names; None = all
+    cloud_point_sizes: Optional[dict[str, int]] = None  # {cloud_name: pixels}; absent cloud = auto
 
 
 @dataclass
@@ -84,6 +85,7 @@ class PlanDef:
     render_mode: Optional[str] = None
     point_size:  Optional[int] = None
     clouds:      Optional[list[str]] = None  # render from these cloud names; None = all
+    cloud_point_sizes: Optional[dict[str, int]] = None  # {cloud_name: pixels}; absent cloud = auto
 
 
 @dataclass
@@ -140,6 +142,24 @@ def load_project(toml_path: Path) -> Project:
             )
         return [str(c) for c in sel]
 
+    def parse_cloud_point_sizes(d: dict, label: str) -> Optional[dict[str, int]]:
+        """Per-cloud point-size override table: {cloud_name: pixels}, or None."""
+        raw = d.get("cloud_point_sizes")
+        if raw is None:
+            return None
+        if not isinstance(raw, dict) or len(raw) == 0:
+            raise ValueError(
+                f"{label}: 'cloud_point_sizes' must be a non-empty table of "
+                "{cloud_name = pixels} (omit it entirely for no overrides)."
+            )
+        out = {str(k): int(v) for k, v in raw.items()}
+        bad = {k: v for k, v in out.items() if v < 1}
+        if bad:
+            raise ValueError(
+                f"{label}: cloud_point_sizes values must be >= 1 px, got {bad}"
+            )
+        return out
+
     def parse_section(s: dict) -> SectionDef:
         pts = s["points"]
         if len(pts) != 2 or any(len(p) < 2 for p in pts):
@@ -159,6 +179,7 @@ def load_project(toml_path: Path) -> Project:
             w_front=s.get("w_front"),
             w_back=s.get("w_back"),
             clouds=parse_clouds_field(s, f"Section '{s['name']}'"),
+            cloud_point_sizes=parse_cloud_point_sizes(s, f"Section '{s['name']}'"),
         )
 
     def parse_plan(p: dict) -> PlanDef:
@@ -176,6 +197,7 @@ def load_project(toml_path: Path) -> Project:
             render_mode=p.get("render_mode"),
             point_size=p.get("point_size"),
             clouds=parse_clouds_field(p, f"Plan '{p['name']}'"),
+            cloud_point_sizes=parse_cloud_point_sizes(p, f"Plan '{p['name']}'"),
         )
 
     # ── Clouds: new [[clouds]] list, or legacy single las_file ────────────────
@@ -210,6 +232,13 @@ def load_project(toml_path: Path) -> Project:
                 raise ValueError(
                     f"'{item.name}' references unknown cloud(s) {unknown}. "
                     f"Known clouds: {sorted(known)}"
+                )
+        if item.cloud_point_sizes:
+            unknown = [n for n in item.cloud_point_sizes if n not in known]
+            if unknown:
+                raise ValueError(
+                    f"'{item.name}' cloud_point_sizes references unknown cloud(s) "
+                    f"{unknown}. Known clouds: {sorted(known)}"
                 )
 
     return Project(

@@ -1,5 +1,5 @@
 """
-Flat 2D layout computation shared by every exporter (FCMacro, DXF, FCStd).
+Flat 2D layout computation shared by every exporter (FCMacro, DXF, IFC).
 
 Reads the ``sections.json`` metadata produced by ``cloud2section run`` and
 computes the absolute placement (in mm, flat XY) of every primitive the

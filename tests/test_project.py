@@ -52,11 +52,84 @@ def test_load_basic_project(tmp_path):
     assert proj.facades[0].points == [[0.0, 0.0], [10.0, 0.0]]
     assert proj.sections[0].w_back == 0.1
     assert proj.plans[0].clouds == ["lidar"]
+    # Absent cloud_point_sizes stays None (no overrides).
+    assert proj.facades[0].cloud_point_sizes is None
+    assert proj.plans[0].cloud_point_sizes is None
     # Documented defaults
     assert proj.cell_size == 0.005
     assert proj.n_voxel_layers == 64
     assert proj.padding == 0.0
     assert proj.render_mode == "xray"
+
+
+def test_cloud_point_sizes_roundtrip(tmp_path):
+    _touch_cloud(tmp_path)
+    proj = load_project(_write(tmp_path, """
+[project]
+name = "Test"
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"
+[[facades]]
+name = "nord"
+points = [[0.0, 0.0], [10.0, 0.0]]
+cloud_point_sizes = { lidar = 3 }
+[[plans]]
+name = "EG"
+z_bottom = -0.1
+z_top = 1.2
+cloud_point_sizes = { lidar = 5 }
+"""))
+    assert proj.facades[0].cloud_point_sizes == {"lidar": 3}
+    assert proj.plans[0].cloud_point_sizes == {"lidar": 5}
+
+
+def test_cloud_point_sizes_unknown_cloud_raises(tmp_path):
+    _touch_cloud(tmp_path)
+    with pytest.raises(ValueError, match="cloud_point_sizes references unknown"):
+        load_project(_write(tmp_path, """
+[project]
+name = "Test"
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"
+[[facades]]
+name = "nord"
+points = [[0.0, 0.0], [10.0, 0.0]]
+cloud_point_sizes = { nope = 3 }
+"""))
+
+
+def test_cloud_point_sizes_empty_table_raises(tmp_path):
+    _touch_cloud(tmp_path)
+    with pytest.raises(ValueError, match="non-empty table"):
+        load_project(_write(tmp_path, """
+[project]
+name = "Test"
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"
+[[facades]]
+name = "nord"
+points = [[0.0, 0.0], [10.0, 0.0]]
+cloud_point_sizes = {}
+"""))
+
+
+def test_cloud_point_sizes_below_one_raises(tmp_path):
+    _touch_cloud(tmp_path)
+    with pytest.raises(ValueError, match=">= 1 px"):
+        load_project(_write(tmp_path, """
+[project]
+name = "Test"
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"
+[[facades]]
+name = "nord"
+points = [[0.0, 0.0], [10.0, 0.0]]
+cloud_point_sizes = { lidar = 0 }
+"""))
 
 
 def test_legacy_las_file_synthesizes_cloud(tmp_path):

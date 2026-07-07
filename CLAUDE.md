@@ -11,8 +11,7 @@ facades, cut sections, and floor plans — positioned in 3D space. Generates a
 FreeCAD Python macro (`.FCMacro`) that loads all images as `Image::ImagePlane`
 objects at correct coordinates inside organised group folders, ready for tracing
 in the Draft workbench. The same flat layout can also be exported as a **DXF**
-(for any other CAD) or a ready-to-open **.FCStd** built via headless FreeCAD —
-see "Exports (DXF / FCStd / macro)" below.
+(for any other CAD) or an **IFC4** file — see "Exports (DXF / IFC / macro)" below.
 
 X-ray algorithm: voxel accumulation (count occupied depth layers per pixel
 column, not raw point count) + sqrt tone mapping. Matches PointCab output.
@@ -43,7 +42,6 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── freecad_macro.py .FCMacro emitter (consumes layout.py's Layout)
 │   ├── dxf_export.py    DXF emitter (ezdxf; combined sheet + per-element split)
 │   ├── ifc_export.py    IFC4 emitter (ifcopenshell; storey per element)
-│   ├── freecad_export.py .FCStd export via headless freecadcmd
 │   ├── gui.py           PyQt6 main window, TOML I/O, cloud loader thread
 │   └── canvas.py        QGraphicsView canvases + interactive items
 ├── tests/              ← pytest suite (geometry/projection/project/CLI helpers/GUI TOML I/O/
@@ -93,7 +91,6 @@ cloud2section info  project.toml           # print summary
 cloud2section export dxf     project.toml  # DXF sheet + per-element DXFs (--no-split for sheet only)
 cloud2section export ifc     project.toml  # IFC4 (Site > Building > Storey per element)
 cloud2section export macro   project.toml  # regenerate .FCMacro only (no rendering)
-cloud2section export freecad project.toml  # .FCStd via headless FreeCAD (--force to overwrite)
 ```
 
 ## Project TOML schema
@@ -261,40 +258,97 @@ streaks. The exterior background stays white. Because surface mode also **auto-s
 the pixel** to the point density (see `auto_cell` / `_auto_cell_size`), a sparse
 photogrammetry roof already renders solid at `point_size = 1` *when rendered alone*.
 
-#### Per-cloud auto point size (mixed dense + sparse clouds)
+#### Point size: native by default, manual per-cloud override (v0.13.5)
 
-Merging a dense lidar cloud with a sparse photogrammetry cloud in one facade/section
-used to be a problem: `_auto_cell_size` sizes the pixel to the *combined* density,
-which the dense cloud dominates, so the sparse cloud's points stayed too small/
-transparent at that resolution — and manually raising `point_size` to compensate
-blurred the dense cloud too, since it was one uniform value for every point.
+Every point renders at its **true native pixel size by default** — `point_size`
+(project/section/plan scalar) defaults to `1`, a true no-op in
+`_depth_aware_splat` (`half = point_size - 1 = 0`), regardless of which or how
+many source clouds are present. There is deliberately no automatic per-cloud
+sizing any more: an earlier version (v0.12.1–v0.13.4) auto-derived a *different*
+splat size for each source cloud by comparing that cloud's own ideal
+`_auto_cell_size` to the shared grid's, specifically to make a sparse
+photogrammetry cloud read as solid when merged with a denser lidar cloud. That
+was removed — it made *why* one cloud's points were bigger than another's
+opaque and unpredictable, and for genuinely large density mismatches it still
+couldn't guarantee solidity anyway (see git history for the full back-and-forth,
+including a v0.12.1 floor-of-2 that was tried and reverted, and a numeric cap
+that was tried and reverted). Whether a specific cloud needs a bigger footprint
+in a given facade is now entirely a manual, visible decision (below), not a
+heuristic guess.
 
-`generate_surface` now takes an optional per-point `source` array (which cloud each
-point came from — the same tag `cli._load_all_clouds`/`_select_subset` already track).
-When more than one distinct cloud is present **and `point_size` is left at its
-untouched default of `1`**, each source cloud is rasterized and depth-splatted into
-its own buffer with its **own auto-derived point size** — that cloud's own ideal
-`_auto_cell_size` compared to the shared grid's, `size_i = max(1, round(own_cell /
-shared_cell))` — then the per-cloud buffers are merged by keeping whichever cloud is
-frontmost per pixel (same depth-arbitration rule as the splat itself). Concretely:
-rendering a sparse cloud *alone* gives `size_i ≈ 1` (its own ideal cell ≈ the shared
-cell, since the shared cell is derived from it) — unchanged from today; merged with a
-much denser cloud, the shared grid is far finer than what the sparse cloud alone would
-want, so its `size_i` comes out larger automatically, without blurring the dense
-cloud (which gets its own `size_i ≈ 1`). This is why rendering a cloud alone was
-never allowed to regress: it's the same code path, source just happens to be
-single-valued there.
+Real-world coverage gaps in a native-size render (grazing angles, occlusion,
+sensor noise) do not read as see-through pinholes: `_fill_interior_holes` runs
+a small morphological **closing** pass (dilate the filled mask by a radius,
+then erode back) before flood-filling the exterior from the image border —
+this only changes which pixels the border flood is *allowed to travel
+through*, not which pixels actually get filled or how large they render. A
+narrow (few-pixel) gap between native-size points would otherwise chain a
+true interior region to the border and get misclassified as exterior
+background; closing corrects that classification so the gap fills from its
+nearest real point's colour instead of staying white, without any point
+growing larger than its true size.
 
-**An explicit non-default `point_size` (anything other than `1`) is treated as a
+**The closing radius is resolution-aware, not a fixed pixel count
+(v0.13.8).** `_close_radius_px(cell_size)` returns
+`max(1, round(_CLOSE_RADIUS_MM / 1000 / (2·cell_size)))` — before this, the
+radius was a hardcoded `1` px, which bridges a real-world gap of
+`2·1·cell_size`: 10 mm at the old 5 mm/px default, but only **4 mm** once a
+project's `cell_size` is lowered to 2 mm. Grazing-angle real-world coverage
+gaps (window reveals, returns, any surface steeply angled to the *actual
+scanner's* incidence, not the render axis) have a roughly fixed physical
+width regardless of output resolution — so a facade that rendered perfectly
+solid at 5 mm/px could start showing those same gaps as see-through exterior
+background purely because the grid got finer, with no change to the actual
+scan coverage. `_close_radius_px` keeps the bridged real-world distance close
+to `_CLOSE_RADIUS_MM` (10 mm) as `cell_size` changes, and is floored at 1 px
+so already-coarse auto-cell-sized renders (e.g. a sparse photogrammetry roof
+at ~18 mm/px) are unaffected — it only ever grows the radius for finer grids,
+never shrinks below the old fixed-`1`-px behaviour. `generate_surface` computes
+it from the *effective* `cell_size` (after `_auto_cell_size` coarsening) and
+passes it into `_fill_interior_holes(pix_depth, pix_rgb, close_radius)`.
+
+This only affects the interior/exterior *classification* of empty pixels —
+same as before, it changes nothing about which pixels actually get filled or
+how large any point renders, so raising resolution keeps its real detail gain
+(sharper edges, no bigger splats) while not silently reintroducing pinholes
+that used to be masked by a coarser grid's wider effective bridging.
+
+**This does not fix everything a coarser grid used to paper over.** A
+surface region whose true point spacing exceeds twice `_CLOSE_RADIUS_MM`
+(any grazing angle severe enough) still shows through regardless of
+`cell_size`; the remaining manual lever there is a per-cloud
+`cloud_point_sizes` override (splat footprint) on that specific
+facade/section/plan, or denser source data — see "Per-cloud manual
+point-size override" above.
+
+**Every whole-pixel `point_size` step visibly changes the render (v0.13.4)** —
+`_depth_aware_splat` maps a splat size to a pixel radius via
+`half = point_size - 1` (was `point_size // 2`), so every increment beyond `1`
+grows the footprint by one ring, with no wasted step (the old `// 2` mapping
+paired up consecutive integers — `2` and `3` gave an identical 3×3 footprint,
+`4` and `5` an identical 5×5 — so nudging a size up by one visibly did nothing
+about half the time). **This changed what an existing numeric `point_size`/
+`cloud_point_sizes` value of 3 or more looks like** (bigger footprint than
+before `v0.13.4`; `1` and `2` are unaffected).
+
+**Large manual overrides use a disk, not a square, above `_CIRCLE_THRESHOLD`**
+— once `half` exceeds the threshold, `_depth_aware_splat` switches from a
+filled square to a filled disk of the same radius, softening the blocky
+"mushy" look of a large splat by ~21% (the corner area of a square vs its
+inscribed circle) without reducing the coverage radius. Small splats (at or
+below the threshold) stay square, unchanged.
+
+**An explicit non-default `point_size` (anything other than `1`) is a
 deliberate legacy/manual override and always wins uniformly**, bypassing the
-per-cloud path entirely — this is what keeps existing projects with a hand-tuned
-`point_size` (e.g. `2`) rendering exactly as before. `point_size` has **no GUI
-control** any more (removed from both `FacadePropsWidget` and `PlanPropsWidget` —
-the auto-derived default is always at least as good, so there's nothing to tune from
-the GUI); it's still a valid TOML key for anyone hand-editing the project file, and
-`get_state()` always clears it to `None` on save (same migration pattern as the
-already-removed `cell_size`/`n_voxel_layers` fields), so a facade/section only keeps
-a non-default `point_size` until the next time its props form is touched.
+per-cloud override table below entirely — this is what keeps existing
+projects with a hand-tuned `point_size` (e.g. `2`) rendering exactly as
+before. `point_size` has **no GUI control** any more (removed from both
+`FacadePropsWidget` and `PlanPropsWidget` — native size is always at least as
+sharp, so there's nothing to tune from the GUI this way); it's still a valid
+TOML key for anyone hand-editing the project file, and `get_state()` always
+clears it to `None` on save (same migration pattern as the already-removed
+`cell_size`/`n_voxel_layers` fields), so a facade/section only keeps a
+non-default `point_size` until the next time its props form is touched.
 
 ```toml
 [project]
@@ -304,8 +358,51 @@ render_mode = "xray"   # project default
 name        = "sud_roof"
 slab_depth  = 50.00
 render_mode = "surface"   # override for this facade
-# point_size not set: mixed clouds get their own auto-derived footprint
+# point_size not set: every cloud renders at native size by default
 ```
+
+#### Per-cloud manual point-size override
+
+A specific facade can still be genuinely too sparse for one of its clouds
+(e.g. a LiDAR scan that's thinner than usual over that particular wall) —
+reading as faintly see-through at native size. Rather than the blunt,
+bypass-everything `point_size` scalar above, `[[facades]]`/`[[sections]]`/
+`[[plans]]` can carry `cloud_point_sizes = { cloud_name = pixels, ... }`: a
+per-cloud manual nudge that substitutes just that cloud's splat size, leaving
+every other (unmentioned) cloud at native size. `generate_surface`'s 7th
+return value, `auto_sizes`, reports `{cloud_id: 1}` for every distinct cloud
+present regardless of whether it's overridden — always `1` now, since there's
+no more per-cloud auto-derivation to report — which `cli.py` translates to
+`{cloud_name: 1}` and stores in `sections.json` as `cloud_point_sizes_auto`.
+**Since v0.13.6 nothing reads that field any more** (it existed for the GUI's
+grey ghost hint, removed below); it's vestigial metadata, kept only because
+stripping it would touch the render pipeline for no behavioural gain.
+
+```toml
+[[facades]]
+name = "west_wall"
+points = [[0.0, 0.0], [10.0, 0.0]]
+cloud_point_sizes = { lidar = 3 }   # nudge just this cloud; "photo" stays native
+```
+
+**GUI (reworked v0.13.6)**: the "Render from" group (`_CloudRenderRow` in
+`gui.py`) shows one row per cloud with the render-from checkbox and a **plain**
+point-size spin box — no grey ghost placeholder, no `"auto"` text, no clear
+button. That whole hint pipeline (`MainWindow._auto_point_size_hints`, the
+`load(…, auto_hints)` parameter, the post-render props reloads that refreshed
+the hints) was removed: with per-cloud auto-derivation gone, the "auto" wording
+was inaccurate and the ghost value could only ever say `1 px`. The spin simply
+defaults to `1 px` (= native size) and the user raises it when a cloud renders
+too sparse; `get_point_sizes()` stores only values above 1 into
+`cloud_point_sizes` (an explicit `1` in a hand-edited TOML is dropped on the
+next save of that element — same effective render). Because point size is a
+surface-render concept (the splat footprint), **the size column is hidden while
+the element's render mode is xray** (`_CloudRenderRow.set_sizes_visible`,
+driven by the render combo's `currentTextChanged` in both props widgets, and
+re-applied across `set_clouds` rebuilds). The checkbox is hidden at ≤1 cloud
+(no render-from choice to make), and the whole group hides when neither column
+has anything to show (xray + single cloud, or no clouds at all). Unchecking a
+cloud disables (greys) its point-size field without clearing a stored value.
 
 ## Recommended project folder layout
 
@@ -313,7 +410,7 @@ render_mode = "surface"   # override for this facade
 MyProject/
 ├── MyProject.toml
 ├── MyProject.FCMacro       ← at project root (not inside sections/)
-├── MyProject.FCStd         ← Export → FreeCAD output (or the user's own file)
+├── MyProject.FCStd         ← your own FreeCAD file (Save As from the opened macro)
 ├── MyProject.dxf           ← Export → DXF output
 ├── cloud/
 │   └── scan.e57
@@ -502,7 +599,7 @@ equals real-world Z (plus a constant offset common to all elements). Draw a
 horizontal reference line at any window/slab height and it will cross all facades
 and sections at the correct elevation.
 
-## Exports: layout.py + DXF + IFC + .FCStd (v0.10.0, extended v0.11.0)
+## Exports: layout.py + DXF + IFC + macro (v0.10.0, extended v0.11.0)
 
 **`layout.py` is the single source of the flat-layout geometry.**
 `compute_layout(meta)` / `load_layout(sections.json)` turn the rendered-image
@@ -515,12 +612,34 @@ the layout constants (`_Z_FLAT_MM`, `_GAP_*`, …) and `_ident()` live here and
 are re-exported by `freecad_macro` for back-compat. Three emitters consume a
 `Layout`:
 
-- **`freecad_macro.render_macro(layout)`** — the .FCMacro text (unchanged
-  behaviour; `generate_macro` = `load_layout` + `render_macro`). Output is
-  pinned **byte-for-byte** by golden files in `tests/data/` (fixtures +
-  `golden*.FCMacro`, `tests/test_layout.py`). Regenerate goldens ONLY for a
-  deliberate, reviewed macro-template/layout change — never to make a
-  refactor pass.
+- **`freecad_macro.render_macro(layout, warnings=None)`** — the .FCMacro text
+  (unchanged behaviour; `generate_macro` = `load_layout` + `render_macro`).
+  Output is pinned **byte-for-byte** by golden files in `tests/data/`
+  (fixtures + `golden*.FCMacro`, `tests/test_layout.py`) — the golden
+  fixtures' image paths are deliberately nonexistent (`/nonexistent/proj/…`),
+  which is exactly the case `_prepare_image` below passes through unchanged,
+  so this pinning still holds. Regenerate goldens ONLY for a deliberate,
+  reviewed macro-template/layout change — never to make a refactor pass.
+  **Decode budget (v0.13.9):** FreeCAD's own `Image::ImagePlane` loads
+  through the same Qt image machinery as QCAD/LibreCAD (see the DXF decode
+  budget below) and hits the identical ~128 MB decoded-image ceiling — an
+  oversized image doesn't error, it silently renders as a **blank/white
+  rectangle** in the 3D view. This went unnoticed until `cell_size` dropped
+  from 5 mm to 2 mm (a facade render like ~14000×6800 px is ~293 MB decoded,
+  well past the ceiling; the same facade at 5 mm, ~5600×2700 px, is ~58 MB,
+  comfortably under it — so this was never triggered before). `_prepare_image`
+  (module-local to `freecad_macro.py`, not shared with `dxf_export.py`'s
+  version — same logic, `_CAD_DECODE_BUDGET = 96 MB`, deliberately
+  duplicated rather than factored out for two consumers) writes a
+  downsampled `<name>_fcview.png` sidecar (mtime-cached) next to the
+  original when it's oversized, and the macro references that instead; the
+  full-resolution PNG is untouched. `generate_macro`/`render_macro` now
+  return the sidecar warnings (`generate_macro(...) -> list[str]`, was
+  `None`); both `cli.py` call sites (`run`, `export macro`) print them the
+  same way as the DXF/IFC warnings (`[WARNING] …`, to stderr). A missing/
+  unreadable source PNG is left completely alone here (returns the original
+  path) — `_upsert_plane` already reports that case at macro-execution time,
+  inside FreeCAD itself.
 - **`dxf_export.write_dxf(layout, dxf_path)`** — the combined sheet: DXF
   R2010, `$INSUNITS=4` (mm), one layer per element (sanitized/de-duplicated)
   + a `Z0` layer. Images are `IMAGE`/`IMAGEDEF` entities referencing the PNGs
@@ -540,7 +659,7 @@ are re-exported by `freecad_macro` for back-compat. Three emitters consume a
   untouched. `PIL.Image.MAX_IMAGE_PIXELS` is disabled in this module (our
   renders routinely exceed PIL's decompression-bomb limit). FreeCAD's own
   DXF *importer* ignores IMAGE entities entirely — that is inherent to
-  FreeCAD; use the macro/.FCStd for FreeCAD.
+  FreeCAD; use the macro for FreeCAD.
 - **`dxf_export.write_dxf_split(layout, out_dir)` (v0.11.0)** — one DXF per
   element written into the sections folder next to the PNGs, image referenced
   by **basename only** (the most portable convention; matches PointCab's
@@ -571,54 +690,35 @@ are re-exported by `freecad_macro` for back-compat. Three emitters consume a
   storey also gets an IfcDocumentReference to its PNG. Length unit = mm; all
   geometry flat at z=0 (same coordinates as the DXF sheet). Output passes
   `ifcopenshell.validate` with zero errors.
-- **`freecad_export.export_fcstd(macro_path, fcstd_path)`** — runs the macro
-  inside **headless FreeCAD** and saves the document. `find_freecadcmd()`
-  discovers a native `freecadcmd` or the org.freecad.FreeCAD Flatpak; when
-  cloud2section itself runs as a Flatpak it drives the host via
-  `flatpak-spawn --host` (manifest has `--talk-name=org.freedesktop.Flatpak`).
-  The driver script is written **next to the output file** — the FreeCAD
-  Flatpak sandbox cannot see /tmp. FreeCAD embeds the PNGs into the .FCStd.
-  The macro template is headless-safe: `import FreeCADGui` is guarded,
-  `obj.ViewObject` access is skipped when None (headless), and
-  viewTop/ViewFit only run `if FreeCAD.GuiUp`.
-  **Model-tree fix (v0.12.0):** a headless save writes no GuiDocument.xml, so
-  FreeCAD reopened the file with generic view providers and the tree showed
-  FLAT (the `Group` data was always correct — Arch view providers, which
-  claim children, are only attached when `FreeCAD.GuiUp`). The driver now
-  prints a `[c2s-manifest]` line (Arch object Names + which is the Site +
-  ImagePlane Names) and `export_fcstd` post-injects a **synthesized minimal
-  GuiDocument.xml** into the .FCStd zip: per Arch object a ViewProvider block
-  with the proxy binding (`module="ArchSite" class="_ViewProviderSite"` for
-  the Site, `ArchBuildingPart`/`ViewProviderBuildingPart` for Building and
-  Levels, proxy state `bnVsbA==` = base64 "null") + the
-  ViewProviderGroupExtensionPython extension, and `Selectable=false` for the
-  image planes. Plain `App::DocumentObjectGroup` folders need no entry
-  (default C++ VPs already nest). Verified in GUI FreeCAD 1.1:
-  `claimChildren()` returns the full Site > Building > groups > Levels tree.
-  Injection is skipped if GuiDocument.xml already exists (GUI-saved file).
 
-**CLI**: `cloud2section export dxf|ifc|macro|freecad <toml> [-o out]`. All are pure
+**A headless-FreeCAD `.FCStd` export (`freecad_export.py`, `export freecad`,
+GUI "Export FreeCAD (.FCStd)…") existed from v0.10.0 through v0.12.0 and was
+removed:** the `.FCMacro` already gets any FreeCAD user to a ready-to-trace
+document in one Macro > Execute, so the second, one-shot-snapshot artifact
+(plus its `flatpak-spawn --host` sandbox permission and headless GuiDocument.xml
+synthesis) was redundant maintenance surface. If a user wants an actual
+`.FCStd`, they open the macro in FreeCAD and Save As.
+
+**CLI**: `cloud2section export dxf|ifc|macro <toml> [-o out]`. All are pure
 transforms of the existing `sections.json` (no cloud access) and error
 helpfully if it doesn't exist yet. Defaults land at the project root as
-`<Project>.dxf` / `.FCMacro` / `.FCStd` (`proj.name.replace(" ", "_")`, same
-rule as `run`'s macro). `export freecad` refuses to overwrite an existing
-.FCStd without `--force` (it may contain the user's tracing work) and
-regenerates the macro first so it always matches sections.json.
+`<Project>.dxf` / `.FCMacro` (`proj.name.replace(" ", "_")`, same
+rule as `run`'s macro).
 
 **GUI**: **File → Export** submenu (moved from a top-level menu in v0.11.0;
 `self._export_menu` is created inside the File block and populated in the
 export block of `_build_menu`): Export DXF… / Export IFC… / Export FreeCAD
-(.FCStd)… / Export FreeCAD Macro. `_run_export(kind)` saves the
+Macro. `_run_export(kind)` saves the
 project, then `_ensure_ready_for_export` computes staleness
 (`_stale_export_names`: names missing from sections.json, PNG files missing on
 disk, or in the background queue's dirty/inflight sets) and offers to render
 first — the export is chained behind that foreground render via
 `_pending_export` in `_on_proc_done`, so exports never use silently-stale
 images. Exports run on a **dedicated `_export_proc`** QProcess (`python -m
-cloud2section export …`); DXF/FCStd get an overwrite-confirmation dialog
-(macro never prompts — regenerating it is the status quo of every run); the
-FreeCAD export shows the modal indeterminate ProgressDialog (slow), DXF/macro
-only use the status bar. Unlike the idempotent macro, DXF/FCStd are one-shot
+cloud2section export …`); DXF/IFC get an overwrite-confirmation dialog (macro
+never prompts — regenerating it is the status quo of every run); all three
+only use the status bar (no modal progress dialog — that was FCStd-only,
+removed with it). Unlike the idempotent macro, DXF/IFC are one-shot
 snapshots — re-export after changes.
 
 ## Background render queue (v0.10.0)
@@ -634,6 +734,24 @@ re-rendered in the background so images are (mostly) ready at export time.
   (validated against state again at batch start). `_mark_dirty` itself is NOT
   hooked (it also fires for cloud/project edits and undo restores); undo/redo
   is an accepted gap — the export staleness check still catches missing names.
+- **Rename is metadata-only when possible (v0.13.1)**: a pure rename doesn't
+  need to touch any pixels, but the PNG filename is derived from the element's
+  name (`f"{name}.png"`), and `layout.py`'s column positions are a cumulative
+  sum over every element's rendered width (`x_cursor`) plus one shared `scale`
+  factor derived from every element's size — so a full re-render triggered
+  purely by a rename (e.g. one whose cached image was produced by an older app
+  version with slightly different rendering behaviour) could come back a
+  fraction of a mm different and shift that element's column, every later
+  column, and every datum cross project-wide. `_rename_item` now tries
+  `_try_rename_metadata_only(sec_type, old_name, new_name)` first: if
+  `sections.json` has a valid, existing entry+PNG for `old_name` and
+  `new_name` doesn't collide with anything, it renames the PNG on disk and
+  patches just the `name`/`filepath` keys of that entry in place — every other
+  cached field (`xsize_mm`, `center_mm`, …) stays byte-identical, so the flat
+  layout can never see a changed input from a rename. Falls back to the
+  original discard+enqueue re-render (unchanged) when there's no project
+  saved yet, no `sections.json`, no matching/valid cached entry, a name
+  collision, or a background batch already in flight for either name.
 - **On-load staleness check (v0.12.0)**: `_load_file` ends by enqueueing every
   name in `_stale_export_names()`, so a freshly opened project converges to
   fully rendered without a manual Process run. Staleness now also compares
@@ -669,6 +787,20 @@ re-rendered in the background so images are (mostly) ready at export time.
   `closeEvent` call `_bg_shutdown()` (full reset + shadow cleanup).
 - Orphan PNGs from renames/deletes stay on disk (harmless; `_merge_images`
   drops them from sections.json on the next run).
+- **Foreground Process also skips the macro (v0.13.0)**: `_run_generate`
+  (Process all / Process selected, `Ctrl+R` / `Ctrl+Shift+R`) now always adds
+  `--no-macro` too, same as the background batch. The `.FCMacro` is only ever
+  (re)written by the explicit **Export → Export FreeCAD Macro** action (or the
+  bare CLI `run` without `--no-macro`, for direct CLI users) — Process is
+  PNG-only. This decouples "render images" from "touch the macro a FreeCAD
+  session might have open", matching the reasoning for dropping the `.FCStd`
+  export (see "Exports" above): the macro update is now a single, predictable,
+  user-initiated action instead of a side effect of every render.
+- **Quit confirmation while rendering (v0.13.0)**: `closeEvent` calls
+  `_is_rendering()` (true while `_proc`, `_export_proc`, or the background
+  queue has a subprocess actually running) and asks "Quit anyway and interrupt
+  it?" before the usual unsaved-changes prompt, so closing the window mid-batch
+  is a deliberate choice rather than a silently killed render.
 
 ## `probe` command
 
@@ -801,15 +933,34 @@ sidebar is on the left — and was reverted in v0.9.6.
 - **Edit**: Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z)
 - **Process**: Process all (Ctrl+R) / Process selected (Ctrl+Shift+R) / Regenerate
   Preview (`_regen_act`, enabled when a cloud is linked). "Process …" runs the CLI
-  to render section PNGs; "Regenerate Preview" only rebuilds the GUI top/side
-  preview — named distinctly to avoid confusion. The right-panel cloud label is
-  shown in **black** with a separator bar beneath it; there is no longer an
-  in-panel Regenerate button.
-- **Export** (v0.10.0): Export DXF… / Export FreeCAD (.FCStd)… / Export FreeCAD
-  Macro — see "Exports: layout.py + DXF + .FCStd" above for the full flow
+  to render section PNGs (`--no-macro` — see "Background render queue" above);
+  "Regenerate Preview" only rebuilds the GUI top/side preview — named distinctly
+  to avoid confusion. The right-panel cloud label is shown in **black** with a
+  separator bar beneath it; there is no longer an in-panel Regenerate button.
+- **Export** (v0.10.0): Export DXF… / Export IFC… / Export FreeCAD
+  Macro — see "Exports: layout.py + DXF + IFC + macro" above for the full flow
   (staleness check, render-first chaining, overwrite confirmation, dedicated
   `_export_proc`).
-- **Window**: Show Log (Ctrl+L) / About cloud2section
+- **Window**: Show Log (Ctrl+L) / Project Information / About cloud2section.
+  Project Information (`ProjectInfoDialog`, v0.13.10) is a small, non-modal,
+  read-only summary — project name, TOML path, output folder, project-default
+  cell size and render mode, facade/section/plan counts, and the cloud list
+  (name + stored path) — refreshed from current state every time it's opened
+  (`_show_project_info`), so it can be left open while editing. Added because
+  the title bar (below) no longer shows the project path at all.
+
+### Window title (v0.13.10)
+
+The title bar is **always exactly `"cloud2section"`** — `_update_title()`
+used to append the project name, full TOML path, and a `*` dirty marker, but
+this made the title bar grow to the width of a long absolute path and
+duplicated information now better placed in Window > Project Information (the
+project path, plus everything else, on demand) rather than always-on in a
+window chrome that's often truncated by the OS anyway. All existing
+`_update_title()` call sites are unchanged (still called after every relevant
+state mutation) — the method itself was simplified to a no-op-looking
+constant `setWindowTitle` rather than removing the calls, since a future
+per-project decoration is one small change away if ever wanted.
 
 ### Undo/redo (v0.4.1)
 
@@ -875,9 +1026,23 @@ Override fields differ by type (`FacadePropsWidget` branches on `sec_type`):
   → `overlay_section_cut(point_size=…)`. See "Facade vs section: which side is
   `w_front`?" above for what "front"/"behind" mean for sections.
 
-Neither type shows a **Point size** field any more — see "Per-cloud auto point
-size" above: surface-render point size is fully auto-derived per source cloud,
-so there's nothing left to usefully tune from the GUI.
+Neither type shows a **uniform Point size** field any more — every cloud
+renders at native size (1 px) by default. What both types *do* show, in the
+"Render from" group **while render mode is surface**, is a **per-cloud**
+point-size spin (`_CloudRenderRow`, see "Per-cloud manual point-size override"
+above) — a manual nudge for one specific cloud that renders too sparse in that
+facade/section/plan, distinct from the removed project-wide scalar. The column
+is hidden for xray elements (point size is a surface-splat concept and has no
+effect there).
+
+**Render mode combo has no blank row (v0.13.6).** `_ReqCombo` (replaced
+`_OptCombo`, which had an empty first row meaning "project default" — it read
+as a broken/empty entry) lists only `xray`/`surface`, so the combo always
+shows the mode that will actually render. Loading an item whose TOML has no
+explicit `render_mode` displays the project-level default
+(`MainWindow._load_props` passes it as `load()`'s `render_default`), and
+`get_state()` returns the shown text, so the mode becomes explicit in the TOML
+on that element's next edit/save — same effective render either way.
 
 Field labels carry **no parenthetical unit**; the unit is shown as a live suffix
 inside the field instead (`_OptSpin`/`_OptSpinInt`/`QDoubleSpinBox` `setSuffix`):
@@ -1095,6 +1260,22 @@ Flows:
   `_regenerate_preview()`) re-reads the cloud, rebuilds the preview, and
   re-caches it. Enabled whenever a cloud is linked.
 
+**Preview loading is non-modal (v0.13.10).** `_start_cloud_load` used to show
+`ProgressDialog` with `setModal(True)`, freezing the entire window (tree,
+canvas, props, menus) for the full multi-GB cloud read — unlike every other
+long-running operation in the app (the background render queue never blocks
+at all; see "Background render queue" below). The dialog is now shown with
+`setModal(False)` for this path specifically, so drawing/editing/the tree stay
+usable while a preview loads in its `CloudLoader` `QThread`; progress still
+updates the same dialog and the status bar. `_run_generate` (Process
+all/selected) explicitly re-asserts `setModal(True)` before its own `.show()`,
+since the two flows share one `ProgressDialog` instance — Process is
+unaffected and still blocks via `_set_generating(True)`, same as before.
+`_start_cloud_load` now also guards against a second overlapping load (a
+plain status-bar message, no dialog) — previously the modal dialog made this
+impossible by construction; removing the modal made it newly reachable (e.g.
+a fast double-click).
+
 ### Draw-preview lifetime (crash fix)
 
 The interactive draw preview (`_CloudCanvas._update_draw_preview` in the two
@@ -1114,10 +1295,10 @@ Distribution is via **Flatpak** — `packaging/flatpak/`. App ID
 `cloud2section-<version>.flatpak` bundle that installs on any distro. Deps are
 pip-installed from PyPI manylinux wheels at build time (`--share=network` build
 arg; no runtime network). Sandbox uses `--filesystem=host` because the generated
-`.FCMacro` embeds absolute image paths and the app reads/writes clouds anywhere,
-plus `--talk-name=org.freedesktop.Flatpak` so Export → FreeCAD can drive the
-host's `freecadcmd` through `flatpak-spawn --host` (see freecad_export.py).
-GUI is the `command` (`cloud2section-ui`); CLI via
+`.FCMacro` embeds absolute image paths and the app reads/writes clouds anywhere.
+(The `--talk-name=org.freedesktop.Flatpak` permission for driving the host's
+`freecadcmd` was removed in v0.13.0 along with the `.FCStd` export — see
+"Exports" above.) GUI is the `command` (`cloud2section-ui`); CLI via
 `flatpak run --command=cloud2section …`. The desktop/icon/metainfo basenames must
 equal the app ID. `build-flatpak.sh` reads the version from `__init__.py`.
 
@@ -1127,7 +1308,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.12.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.13.10** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin (v0.4.0)
 
@@ -1144,8 +1325,21 @@ The cloud is loaded **once** and shared, but each section's projection allocates
 several GB of *transient* per-section arrays (u/v/w, voxel indices). Running N
 sections at once multiplies that working set, which OOM-killed large clouds
 (225M points → ~15 GB/section × 4 workers ≫ RAM). Sequential bounds memory to one
-section's working set. The GUI's generate path passes no `--jobs`, so it inherits
-the sequential default.
+section's working set.
+
+**GUI "Process all" uses `--jobs 0` (auto, capped at 4); "Process selected" and
+the background queue stay sequential (v0.13.7).** `_generate_all` (Process all,
+`Ctrl+R`) passes `["--jobs", "0"]` to `_run_generate` — the CLI's own
+conservative default, picked because "Process all" is the slow whole-project
+run where parallelism pays off most (e.g. several facades each pulling in
+most of a large cloud). `_generate_selected` (Process selected,
+`Ctrl+Shift+R`) still calls `_run_generate(["--only", name])` with no `--jobs`
+— usually 1-2 items, where parallelism buys little. The background render
+queue (`_bg_spawn`) is untouched too — it's not time-constrained the way an
+interactive "Process all" click is, and batches items as they go dirty rather
+than all-at-once. If a project's clouds are too large for 4 concurrent
+workers' memory, there is no GUI control to lower this — only the CLI's own
+`--jobs N` gives an explicit worker count.
 
 `--jobs 0` = auto (fork pool, capped at 4), `--jobs N` = N workers — opt in only
 for small clouds or high-RAM machines. The parallel path uses a
