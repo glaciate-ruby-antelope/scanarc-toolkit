@@ -43,50 +43,111 @@ if doc is None:
     doc = FreeCAD.newDocument("Sections")
 
 
-def _find_arch(label):
-    """An existing Arch container (Site/Building/Level) with this Label, if any.
-    Arch objects carry an IfcType property; images/datums/lines do not — so a
-    Level never collides with same-named geometry placed inside it."""
+def _find_by_key(key):
+    """An existing Arch container (Site/Building/Level) tagged with this stable
+    cloud2section identity key (C2SKey), if any. Arch objects carry an IfcType
+    property; images/datums/lines do not — so a Level never collides with
+    same-named geometry placed inside it. Keying off C2SKey (not Label) means
+    a Level's displayed Label can carry a plan number that shifts on reorder
+    without losing track of the object -- Arch.makeSite/makeBuilding/
+    makeBuildingPart don't accept a controllable internal object Name, so
+    Label was the only other option and would silently duplicate objects
+    (orphaning any user content filed inside the old one) every time a
+    numbered label changed."""
+    for o in doc.Objects:
+        if getattr(o, "C2SKey", None) == key and hasattr(o, "IfcType"):
+            return o
+    return None
+
+
+def _find_by_label(label):
+    """Migration fallback: match by exact Label, the lookup method used before
+    C2SKey existed. Only consulted when no object has adopted `key` yet, so a
+    document built by an older macro version is adopted in place (its C2SKey
+    is then set) instead of duplicated."""
     for o in doc.Objects:
         if getattr(o, "Label", None) == label and hasattr(o, "IfcType"):
             return o
     return None
 
 
-def _upsert_site(label):
-    obj = _find_arch(label)
+def _adopt_key(obj, key):
+    if "C2SKey" not in obj.PropertiesList:
+        obj.addProperty("App::PropertyString", "C2SKey", "cloud2section",
+                         "Stable identity for idempotent macro re-runs -- do not edit.")
+    obj.C2SKey = key
+
+
+def _set_str_props(obj, values):
+    """Set a batch of string metadata onto an object, preferring whatever
+    property with that name already exists (e.g. Arch::Site's native Address/
+    PostalCode/City, Arch::Building's native BuildingName) and only creating a
+    new custom cloud2section-namespaced property when nothing already fits.
+    Write-only decoration either way: cloud2section is still the source of
+    truth, values are stamped from Python at generation time and never read
+    back -- this just makes them inspectable in FreeCAD's own property editor,
+    using the standard IFC/Arch field when one exists instead of a duplicate."""
+    for pname, pval in values.items():
+        if pname not in obj.PropertiesList:
+            obj.addProperty("App::PropertyString", pname, "cloud2section",
+                             "cloud2section metadata (reference only).")
+        try:
+            setattr(obj, pname, pval or "")
+        except Exception:
+            pass
+
+
+def _upsert_site(label, info):
+    key = "Site"
+    obj = _find_by_key(key) or _find_by_label(label)
     if obj is None and Arch is not None:
         obj = Arch.makeSite()
     if obj is not None:
         obj.Label = label
+        _adopt_key(obj, key)
+        _set_str_props(obj, info)
     return obj
 
 
-def _upsert_building(label):
-    obj = _find_arch(label)
+def _upsert_building(label, legacy_label, info):
+    key = "Building"
+    obj = _find_by_key(key) or _find_by_label(label) or _find_by_label(legacy_label)
     if obj is None and Arch is not None:
         obj = Arch.makeBuilding()
     if obj is not None:
         obj.Label = label
+        _adopt_key(obj, key)
+        _set_str_props(obj, info)
     return obj
 
 
-def _upsert_level(label, storey=False):
+def _upsert_level(key, label, legacy_label, storey=False, plan_number=None, plan_name=""):
     """Arch BuildingPart used as a grouping/drawing container (a BIM Level).
     Returns (obj, created) -- created is True only the first time this Level's
-    Label is seen, so callers can seed once-only content (e.g. a tracing
-    placeholder) without resurrecting it after the user deletes it."""
-    obj = _find_arch(label)
+    key is seen, so callers can seed once-only content without resurrecting it
+    after the user deletes it."""
+    obj = _find_by_key(key)
     created = obj is None
+    if obj is None:
+        obj = _find_by_label(label) or _find_by_label(legacy_label)
     if obj is None and Arch is not None:
         obj = Arch.makeBuildingPart()
     if obj is not None:
         obj.Label = label
+        _adopt_key(obj, key)
         if storey:
             try:
                 obj.IfcType = "Building Storey"
             except Exception:
                 pass
+        _set_str_props(obj, {"PlanName": plan_name})
+        if "PlanNumber" not in obj.PropertiesList:
+            obj.addProperty("App::PropertyInteger", "PlanNumber", "cloud2section",
+                             "cloud2section metadata (reference only).")
+        try:
+            obj.PlanNumber = plan_number or 0
+        except Exception:
+            pass
     return obj, created
 
 
@@ -140,19 +201,25 @@ def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
     return obj
 
 
-def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, arm_mm=800.0):
-    """Black cross (one horizontal + one vertical line through the centre) with a
-    centre vertex as the snap point. Each line is 2*arm_mm long. Snap to the centre
-    via endpoint snap (the lone vertex) or the lines' intersection."""
-    c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
-    hx = FreeCAD.Vector(arm_mm, 0, 0)
-    vy = FreeCAD.Vector(0, arm_mm, 0)
-    hline = Part.makeLine(c.sub(hx), c.add(hx))
-    vline = Part.makeLine(c.sub(vy), c.add(vy))
+def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm=800.0):
+    """Both datum crosses (Datum A + Datum B) as ONE object -- two black crosses
+    (each one horizontal + one vertical line through its centre), each with its
+    own centre vertex as an independently snappable point. Each line is
+    2*arm_mm long. Snap to a centre via endpoint snap (its vertex) or the
+    lines' intersection. Kept as two full crosses (not just two points) so the
+    Move-A/Rotate-B alignment workflow and the |A-B| separation guarantee are
+    unaffected by merging what used to be two separate objects."""
+    def _cross(cx, cy):
+        c = FreeCAD.Vector(cx, cy, cz_mm)
+        hx = FreeCAD.Vector(arm_mm, 0, 0)
+        vy = FreeCAD.Vector(0, arm_mm, 0)
+        return [Part.makeLine(c.sub(hx), c.add(hx)),
+                Part.makeLine(c.sub(vy), c.add(vy)),
+                Part.Vertex(c)]
     obj = doc.getObject(name)
     if obj is None:
         obj = doc.addObject("Part::Feature", name)
-    obj.Shape = Part.Compound([hline, vline, Part.Vertex(c)])
+    obj.Shape = Part.Compound(_cross(ax_mm, ay_mm) + _cross(bx_mm, by_mm))
     obj.Label = label
     if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
         try:
@@ -160,32 +227,6 @@ def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, arm_mm=800.0):
             obj.ViewObject.LineWidth  = 2.0
             obj.ViewObject.PointColor = (0.0, 0.0, 0.0)
             obj.ViewObject.PointSize  = 6.0
-        except Exception:
-            pass
-    return obj
-
-
-def _upsert_rect(name, label, cx_mm, cy_mm, cz_mm, xsize_mm, ysize_mm):
-    """Thin rectangle the size of the rendered image -- an optional tracing
-    guide inside a "To print" group. Only ever invoked once per element (by
-    the caller's created-guard); never touched again, so deleting it sticks."""
-    hx, hy = xsize_mm / 2.0, ysize_mm / 2.0
-    c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
-    pts = [
-        c + FreeCAD.Vector(-hx, -hy, 0),
-        c + FreeCAD.Vector(hx, -hy, 0),
-        c + FreeCAD.Vector(hx, hy, 0),
-        c + FreeCAD.Vector(-hx, hy, 0),
-    ]
-    obj = doc.getObject(name)
-    if obj is None:
-        obj = doc.addObject("Part::Feature", name)
-    obj.Shape = Part.makePolygon(pts + [pts[0]])
-    obj.Label = label
-    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
-        try:
-            obj.ViewObject.LineColor = (1.0, 0.0, 0.0)
-            obj.ViewObject.LineWidth = 1.0
         except Exception:
             pass
     return obj
@@ -216,6 +257,37 @@ def _upsert_page(name, label, template_path, editable_texts):
     return page
 
 
+def _upsert_draft_view(name, page, source_group, scale):
+    """Live view of the element's (initially empty) "To print" group on its
+    TechDraw page, at the default print scale. The user's own hand-drafted
+    content, filed into that group afterward, then shows up on the page
+    without any further setup.
+
+    Source is a SINGLE App::PropertyLink (not a list) -- passing [source_group]
+    here previously raised a silently-swallowed TypeError, which is why Scale
+    and page.addView() (both after it in the same try) never ran either: the
+    view object was created but left with Source empty and off the page,
+    stranded at the document root instead of nested under it.
+
+    X is nudged left of centre by half the title block's ~6cm width (it sits
+    on the page's right edge, rotated), so the drawing reads as centred in
+    the remaining (negative) space rather than centred on the full page --
+    vertical (Y) needs no such adjustment, the title block doesn't affect it."""
+    view = doc.getObject(name)
+    try:
+        if view is None:
+            view = doc.addObject("TechDraw::DrawViewDraft", name)
+        view.Source = source_group
+        view.Scale = scale
+        view.X = -30.0
+        if page is not None and view not in getattr(page, "Views", []):
+            page.addView(view)
+    except Exception as exc:
+        FreeCAD.Console.PrintError(
+            f"[cloud2section] Could not add print view {name}: {exc}\n")
+    return view
+
+
 def _nest(parent, *children):
     """File children into a group-like parent (Site / Building / group / Level)."""
     if parent is None:
@@ -234,8 +306,8 @@ def _nest(parent, *children):
 
 
 # ── Site > Building
-_site = _upsert_site('Site')
-_building = _upsert_building('Test House')
+_site = _upsert_site('Site', {'Address': '', 'PostalCode': '', 'City': ''})
+_building = _upsert_building('Test House', 'Test House', {'ProjectCode': '', 'ProjectTitle': '', 'BuildingName': '', 'OwnerName': '', 'OwnerAddress1': '', 'OwnerAddress2': '', 'PlanType': '', 'DrawnBy': '', 'DrawnDate': ''})
 _nest(_site, _building)
 
 # ── Type groups under the Building (Plans / Facades / Sections)
@@ -247,37 +319,33 @@ _folder_sections = _upsert_group('FolderSections', 'Sections')
 _nest(_building, _folder_sections)
 
 # ── nord
-_level, _level_created = _upsert_level('nord', storey=False)
+_level, _level_created = _upsert_level('nord', 'nord', 'nord', storey=False, plan_number=None, plan_name='nord')
 _img = _upsert_plane('nordImage', 'nord Image', '/nonexistent/proj/sections/nord.png', 6120.000, 22760.000, -100.0, 12000.000, 8000.000)
-_da = _upsert_datum('nordDatumA', 'nord Datum A', -2200.000, 10120.000, -100.0)
-_db = _upsert_datum('nordDatumB', 'nord Datum B', 6440.000, 16760.000, -100.0)
+_datum = _upsert_datum_pair('nordDatum', 'nord Datum', -2200.000, 10120.000, 6440.000, 16760.000, -100.0)
 _sl = _upsert_line('nordSectionLine', 'nord Section Line', 1120.000, 11440.000, 11120.000, 11440.000, -100.0, (0.0, 0.0, 0.0), 3.0)
-_nest(_level, _img, _da, _db, _sl)
+_nest(_level, _img, _datum, _sl)
 _nest(_folder_facades, _level)
 
 # ── AA
-_level, _level_created = _upsert_level('AA', storey=False)
+_level, _level_created = _upsert_level('AA', 'AA', 'AA', storey=False, plan_number=None, plan_name='AA')
 _img = _upsert_plane('AAImage', 'AA Image', '/nonexistent/proj/sections/AA.png', 18490.000, 22260.000, -100.0, 11300.000, 6400.000)
-_da = _upsert_datum('AADatumA', 'AA Datum A', 13320.000, 16760.000, -100.0)
-_db = _upsert_datum('AADatumB', 'AA Datum B', 19960.000, 8120.000, -100.0)
+_datum = _upsert_datum_pair('AADatum', 'AA Datum', 13320.000, 16760.000, 19960.000, 8120.000, -100.0)
 _sl = _upsert_line('AASectionLine', 'AA Section Line', 13640.000, 11440.000, 23640.000, 11440.000, -100.0, (0.0, 0.0, 0.0), 3.0)
-_nest(_level, _img, _da, _db, _sl)
+_nest(_level, _img, _datum, _sl)
 _nest(_folder_sections, _level)
 
 # ── EG
-_level, _level_created = _upsert_level('EG', storey=True)
+_level, _level_created = _upsert_level('EG', 'EG', 'EG', storey=True, plan_number=None, plan_name='EG')
 _img = _upsert_plane('EGImage', 'EG Image', '/nonexistent/proj/sections/EG.png', 1000.000, 2000.000, -100.0, 8000.000, 6000.000)
-_da = _upsert_datum('EGDatumA', 'EG Datum A', -3320.000, -1320.000, -100.0)
-_db = _upsert_datum('EGDatumB', 'EG Datum B', 5320.000, 5320.000, -100.0)
-_nest(_level, _img, _da, _db)
+_datum = _upsert_datum_pair('EGDatum', 'EG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0)
+_nest(_level, _img, _datum)
 _nest(_folder_plans, _level)
 
 # ── 1. OG
-_level, _level_created = _upsert_level('1. OG', storey=True)
+_level, _level_created = _upsert_level('1OG', '1. OG', '1. OG', storey=True, plan_number=None, plan_name='1. OG')
 _img = _upsert_plane('1OGImage', '1. OG Image', '/nonexistent/proj/sections/1. OG.png', 1200.000, 2100.000, -100.0, 7000.000, 5500.000)
-_da = _upsert_datum('1OGDatumA', '1. OG Datum A', -3320.000, -1320.000, -100.0)
-_db = _upsert_datum('1OGDatumB', '1. OG Datum B', 5320.000, 5320.000, -100.0)
-_nest(_level, _img, _da, _db)
+_datum = _upsert_datum_pair('1OGDatum', '1. OG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0)
+_nest(_level, _img, _datum)
 _nest(_folder_plans, _level)
 
 # ── Z0 Level: global Z=0 reference line (runs across the image band)

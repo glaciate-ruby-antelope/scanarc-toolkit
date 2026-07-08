@@ -137,6 +137,7 @@
      x="-75.548218"
      y="382.27539"
      id="text1-0-7-7"
+     freecad:editable="PlanNr"
      transform="rotate(-90)"><tspan
        id="tspan1-6-4-8"
        style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"

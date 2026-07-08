@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import QApplication   # noqa: E402
 from cloud2section.gui import (             # noqa: E402
     _RENDER_MODES, _CloudRenderRow, FacadePropsWidget, PlanPropsWidget,
 )
+from cloud2section.projection import _DEFAULT_SURFACE_POINT_SIZE  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -38,12 +39,13 @@ class TestCloudRenderRow:
         assert row.get_optional() is None
         assert row.get_point_sizes() is None
 
-    def test_default_point_size_is_one(self, app):
+    def test_default_point_size_is_the_render_default(self, app):
         row = _CloudRenderRow(lambda: None)
         row.set_clouds(["a"])
         _, spin = row._rows["a"]
-        assert spin.value() == 1
-        assert row.get_point_sizes() is None   # 1 = native = no override stored
+        assert spin.value() == _DEFAULT_SURFACE_POINT_SIZE
+        # matches the render default -> no override stored
+        assert row.get_point_sizes() is None
 
     def test_load_restores_selection_and_sizes(self, app):
         row = _CloudRenderRow(lambda: None)
@@ -52,13 +54,16 @@ class TestCloudRenderRow:
         assert row.get_optional() is None
         assert row.get_point_sizes() == {"a": 3}
         _, spin_b = row._rows["b"]
-        assert spin_b.value() == 1
+        assert spin_b.value() == _DEFAULT_SURFACE_POINT_SIZE
 
-    def test_explicit_one_is_dropped_on_save(self, app):
+    def test_explicit_default_value_is_dropped_on_save(self, app):
+        """A stored value that happens to equal the render default is not a
+        real override and shouldn't round-trip as one; any other value
+        (including 1, true native size -- no longer the sentinel) is."""
         row = _CloudRenderRow(lambda: None)
-        row.set_clouds(["a", "b"])
-        row.load(None, {"a": 1, "b": 4})
-        assert row.get_point_sizes() == {"b": 4}
+        row.set_clouds(["a", "b", "c"])
+        row.load(None, {"a": _DEFAULT_SURFACE_POINT_SIZE, "b": 4, "c": 1})
+        assert row.get_point_sizes() == {"b": 4, "c": 1}
 
     def test_uncheck_disables_spin_but_keeps_value(self, app):
         row = _CloudRenderRow(lambda: None)

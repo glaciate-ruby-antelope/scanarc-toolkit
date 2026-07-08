@@ -421,6 +421,18 @@ def _rasterize_depth_rgb(
     return depth.reshape(n_rows, n_cols), pix_rgb.reshape(n_rows, n_cols, 3)
 
 
+# Default splat footprint (pixels) for a surface-mode cloud with no explicit
+# override -- used both for the per-cloud table's "unmentioned cloud" fallback
+# and the whole-render "no overrides at all" fast path in generate_surface.
+# Raised from 1 (true native single-pixel) to 2 in v0.16.0: native size read
+# as faintly see-through too often in practice (grazing angles, sensor noise)
+# even with the resolution-aware interior hole-fill closing small gaps; 2px is
+# still a small, square (not disk) footprint -- well under _CIRCLE_THRESHOLD
+# below -- just enough to read as solid by default. An explicit non-default
+# `point_size` (the legacy uniform-override scalar) or a `cloud_point_sizes`
+# entry for a specific cloud both still override this per usual.
+_DEFAULT_SURFACE_POINT_SIZE = 2
+
 _CIRCLE_THRESHOLD = 2  # half-widths above this use a disk kernel instead of a
                         # square one -- softens the blocky/"mushy" look of large
                         # auto-derived splats (a sparse secondary cloud sharing a
@@ -627,13 +639,16 @@ def generate_surface(
         origin/u_hat/v_hat/n_hat : plane geometry (same as generate_xray)
         cell_size  : pixel size in metres (treated as the *minimum* when auto_cell)
         w_min/w_max: slab extent in n_hat direction
-        point_size : square footprint per point in pixels (1 = single pixel,
-                     the default -- every point renders at its true native
-                     size, no automatic inflation). Only a manual, explicit
-                     non-default value here is a *uniform* legacy/whole-render
-                     override, bypassing per-cloud handling entirely (see
-                     `point_size_overrides` for the normal, per-cloud way to
-                     adjust one specific cloud).
+        point_size : square footprint per point in pixels. `1` is the
+                     *sentinel* default: every point renders at
+                     `_DEFAULT_SURFACE_POINT_SIZE` (2px, v0.16.0 -- was true
+                     native 1px single-pixel before; native size read as
+                     faintly see-through too often in practice, e.g. grazing
+                     angles). Only a manual, explicit non-`1` value here is a
+                     *uniform* legacy/whole-render override, bypassing
+                     per-cloud handling entirely (see `point_size_overrides`
+                     for the normal, per-cloud way to adjust one specific
+                     cloud without opting out of the sentinel behavior).
         auto_cell  : if True, coarsen cell_size to the in-slab point density so
                      sparse clouds (e.g. photogrammetry roofs) fill in; never goes
                      finer than the given cell_size
@@ -641,7 +656,8 @@ def generate_surface(
                      `points`. Used only to route a `point_size_overrides`
                      entry to the right cloud's points (see there) -- with no
                      overrides given, every point renders uniformly at
-                     `point_size` regardless of `source`.
+                     `point_size` (or the sentinel's default splat size)
+                     regardless of `source`.
 
                      There used to be a second, automatic mechanism here: each
                      source cloud got its own density-derived splat size
@@ -659,25 +675,26 @@ def generate_surface(
                      for one or more specific clouds (by the same integer id
                      as `source`), e.g. when a cloud is too sparse for a
                      specific facade and needs a bigger footprint than the
-                     native-size default. Every other (unmentioned) cloud
-                     keeps rendering at native size. Only consulted when
-                     `point_size` is left at its untouched default of `1`; an
-                     explicit non-default `point_size` bypasses this entirely.
-                     `_depth_aware_splat` switches to a disk-shaped footprint
-                     above `_CIRCLE_THRESHOLD` (see there) for a large
-                     override, to soften the blocky look without shrinking
-                     its coverage radius.
+                     `_DEFAULT_SURFACE_POINT_SIZE` default. Every other
+                     (unmentioned) cloud keeps rendering at that default. Only
+                     consulted when `point_size` is left at its sentinel
+                     default of `1`; an explicit non-`1` `point_size` bypasses
+                     this entirely. `_depth_aware_splat` switches to a
+                     disk-shaped footprint above `_CIRCLE_THRESHOLD` (see
+                     there) for a large override, to soften the blocky look
+                     without shrinking its coverage radius.
 
     Returns:
         img        : PIL Image, mode='RGB', white background
         u_min, u_max, v_min, v_max : image extents in metres
         cell_size  : the effective pixel size used (may be coarser if auto_cell)
-        auto_sizes : {cloud_id: 1} for every distinct cloud present, when
-                     `point_size == 1` and `source` was given -- i.e. what
-                     each cloud renders at absent an override, for callers
-                     that want to show that as a hint. Empty when `source` is
-                     None or `point_size != 1` (an explicit uniform override
-                     bypassed per-cloud handling entirely).
+        auto_sizes : {cloud_id: _DEFAULT_SURFACE_POINT_SIZE} for every distinct
+                     cloud present, when `point_size == 1` and `source` was
+                     given -- i.e. what each cloud renders at absent an
+                     override, for callers that want to show that as a hint.
+                     Empty when `source` is None or `point_size != 1` (an
+                     explicit uniform override bypassed per-cloud handling
+                     entirely).
     """
     # Chunked project + slab filter (RAM-bounded, see _project_filter)
     u_f, v_f, w_f, c_f, src_f = _project_filter(
@@ -703,19 +720,20 @@ def generate_surface(
         auto_sizes: dict[int, int] = {}
         if src_f is not None:
             for cid in distinct:
-                auto_sizes[int(cid)] = 1
+                auto_sizes[int(cid)] = _DEFAULT_SURFACE_POINT_SIZE
         if point_size_overrides and src_f is not None:
             # At least one cloud has a manual override: rasterize + splat
-            # each source cloud independently at its own size (native, unless
-            # overridden), then merge depth-aware (same rule as
-            # _depth_aware_splat: whichever is frontmost per pixel wins).
+            # each source cloud independently at its own size (the default
+            # splat size, unless overridden), then merge depth-aware (same
+            # rule as _depth_aware_splat: whichever is frontmost per pixel
+            # wins).
             pix_depth = np.full((n_rows, n_cols), -np.inf, dtype=np.float32)
             pix_rgb = np.zeros((n_rows, n_cols, 3), dtype=np.uint8)
             for cid in distinct:
                 m = src_f == cid
                 u_i, v_i, w_i = u_f[m], v_f[m], w_f[m]
                 c_i = c_f[m] if c_f is not None else None
-                size_i = point_size_overrides.get(int(cid), 1)
+                size_i = point_size_overrides.get(int(cid), _DEFAULT_SURFACE_POINT_SIZE)
                 depth_i, rgb_i = _rasterize_depth_rgb(
                     u_i, v_i, w_i, c_i, u_min, v_min, cell_size, n_cols, n_rows
                 )
@@ -724,10 +742,13 @@ def generate_surface(
                 pix_depth[take] = depth_i[take]
                 pix_rgb[take] = rgb_i[take]
         else:
-            # No overrides: every point renders uniformly at native size, in
-            # one pass -- no per-cloud masking/looping needed.
+            # No overrides: every point renders uniformly at the default
+            # splat size, in one pass -- no per-cloud masking/looping needed.
             pix_depth, pix_rgb = _rasterize_depth_rgb(
                 u_f, v_f, w_f, c_f, u_min, v_min, cell_size, n_cols, n_rows
+            )
+            pix_depth, pix_rgb = _depth_aware_splat(
+                pix_depth, pix_rgb, _DEFAULT_SURFACE_POINT_SIZE
             )
     else:
         auto_sizes = {}

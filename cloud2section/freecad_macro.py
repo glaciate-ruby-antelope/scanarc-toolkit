@@ -66,6 +66,7 @@ from .layout import (          # noqa: F401  (re-exports)
     _DATUM_ARM_MM, _REF_SIZE_MM, _MIN_SCALE,
     _ident, Layout, load_layout,
 )
+from .project import compute_drawing_numbers
 
 # Our renders are large but trusted local files; PIL's decompression-bomb
 # limit (~89 MP) is below a routine 2 mm/px facade render.
@@ -78,9 +79,22 @@ Image.MAX_IMAGE_PIXELS = None
 # this budget in the first place. Stay safely under it.
 _CAD_DECODE_BUDGET = 96 * 1024 * 1024
 
-# Standard architectural scale ratios (1:N) used to suggest a starting print
-# scale for a newly-generated TechDraw page (see `_suggest_scale`).
-_STANDARD_SCALES = (10, 20, 25, 50, 75, 100, 125, 150, 200, 250, 500, 750, 1000)
+# Print scale for every TechDraw page comes from proj.scale (one of
+# project.SCALE_OPTIONS, GUI: Title Block info > Scale) -- fixed per project,
+# not estimated per element. Trying to guess a good starting value from the
+# raw image size before any view exists was more confusing than useful, so
+# that estimation logic was removed in v0.15.1. This is the fallback used
+# only when proj is None / proj.scale is unset (matches SCALE_OPTIONS[0]).
+_DEFAULT_SCALE = "1:100"
+
+
+def _scale_denominator(scale: str) -> int:
+    """Parse "1:N" -> N (the DraftView's numeric Scale is 1/N). Falls back to
+    the project default's denominator if the string is somehow malformed."""
+    try:
+        return int(scale.split(":")[1])
+    except (IndexError, ValueError):
+        return int(_DEFAULT_SCALE.split(":")[1])
 
 
 def _decoded_bytes(size: tuple[int, int], mode: str) -> int:
@@ -122,15 +136,6 @@ def _prepare_image(filepath: str, warnings: list[str], owner: str) -> str:
     return str(sidecar)
 
 
-def _suggest_scale(width_mm: float, height_mm: float,
-                    usable_w_mm: float = 350.0, usable_h_mm: float = 250.0) -> str:
-    """Largest standard scale ("1 : N") that fits width/height into a nominal
-    usable print area. A starting suggestion only -- no view exists on the
-    page yet to measure against the real template's actual drawing area."""
-    for n in _STANDARD_SCALES:
-        if width_mm / n <= usable_w_mm and height_mm / n <= usable_h_mm:
-            return f"1 : {n}"
-    return f"1 : {_STANDARD_SCALES[-1]}"
 
 
 _MACRO_HEADER = '''\
@@ -179,50 +184,111 @@ if doc is None:
     doc = FreeCAD.newDocument("Sections")
 
 
-def _find_arch(label):
-    """An existing Arch container (Site/Building/Level) with this Label, if any.
-    Arch objects carry an IfcType property; images/datums/lines do not — so a
-    Level never collides with same-named geometry placed inside it."""
+def _find_by_key(key):
+    """An existing Arch container (Site/Building/Level) tagged with this stable
+    cloud2section identity key (C2SKey), if any. Arch objects carry an IfcType
+    property; images/datums/lines do not — so a Level never collides with
+    same-named geometry placed inside it. Keying off C2SKey (not Label) means
+    a Level's displayed Label can carry a plan number that shifts on reorder
+    without losing track of the object -- Arch.makeSite/makeBuilding/
+    makeBuildingPart don't accept a controllable internal object Name, so
+    Label was the only other option and would silently duplicate objects
+    (orphaning any user content filed inside the old one) every time a
+    numbered label changed."""
+    for o in doc.Objects:
+        if getattr(o, "C2SKey", None) == key and hasattr(o, "IfcType"):
+            return o
+    return None
+
+
+def _find_by_label(label):
+    """Migration fallback: match by exact Label, the lookup method used before
+    C2SKey existed. Only consulted when no object has adopted `key` yet, so a
+    document built by an older macro version is adopted in place (its C2SKey
+    is then set) instead of duplicated."""
     for o in doc.Objects:
         if getattr(o, "Label", None) == label and hasattr(o, "IfcType"):
             return o
     return None
 
 
-def _upsert_site(label):
-    obj = _find_arch(label)
+def _adopt_key(obj, key):
+    if "C2SKey" not in obj.PropertiesList:
+        obj.addProperty("App::PropertyString", "C2SKey", "cloud2section",
+                         "Stable identity for idempotent macro re-runs -- do not edit.")
+    obj.C2SKey = key
+
+
+def _set_str_props(obj, values):
+    """Set a batch of string metadata onto an object, preferring whatever
+    property with that name already exists (e.g. Arch::Site's native Address/
+    PostalCode/City, Arch::Building's native BuildingName) and only creating a
+    new custom cloud2section-namespaced property when nothing already fits.
+    Write-only decoration either way: cloud2section is still the source of
+    truth, values are stamped from Python at generation time and never read
+    back -- this just makes them inspectable in FreeCAD's own property editor,
+    using the standard IFC/Arch field when one exists instead of a duplicate."""
+    for pname, pval in values.items():
+        if pname not in obj.PropertiesList:
+            obj.addProperty("App::PropertyString", pname, "cloud2section",
+                             "cloud2section metadata (reference only).")
+        try:
+            setattr(obj, pname, pval or "")
+        except Exception:
+            pass
+
+
+def _upsert_site(label, info):
+    key = "Site"
+    obj = _find_by_key(key) or _find_by_label(label)
     if obj is None and Arch is not None:
         obj = Arch.makeSite()
     if obj is not None:
         obj.Label = label
+        _adopt_key(obj, key)
+        _set_str_props(obj, info)
     return obj
 
 
-def _upsert_building(label):
-    obj = _find_arch(label)
+def _upsert_building(label, legacy_label, info):
+    key = "Building"
+    obj = _find_by_key(key) or _find_by_label(label) or _find_by_label(legacy_label)
     if obj is None and Arch is not None:
         obj = Arch.makeBuilding()
     if obj is not None:
         obj.Label = label
+        _adopt_key(obj, key)
+        _set_str_props(obj, info)
     return obj
 
 
-def _upsert_level(label, storey=False):
+def _upsert_level(key, label, legacy_label, storey=False, plan_number=None, plan_name=""):
     """Arch BuildingPart used as a grouping/drawing container (a BIM Level).
     Returns (obj, created) -- created is True only the first time this Level's
-    Label is seen, so callers can seed once-only content (e.g. a tracing
-    placeholder) without resurrecting it after the user deletes it."""
-    obj = _find_arch(label)
+    key is seen, so callers can seed once-only content without resurrecting it
+    after the user deletes it."""
+    obj = _find_by_key(key)
     created = obj is None
+    if obj is None:
+        obj = _find_by_label(label) or _find_by_label(legacy_label)
     if obj is None and Arch is not None:
         obj = Arch.makeBuildingPart()
     if obj is not None:
         obj.Label = label
+        _adopt_key(obj, key)
         if storey:
             try:
                 obj.IfcType = "Building Storey"
             except Exception:
                 pass
+        _set_str_props(obj, {"PlanName": plan_name})
+        if "PlanNumber" not in obj.PropertiesList:
+            obj.addProperty("App::PropertyInteger", "PlanNumber", "cloud2section",
+                             "cloud2section metadata (reference only).")
+        try:
+            obj.PlanNumber = plan_number or 0
+        except Exception:
+            pass
     return obj, created
 
 
@@ -276,19 +342,25 @@ def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
     return obj
 
 
-def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_r}):
-    """Black cross (one horizontal + one vertical line through the centre) with a
-    centre vertex as the snap point. Each line is 2*arm_mm long. Snap to the centre
-    via endpoint snap (the lone vertex) or the lines' intersection."""
-    c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
-    hx = FreeCAD.Vector(arm_mm, 0, 0)
-    vy = FreeCAD.Vector(0, arm_mm, 0)
-    hline = Part.makeLine(c.sub(hx), c.add(hx))
-    vline = Part.makeLine(c.sub(vy), c.add(vy))
+def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm={datum_r}):
+    """Both datum crosses (Datum A + Datum B) as ONE object -- two black crosses
+    (each one horizontal + one vertical line through its centre), each with its
+    own centre vertex as an independently snappable point. Each line is
+    2*arm_mm long. Snap to a centre via endpoint snap (its vertex) or the
+    lines' intersection. Kept as two full crosses (not just two points) so the
+    Move-A/Rotate-B alignment workflow and the |A-B| separation guarantee are
+    unaffected by merging what used to be two separate objects."""
+    def _cross(cx, cy):
+        c = FreeCAD.Vector(cx, cy, cz_mm)
+        hx = FreeCAD.Vector(arm_mm, 0, 0)
+        vy = FreeCAD.Vector(0, arm_mm, 0)
+        return [Part.makeLine(c.sub(hx), c.add(hx)),
+                Part.makeLine(c.sub(vy), c.add(vy)),
+                Part.Vertex(c)]
     obj = doc.getObject(name)
     if obj is None:
         obj = doc.addObject("Part::Feature", name)
-    obj.Shape = Part.Compound([hline, vline, Part.Vertex(c)])
+    obj.Shape = Part.Compound(_cross(ax_mm, ay_mm) + _cross(bx_mm, by_mm))
     obj.Label = label
     if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
         try:
@@ -296,32 +368,6 @@ def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_r}):
             obj.ViewObject.LineWidth  = 2.0
             obj.ViewObject.PointColor = (0.0, 0.0, 0.0)
             obj.ViewObject.PointSize  = 6.0
-        except Exception:
-            pass
-    return obj
-
-
-def _upsert_rect(name, label, cx_mm, cy_mm, cz_mm, xsize_mm, ysize_mm):
-    """Thin rectangle the size of the rendered image -- an optional tracing
-    guide inside a "To print" group. Only ever invoked once per element (by
-    the caller's created-guard); never touched again, so deleting it sticks."""
-    hx, hy = xsize_mm / 2.0, ysize_mm / 2.0
-    c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
-    pts = [
-        c + FreeCAD.Vector(-hx, -hy, 0),
-        c + FreeCAD.Vector(hx, -hy, 0),
-        c + FreeCAD.Vector(hx, hy, 0),
-        c + FreeCAD.Vector(-hx, hy, 0),
-    ]
-    obj = doc.getObject(name)
-    if obj is None:
-        obj = doc.addObject("Part::Feature", name)
-    obj.Shape = Part.makePolygon(pts + [pts[0]])
-    obj.Label = label
-    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
-        try:
-            obj.ViewObject.LineColor = (1.0, 0.0, 0.0)
-            obj.ViewObject.LineWidth = 1.0
         except Exception:
             pass
     return obj
@@ -350,6 +396,37 @@ def _upsert_page(name, label, template_path, editable_texts):
         FreeCAD.Console.PrintError(
             f"[cloud2section] Could not set template fields on {label}: {exc}\\n")
     return page
+
+
+def _upsert_draft_view(name, page, source_group, scale):
+    """Live view of the element's (initially empty) "To print" group on its
+    TechDraw page, at the default print scale. The user's own hand-drafted
+    content, filed into that group afterward, then shows up on the page
+    without any further setup.
+
+    Source is a SINGLE App::PropertyLink (not a list) -- passing [source_group]
+    here previously raised a silently-swallowed TypeError, which is why Scale
+    and page.addView() (both after it in the same try) never ran either: the
+    view object was created but left with Source empty and off the page,
+    stranded at the document root instead of nested under it.
+
+    X is nudged left of centre by half the title block's ~6cm width (it sits
+    on the page's right edge, rotated), so the drawing reads as centred in
+    the remaining (negative) space rather than centred on the full page --
+    vertical (Y) needs no such adjustment, the title block doesn't affect it."""
+    view = doc.getObject(name)
+    try:
+        if view is None:
+            view = doc.addObject("TechDraw::DrawViewDraft", name)
+        view.Source = source_group
+        view.Scale = scale
+        view.X = -30.0
+        if page is not None and view not in getattr(page, "Views", []):
+            page.addView(view)
+    except Exception as exc:
+        FreeCAD.Console.PrintError(
+            f"[cloud2section] Could not add print view {name}: {exc}\\n")
+    return view
 
 
 def _nest(parent, *children):
@@ -402,6 +479,19 @@ def generate_macro(metadata_path: Path, macro_path: Path, proj=None) -> list[str
     return warnings
 
 
+def _split_postal_city(project_town: str) -> tuple[str, str]:
+    """Split a "8000 Zürich"-style project_town string into (postal_code,
+    city) for Arch::Site's native PostalCode/City properties. The leading
+    whitespace-delimited token is the postal code ONLY if it contains a
+    digit (a real postal code always does); otherwise the whole string is
+    just a city name with no code ("Beta town" must not split into postal
+    code "Beta" + city "town") and goes entirely into city."""
+    parts = project_town.strip().split(None, 1)
+    if len(parts) == 2 and any(ch.isdigit() for ch in parts[0]):
+        return parts[0], parts[1]
+    return "", project_town.strip()
+
+
 def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -> str:
     """Emit the macro text for a computed Layout (pure string builder).
 
@@ -410,10 +500,10 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
     instead of the full-resolution PNG for that element.
 
     `proj`, if given and has a truthy `page_template`, additionally emits (per
-    element) a TechDraw page bound to that SVG template with its title-block
-    fields filled from `proj` + the element's own name, plus an empty "To
-    print" group (optionally seeded once with a tracing-guide rectangle) for
-    the user's own hand-drafted content. `proj=None` (the default) leaves the
+    element with `include_layout=True`) a TechDraw page bound to that SVG
+    template with its title-block fields filled from `proj` + the element's
+    own name, plus an empty "To print" group + a live DraftView of it, for the
+    user's own hand-drafted content. `proj=None` (the default) leaves the
     per-element output byte-identical to before this feature existed.
     """
     if warnings is None:
@@ -422,10 +512,54 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
     header = _MACRO_HEADER.replace("{datum_r}", f"{layout.arm:.1f}")
     lines  = [header]
 
+    # Drawing numbers (100+/200+/300+) and per-element include_layout, looked
+    # up by name -- ElementLayout itself carries no such flag, so this reads
+    # straight from the Project's own facade/section/plan lists, whose order
+    # is the tree-view order. Only computed when there's a template to print
+    # onto at all (an unset page_template makes numbering moot).
+    if page_template and proj:
+        # compute_drawing_numbers also assigns a 900+ filename-only number to
+        # excluded elements (see cli.py); render_macro must only ever surface
+        # the include_layout=True half below -- gated per-element via
+        # include_by_name, not by filtering this dict itself.
+        numbers = compute_drawing_numbers(proj)
+        include_by_name = {
+            "plan":    {p.name: p.include_layout for p in proj.plans},
+            "facade":  {f.name: f.include_layout for f in proj.facades},
+            "section": {s.name: s.include_layout for s in proj.sections},
+        }
+        scale = getattr(proj, "scale", None) or _DEFAULT_SCALE
+    else:
+        numbers = {"plan": {}, "facade": {}, "section": {}}
+        include_by_name = {"plan": {}, "facade": {}, "section": {}}
+        scale = _DEFAULT_SCALE
+    scale_denom = _scale_denominator(scale)
+
     # ── BIM hierarchy: Site > Building > type groups ──────────────────────────
+    postal_code, city = _split_postal_city(proj.project_town if proj else "")
+    site_info = {
+        "Address":    proj.project_street if proj else "",
+        "PostalCode": postal_code,
+        "City":       city,
+    }
     lines.append("# ── Site > Building")
-    lines.append(f"_site = _upsert_site('Site')")
-    lines.append(f"_building = _upsert_building({repr(layout.project)})")
+    lines.append(f"_site = _upsert_site('Site', {site_info!r})")
+    building_label = (proj.project_code if proj and proj.project_code else layout.project)
+    building_info = {
+        "ProjectCode":   proj.project_code if proj else "",
+        "ProjectTitle":  proj.project_title if proj else "",
+        "BuildingName":  proj.building_name if proj else "",
+        "OwnerName":     proj.owner_name if proj else "",
+        "OwnerAddress1": proj.owner_address1 if proj else "",
+        "OwnerAddress2": proj.owner_address2 if proj else "",
+        "PlanType":      proj.plan_type if proj else "",
+        "DrawnBy":       proj.drawn_by if proj else "",
+        "DrawnDate":     proj.drawn_date if proj else "",
+    }
+    lines.append(
+        f"_building = _upsert_building({repr(building_label)}, {repr(layout.project)}, "
+        f"{building_info!r})"
+    )
     lines.append("_nest(_site, _building)")
     lines.append("")
 
@@ -445,14 +579,34 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
             lines.append(f"_nest(_building, {gvar})")
     lines.append("")
 
+    # A single "Layout" group holds every element's Page (+ its Template and
+    # DraftView, both auto-claimed as tree children of the Page) -- Pages no
+    # longer nest inside their element's Level. Created here so `_layout` is
+    # available to the per-element loop below, but only actually filed under
+    # the Building at the very end (after Z0Line), so it sits at the bottom
+    # of Building's children regardless of when its content was added.
+    if page_template:
+        lines.append("_layout = _upsert_group('Layout', 'Layout')")
+        lines.append("")
+
     for el in layout.elements:
         img, da, db, sl = el.image, el.datum_a, el.datum_b, el.section_line
+        base = _ident(el.name)
+        include_layout = include_by_name[el.kind].get(el.name, False)
+        # Only the include_layout=True half of `numbers` is a layout number
+        # -- an excluded element's 900+ filename number must never appear in
+        # its Level label or PlanNr field (see compute_drawing_numbers).
+        number = numbers[el.kind].get(el.name) if include_layout else None
+        level_label = f"{number} {el.name}" if number is not None else el.name
 
         lines.append(f"# ── {el.name}")
-        # The Level (BuildingPart) is the per-element container the user draws into.
+        # The Level (BuildingPart) is the per-element container the user draws
+        # into. Keyed by `base` (stable across reorders) rather than by the
+        # displayed label, which may carry a plan number that shifts.
         lines.append(
-            f"_level, _level_created = _upsert_level({repr(el.name)}, "
-            f"storey={el.kind == 'plan'})"
+            f"_level, _level_created = _upsert_level({repr(base)}, {repr(level_label)}, "
+            f"{repr(el.name)}, storey={el.kind == 'plan'}, "
+            f"plan_number={number!r}, plan_name={repr(el.name)})"
         )
         macro_filepath = _prepare_image(img.filepath, warnings, el.name)
         lines.append(
@@ -462,28 +616,28 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
             f"{img.xsize:.3f}, {img.ysize:.3f})"
         )
         lines.append(
-            f"_da = _upsert_datum({repr(da.name)}, {repr(da.label)}, "
-            f"{da.cx:.3f}, {da.cy:.3f}, {da.cz:.1f})"
-        )
-        lines.append(
-            f"_db = _upsert_datum({repr(db.name)}, {repr(db.label)}, "
-            f"{db.cx:.3f}, {db.cy:.3f}, {db.cz:.1f})"
+            f"_datum = _upsert_datum_pair({repr(base + 'Datum')}, {repr(el.name + ' Datum')}, "
+            f"{da.cx:.3f}, {da.cy:.3f}, {db.cx:.3f}, {db.cy:.3f}, {da.cz:.1f})"
         )
         if sl is None:
-            lines.append(f"_nest(_level, _img, _da, _db)")
+            lines.append(f"_nest(_level, _img, _datum)")
         else:
             lines.append(
                 f"_sl = _upsert_line({repr(sl.name)}, {repr(sl.label)}, "
                 f"{sl.x1:.3f}, {sl.y1:.3f}, {sl.x2:.3f}, {sl.y2:.3f}, "
                 f"{sl.z:.1f}, {sl.color!r}, {sl.width})"
             )
-            lines.append(f"_nest(_level, _img, _da, _db, _sl)")
+            lines.append(f"_nest(_level, _img, _datum, _sl)")
 
-        if page_template:
-            base = _ident(el.name)
+        if page_template and include_layout:
             toprint_name = base + "ToPrint"
-            bbox_name = base + "Bbox"
             page_name = base + "Page"
+            # ":" is invalid/unwelcome in exported PDF filenames -- this
+            # string is also the Page's Label (drives the suggested PDF
+            # filename), so the scale's ":" becomes "-" here specifically.
+            # The standalone "Scale" field below keeps the normal ":" form.
+            plan_nr = f"{proj.project_code} {number} {el.name} A3 {scale}".strip()
+            plan_nr = plan_nr.replace(":", "-")
             editable_texts = {
                 "ProjectName":    proj.project_title,
                 "ProjectStreet":  proj.project_street,
@@ -495,23 +649,22 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
                 "PlanName":       el.name,
                 "PlanType":       proj.plan_type,
                 "DrawnInfo":      f"Gezeichnet von {proj.drawn_by} {proj.drawn_date}".strip(),
-                "Scale":          _suggest_scale(img.xsize, img.ysize),
+                "Scale":          scale,
+                "PlanNr":         plan_nr,
             }
             lines.append(
                 f"_toprint = _upsert_group({repr(toprint_name)}, {repr(el.name + ' To print')})"
             )
             lines.append("_nest(_level, _toprint)")
-            lines.append("if _level_created:")
             lines.append(
-                f"    _upsert_rect({repr(bbox_name)}, {repr(el.name + ' Trace bbox')}, "
-                f"{img.cx:.3f}, {img.cy:.3f}, {img.cz:.1f}, {img.xsize:.3f}, {img.ysize:.3f})"
-            )
-            lines.append(f"    _nest(_toprint, doc.getObject({repr(bbox_name)}))")
-            lines.append(
-                f"_page = _upsert_page({repr(page_name)}, {repr(el.name + ' Page')}, "
+                f"_page = _upsert_page({repr(page_name)}, {repr(plan_nr)}, "
                 f"{repr(page_template)}, {editable_texts!r})"
             )
-            lines.append("_nest(_level, _page)")
+            lines.append("_nest(_layout, _page)")
+            lines.append(
+                f"_upsert_draft_view({repr(base + 'DraftView')}, _page, _toprint, "
+                f"{1.0 / scale_denom!r})"
+            )
 
         # File this Level under its type group.
         _parent_var = _FOLDERS[el.kind][2]
@@ -528,6 +681,12 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
             f"{z0.z:.1f})"
         )
         lines.append("_nest(_building, _z0)")
+        lines.append("")
+
+    # Layout group is filed last, so it sits at the bottom of Building's
+    # children regardless of when its Pages were added to it above.
+    if page_template:
+        lines.append("_nest(_building, _layout)")
         lines.append("")
 
     lines.append(_MACRO_FOOTER.format(n=len(layout.elements)))

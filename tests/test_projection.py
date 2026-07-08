@@ -100,11 +100,12 @@ def test_surface_depth_buffer_keeps_frontmost():
     assert (arr == 220).all(axis=2).sum() == 0   # far wall never shows through
 
 
-def test_no_overrides_renders_every_cloud_at_native_size():
+def test_no_overrides_renders_every_cloud_at_default_size():
     """Absent any point_size_overrides, a merged dense+sparse render must be
     pixel-identical whether or not `source` is supplied -- there is no more
-    automatic per-cloud density-based sizing; every cloud renders at native
-    size (1px) by default, and `auto_sizes` reports `1` for each of them."""
+    automatic per-cloud density-based sizing; every cloud renders at the
+    default splat size (_DEFAULT_SURFACE_POINT_SIZE, 2px as of v0.16.0) by
+    default, and `auto_sizes` reports that same value for each of them."""
     origin, u_hat, v_hat, n_hat, _ = _plane()   # +w is at -y
 
     xd, zd = np.meshgrid(np.arange(0, 10, 0.01), np.arange(0, 3, 0.01))
@@ -132,7 +133,8 @@ def test_no_overrides_renders_every_cloud_at_native_size():
     )
 
     assert np.array_equal(np.asarray(img_src), np.asarray(img_uniform))
-    assert auto_sizes == {0: 1, 1: 1}
+    from cloud2section.projection import _DEFAULT_SURFACE_POINT_SIZE
+    assert auto_sizes == {0: _DEFAULT_SURFACE_POINT_SIZE, 1: _DEFAULT_SURFACE_POINT_SIZE}
 
 
 def test_explicit_point_size_bypasses_per_cloud_auto():

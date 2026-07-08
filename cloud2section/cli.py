@@ -21,13 +21,62 @@ import numpy as np
 
 from .freecad_macro import generate_macro
 from .geometry import define_vertical_plane, facade_alpha_degrees
-from .project import CloudDef, Project, SectionDef, PlanDef, load_project
+from .project import (
+    CloudDef, Project, SectionDef, PlanDef, compute_drawing_numbers, load_project,
+)
 from .projection import generate_xray, generate_surface, overlay_section_cut
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
 
 _INF_DEPTH = 10_000.0  # practical "infinity" — further than any real building
+
+# Rough per-worker RAM budget used to size the default `--jobs 0` (auto)
+# worker pool -- see _default_auto_jobs(). Deliberately conservative: a
+# worker's actual peak scales with the project's cell_size and cloud size
+# (observed ~4.5 GB/worker on a real 2mm-cell_size, ~1 GB-LAZ project), which
+# isn't known before rendering starts. `--jobs N` remains the explicit
+# override for a user who knows their specific project needs more or fewer.
+_RAM_GB_PER_JOB = 4.0
+# Reserved for the OS, the GUI process itself, and everything else running,
+# before any of the remaining RAM is offered to worker processes.
+_RAM_GB_RESERVED = 4.0
+# Absolute ceiling regardless of cores/RAM -- guards against a pathological
+# case (huge core count + huge RAM + tiny job list) spawning an excessive
+# number of processes for no real benefit (shared-cloud fork overhead, memory
+# bandwidth contention) rather than any specific measured limit.
+_AUTO_JOBS_CEILING = 16
+
+
+def _total_ram_gb() -> float | None:
+    """Total system RAM in GiB, or None if it can't be determined (non-Linux,
+    or /proc/meminfo unreadable). Mirrors projection._chunk_pts()'s
+    MemAvailable reading, but reads MemTotal -- a fixed machine property,
+    not a snapshot of what's free right now -- since this sizes the default
+    worker pool once at startup, not a hot per-chunk allocation."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) / (1024 * 1024)
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _default_auto_jobs() -> int:
+    """Worker count for `--jobs 0` (auto): the largest of (cores, a rough RAM
+    budget) that still respects both, so the same default scales sensibly
+    between e.g. a 32 GB laptop and a 64 GB desktop instead of a flat cap
+    that ignores machine size entirely. Falls back to the old flat cap of 4
+    when total RAM can't be determined (matches pre-v0.16 behavior)."""
+    cpu_n = os.cpu_count() or 1
+    ram_gb = _total_ram_gb()
+    if ram_gb is None:
+        return min(cpu_n, 4)
+    budget = max(0.0, ram_gb - _RAM_GB_RESERVED)
+    ram_jobs = max(1, int(budget // _RAM_GB_PER_JOB))
+    return max(1, min(cpu_n, ram_jobs, _AUTO_JOBS_CEILING))
 
 # Worker-process globals.  On Linux the pool uses the "fork" start method, so
 # child processes inherit the parent's loaded cloud copy-on-write — no pickling
@@ -352,12 +401,18 @@ def _process_vertical(
     source: np.ndarray | None = None,
     cloud_point_sizes: dict[str, int] | None = None,
     name_to_idx: dict[str, int] | None = None,
+    file_stem: str | None = None,
 ) -> dict:
     """
     Generate section image for a vertical section (facade or cut).
 
     w_min/w_max are in the plane-normal (w) direction:
       positive w = outward (camera side), negative w = into building.
+
+    `file_stem`, when given, names the PNG on disk instead of `name` (used to
+    prefix the drawing number -- see `_numbered_stem` in `run()`); `name`
+    itself is always the plain element identity used elsewhere in the
+    metadata (sections.json `name`, GUI dirty-tracking, ...).
 
     Returns metadata dict for sections.json.
     """
@@ -406,7 +461,7 @@ def _process_vertical(
             cut_half_width=0.05, point_size=cut_point_size,
         )
 
-    png_path = output_dir / f"{name}.png"
+    png_path = output_dir / f"{file_stem or name}.png"
     img.save(png_path, optimize=False)
 
     width_m  = u_max_m - u_min_m
@@ -467,9 +522,14 @@ def _process_plan(
     padding_m: float = 0.0,
     source: np.ndarray | None = None,
     name_to_idx: dict[str, int] | None = None,
+    file_stem: str | None = None,
 ) -> dict:
     """
     Generate section image for a horizontal plan section.
+
+    `file_stem`, when given, names the PNG on disk instead of `plan.name`
+    (see `_process_vertical`'s docstring for why this is separate from the
+    element identity).
 
     Returns metadata dict for sections.json.
     """
@@ -509,7 +569,7 @@ def _process_plan(
             padding_m=padding_m,
         )
 
-    png_path = output_dir / f"{plan.name}.png"
+    png_path = output_dir / f"{file_stem or plan.name}.png"
     img.save(png_path, optimize=False)
 
     width_m  = u_max - u_min
@@ -568,10 +628,12 @@ def main():
     "--jobs", "-j",
     type=int, default=1,
     help="Parallel worker processes for image generation "
-         "(1 = sequential, the default; 0 = auto, capped at 4; N = N workers). "
+         "(1 = sequential, the default; 0 = auto, sized from CPU cores and "
+         "total RAM -- see _default_auto_jobs(); N = N workers). "
          "Each worker holds its own multi-GB intermediate arrays, so parallel "
-         "generation multiplies peak memory — only raise this for small clouds "
-         "or machines with plenty of RAM.",
+         "generation multiplies peak memory — the auto default is a rough "
+         "estimate, not a guarantee; pass an explicit N if you know your "
+         "project needs more or fewer workers than it picks.",
 )
 @click.option(
     "--no-macro", is_flag=True, default=False,
@@ -623,6 +685,21 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
 
     metadata = {"project": proj.name, "images": []}
 
+    # PNG filenames only carry a drawing number when there's a print template
+    # to number them for at all -- same "moot without a template" gating
+    # freecad_macro.py already applies to the Level-label/PlanNr numbers.
+    # compute_drawing_numbers assigns every element a number either way (100+/
+    # 200+/300+ for include_layout=True, a shared 900+ range otherwise), so
+    # excluded elements still get a stable, distinct filename number without
+    # joining the "real" layout sequence.
+    numbers = compute_drawing_numbers(proj) if proj.page_template else None
+
+    def _numbered_stem(kind: str, name: str) -> str | None:
+        if numbers is None:
+            return None
+        n = numbers[kind].get(name)
+        return f"{n} {name}" if n is not None else None
+
     # ── Build the job list (grouped: facades, then sections, then plans) ───────
     # Each job is (worker_fn, kwargs, name) where kwargs excludes the big cloud.
     jobs_list: list[tuple] = []
@@ -646,6 +723,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
                 padding_m      = proj.padding,
                 clouds         = sec.clouds,
                 cloud_point_sizes = sec.cloud_point_sizes,
+                file_stem      = _numbered_stem(sec_type, sec.name),
             )
             if sec_type == "section":
                 kw["apply_cut_overlay"] = True
@@ -668,11 +746,12 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
             output_dir     = proj.output_dir,
             padding_m      = proj.padding,
             clouds         = plan.clouds,
+            file_stem      = _numbered_stem("plan", plan.name),
         ), plan.name))
 
     # ── Resolve worker count ──────────────────────────────────────────────────
     if jobs <= 0:
-        n_jobs = min(os.cpu_count() or 1, 4)
+        n_jobs = _default_auto_jobs()
     else:
         n_jobs = jobs
     n_jobs = max(1, min(n_jobs, len(jobs_list)))

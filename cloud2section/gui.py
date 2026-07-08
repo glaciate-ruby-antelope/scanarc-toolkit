@@ -23,7 +23,8 @@ from typing import Optional
 from PyQt6.QtCore import Qt, QDate, QLocale, QProcess, QSettings, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDoubleSpinBox,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame,
     QAbstractSpinBox, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
@@ -32,7 +33,8 @@ from PyQt6.QtWidgets import (
 )
 
 from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
-from .project import PLAN_TYPES
+from .project import PLAN_TYPES, SCALE_OPTIONS
+from .projection import _DEFAULT_SURFACE_POINT_SIZE
 
 
 # ── settings / path helpers ─────────────────────────────────────────────────
@@ -126,6 +128,8 @@ def _write_toml(state: dict, path: Path) -> None:
     # (File > Title block info), so untouched projects gain no new keys.
     if p.get("page_template"):
         lines.append(f'page_template  = {repr(p["page_template"])}')
+    if p.get("project_code"):
+        lines.append(f'project_code   = {repr(p["project_code"])}')
     if p.get("project_title"):
         lines.append(f'project_title  = {repr(p["project_title"])}')
     if p.get("building_name"):
@@ -146,6 +150,8 @@ def _write_toml(state: dict, path: Path) -> None:
         lines.append(f'drawn_by       = {repr(p["drawn_by"])}')
     if p.get("drawn_date"):
         lines.append(f'drawn_date     = {repr(p["drawn_date"])}')
+    if p.get("scale"):
+        lines.append(f'scale          = {repr(p["scale"])}')
     lines.append("")
     for cloud in state.get("clouds", []):
         lines.append("[[clouds]]")
@@ -165,6 +171,8 @@ def _write_toml(state: dict, path: Path) -> None:
             if plan.get(key) is not None:
                 v = plan[key]
                 lines.append(f"{key:14s} = {repr(v) if isinstance(v, str) else v}")
+        if plan.get("include_layout"):
+            lines.append("include_layout = true")
         lines += _clouds_line(plan.get("clouds"))
         lines += _cloud_point_sizes_line(plan.get("cloud_point_sizes"))
         lines.append("")
@@ -201,6 +209,8 @@ def _sec_lines(sec: dict, table: str) -> list[str]:
         if sec.get(key) is not None:
             v = sec[key]
             lines.append(f"{key:14s} = {repr(v) if isinstance(v, str) else v}")
+    if sec.get("include_layout"):
+        lines.append("include_layout = true")
     lines += _clouds_line(sec.get("clouds"))
     lines += _cloud_point_sizes_line(sec.get("cloud_point_sizes"))
     lines.append("")
@@ -240,6 +250,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "cut_point_size": s.get("cut_point_size"),
             "clouds":         _clouds(s),
             "cloud_point_sizes": _cloud_point_sizes(s),
+            "include_layout": bool(s.get("include_layout", False)),
         }
 
     def _plan(p: dict) -> dict:
@@ -253,6 +264,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "point_size":     p.get("point_size"),
             "clouds":         _clouds(p),
             "cloud_point_sizes": _cloud_point_sizes(p),
+            "include_layout": bool(p.get("include_layout", False)),
         }
 
     # Clouds: new [[clouds]] tables, or a synthesized entry from legacy las_file.
@@ -276,6 +288,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "point_size":     int(proj.get("point_size", 1)),
             "padding":        float(proj.get("padding", 0.0)),
             "page_template":  proj.get("page_template", ""),
+            "project_code":   proj.get("project_code", ""),
             "project_street": proj.get("project_street", ""),
             "project_town":   proj.get("project_town", ""),
             "owner_name":     proj.get("owner_name", ""),
@@ -286,6 +299,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "plan_type":      proj.get("plan_type", PLAN_TYPES[0]),
             "drawn_by":       proj.get("drawn_by", ""),
             "drawn_date":     proj.get("drawn_date") or _today_ddmmyyyy(),
+            "scale":          proj.get("scale", SCALE_OPTIONS[0]),
         },
         "clouds":   clouds,
         "facades":  [_sec(s, strip_w_back=True) for s in data.get("facades", [])],
@@ -304,10 +318,10 @@ def _default_state() -> dict:
             "name": "", "output_dir": "sections",
             "cell_size": 0.005, "slab_depth": 0.30, "n_voxel_layers": 64,
             "render_mode": "xray", "point_size": 1, "padding": 0.0,
-            "page_template": "", "project_street": "", "project_town": "",
+            "page_template": "", "project_code": "", "project_street": "", "project_town": "",
             "owner_name": "", "owner_address1": "", "owner_address2": "",
             "project_title": "", "building_name": "", "plan_type": PLAN_TYPES[0],
-            "drawn_by": "", "drawn_date": _today_ddmmyyyy(),
+            "drawn_by": "", "drawn_date": _today_ddmmyyyy(), "scale": SCALE_OPTIONS[0],
         },
         "clouds": [],
         "facades": [], "sections": [], "plans": [],
@@ -746,46 +760,82 @@ class TitleBlockDialog(QDialog):
     TechDraw print pages (see "Print pages" in CLAUDE.md / freecad_macro.py):
     project title, building name, project/owner address, date, drawn-by,
     type of plan, and the SVG template path itself. Non-modal, like the
-    other reference dialogs; call `refresh()` before showing."""
+    other reference dialogs; call `refresh()` before showing.
+
+    Edits are staged in `self._pending` (a local copy of state["project"])
+    and only written into the main window's state by the Save button;
+    Cancel (or closing the dialog any other way -- X button, Escape) discards
+    them. `refresh()` resets `_pending` from the current state every time the
+    dialog is (re)opened, so a previous session's cancelled edits never leak
+    into the next one."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Title Block Info")
-        self.setMinimumSize(420, 360)
+        self.setMinimumSize(420, 480)
+        self.resize(560, 640)
+        self._pending: dict = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 12)
         layout.setSpacing(8)
 
-        form = QFormLayout()
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self._fields: dict[str, QLineEdit] = {}
+
+        def _text_field(form: QFormLayout, key: str, label: str):
+            edit = QLineEdit()
+            if key == "project_code":
+                edit.setMaxLength(3)
+            edit.editingFinished.connect(lambda k=key, e=edit: self._on_field_changed(k, e))
+            form.addRow(label, edit)
+            self._fields[key] = edit
+
+        # Project: the project's own identity + where it is.
+        project_box = QGroupBox("Project")
+        project_form = QFormLayout(project_box)
+        project_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for key, label in (
+            ("project_code",   "Project code:"),
             ("project_title",  "Project title:"),
             ("building_name",  "Building name:"),
             ("project_street", "Project street:"),
             ("project_town",   "Project town:"),
+        ):
+            _text_field(project_form, key, label)
+        layout.addWidget(project_box)
+
+        # Owner: the client's name + address (may differ from the project's).
+        owner_box = QGroupBox("Owner")
+        owner_form = QFormLayout(owner_box)
+        owner_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        for key, label in (
             ("owner_name",     "Owner name:"),
             ("owner_address1", "Owner address 1:"),
             ("owner_address2", "Owner address 2:"),
-            ("drawn_by",       "Drawn by:"),
         ):
-            edit = QLineEdit()
-            edit.editingFinished.connect(lambda k=key, e=edit: self._on_field_changed(k, e))
-            form.addRow(label, edit)
-            self._fields[key] = edit
+            _text_field(owner_form, key, label)
+        layout.addWidget(owner_box)
+
+        # Drawing: everything about producing/tracking the print itself.
+        drawing_box = QGroupBox("Drawing")
+        drawing_form = QFormLayout(drawing_box)
+        drawing_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        _text_field(drawing_form, "drawn_by", "Drawn by:")
 
         self._date_edit = QDateEdit()
         self._date_edit.setDisplayFormat("dd/MM/yyyy")
         self._date_edit.setCalendarPopup(True)
         self._date_edit.dateChanged.connect(self._on_date_changed)
-        form.addRow("Date:", self._date_edit)
+        drawing_form.addRow("Date:", self._date_edit)
 
         self._plan_type_combo = QComboBox()
         self._plan_type_combo.addItems(PLAN_TYPES)
         self._plan_type_combo.currentTextChanged.connect(self._on_plan_type_changed)
-        form.addRow("Type of plan:", self._plan_type_combo)
+        drawing_form.addRow("Type of plan:", self._plan_type_combo)
 
-        layout.addLayout(form)
+        self._scale_combo = QComboBox()
+        self._scale_combo.addItems(SCALE_OPTIONS)
+        self._scale_combo.currentTextChanged.connect(self._on_scale_changed)
+        drawing_form.addRow("Scale:", self._scale_combo)
 
         tmpl_row = QHBoxLayout()
         self._template_edit = QLineEdit()
@@ -794,32 +844,31 @@ class TitleBlockDialog(QDialog):
         tmpl_browse_btn.clicked.connect(self._on_browse_template)
         tmpl_row.addWidget(self._template_edit)
         tmpl_row.addWidget(tmpl_browse_btn)
-        form.addRow("Template SVG:", tmpl_row)
+        drawing_form.addRow("Template SVG:", tmpl_row)
+        layout.addWidget(drawing_box)
 
-        close_btn = QPushButton("Close")
-        close_btn.clicked.connect(self.close)
-        layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignRight)
+        btn_box = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        btn_box.accepted.connect(self._on_save)
+        btn_box.rejected.connect(self._on_cancel)
+        layout.addWidget(btn_box)
 
     def _on_field_changed(self, key: str, edit: QLineEdit):
-        main = self.parent()
-        if main is None:
-            return
-        main._state.setdefault("project", {})[key] = edit.text().strip()
-        main._mark_dirty()
+        value = edit.text().strip()
+        if key == "project_code":
+            value = value.upper()[:3]
+            edit.setText(value)
+        self._pending[key] = value
 
     def _on_date_changed(self, date: QDate):
-        main = self.parent()
-        if main is None:
-            return
-        main._state.setdefault("project", {})["drawn_date"] = date.toString("dd/MM/yyyy")
-        main._mark_dirty()
+        self._pending["drawn_date"] = date.toString("dd/MM/yyyy")
 
     def _on_plan_type_changed(self, text: str):
-        main = self.parent()
-        if main is None:
-            return
-        main._state.setdefault("project", {})["plan_type"] = text
-        main._mark_dirty()
+        self._pending["plan_type"] = text
+
+    def _on_scale_changed(self, text: str):
+        self._pending["scale"] = text
 
     def _on_browse_template(self):
         main = self.parent()
@@ -835,13 +884,25 @@ class TitleBlockDialog(QDialog):
         new_path = Path(path)
         _remember_dir(new_path)
         stored = main._store_cloud_path(new_path)
-        main._state.setdefault("project", {})["page_template"] = stored
-        main._mark_dirty()
+        self._pending["page_template"] = stored
         self._template_edit.setText(stored)
         self._template_edit.setCursorPosition(0)
 
+    def _on_save(self):
+        main = self.parent()
+        if main is not None:
+            main._state.setdefault("project", {}).update(self._pending)
+            main._mark_dirty()
+        self.accept()
+
+    def _on_cancel(self):
+        # Pending edits are simply dropped -- refresh() rebuilds _pending from
+        # the (untouched) main state next time the dialog is opened.
+        self.reject()
+
     def refresh(self, state: dict):
         proj = state.get("project", {})
+        self._pending = dict(proj)
         for key, edit in self._fields.items():
             edit.setText(proj.get(key, ""))
             edit.setCursorPosition(0)
@@ -851,12 +912,21 @@ class TitleBlockDialog(QDialog):
         self._date_edit.blockSignals(True)
         self._date_edit.setDate(date if date.isValid() else QDate.currentDate())
         self._date_edit.blockSignals(False)
+        self._pending["drawn_date"] = self._date_edit.date().toString("dd/MM/yyyy")
 
         self._plan_type_combo.blockSignals(True)
         plan_type = proj.get("plan_type") or PLAN_TYPES[0]
         idx = self._plan_type_combo.findText(plan_type)
         self._plan_type_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self._plan_type_combo.blockSignals(False)
+        self._pending["plan_type"] = self._plan_type_combo.currentText()
+
+        self._scale_combo.blockSignals(True)
+        scale = proj.get("scale") or SCALE_OPTIONS[0]
+        idx = self._scale_combo.findText(scale)
+        self._scale_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._scale_combo.blockSignals(False)
+        self._pending["scale"] = self._scale_combo.currentText()
 
         self._template_edit.setText(proj.get("page_template", ""))
         self._template_edit.setCursorPosition(0)
@@ -915,10 +985,12 @@ class _CloudRenderRow(QGroupBox):
     so re-checking restores it. Never lets the user uncheck the last remaining
     box.
 
-    The point-size field is the per-cloud splat-size override
-    (TOML: cloud_point_sizes): a plain spin box, default 1 px = native point
-    size; any value above 1 is stored as an override for just that cloud.
-    Point size only affects surface renders (it's the splat footprint), so
+    The point-size field is the per-cloud splat-size override (TOML:
+    cloud_point_sizes): a plain spin box, defaulting to
+    `_DEFAULT_SURFACE_POINT_SIZE` (2 px, the render default as of v0.16.0);
+    any value other than that default is stored as an override for just that
+    cloud -- including 1, which now means "smaller than default" rather than
+    "no override". Point size only affects surface renders (it's the splat footprint), so
     the owning props widget hides the size column via `set_sizes_visible`
     while render mode is xray. With a single cloud the checkbox is hidden
     too (no render-from choice to make); the whole group disappears when
@@ -935,7 +1007,8 @@ class _CloudRenderRow(QGroupBox):
         self._sizes_visible = True
 
     def set_clouds(self, names: list[str]):
-        """Rebuild the row set for the current project clouds (all checked, size 1)."""
+        """Rebuild the row set for the current project clouds (all checked,
+        size defaulted to _DEFAULT_SURFACE_POINT_SIZE)."""
         for cb, spin in self._rows.values():
             cb.setParent(None); cb.deleteLater()
             spin.setParent(None); spin.deleteLater()
@@ -952,12 +1025,14 @@ class _CloudRenderRow(QGroupBox):
             spin = QSpinBox()
             spin.setRange(1, 9999)
             spin.setSuffix(" px")
-            spin.setValue(1)
+            spin.setValue(_DEFAULT_SURFACE_POINT_SIZE)
             spin.setFixedWidth(120)
             spin.setToolTip(
                 "Point size for this cloud in surface renders.\n"
-                "1 px = native size (default); increase if this cloud renders\n"
-                "too sparse / see-through here (TOML: cloud_point_sizes).")
+                f"{_DEFAULT_SURFACE_POINT_SIZE} px is the default; raise it if this\n"
+                "cloud renders too sparse / see-through here, or lower it (down to\n"
+                "1 px, true native size) for a finer footprint "
+                "(TOML: cloud_point_sizes).")
             cb.toggled.connect(spin.setEnabled)
             spin.valueChanged.connect(lambda _v: self._on_changed())
             hl.addWidget(cb)
@@ -996,7 +1071,7 @@ class _CloudRenderRow(QGroupBox):
             cb.setChecked(checked)
             cb.blockSignals(False)
             spin.blockSignals(True)
-            spin.setValue(sizes.get(n, 1))
+            spin.setValue(sizes.get(n, _DEFAULT_SURFACE_POINT_SIZE))
             spin.blockSignals(False)
             spin.setEnabled(checked)
 
@@ -1007,9 +1082,10 @@ class _CloudRenderRow(QGroupBox):
         return checked
 
     def get_point_sizes(self):
-        # 1 px = native size = the default; only real overrides are stored.
+        # _DEFAULT_SURFACE_POINT_SIZE is the render-time default; only a
+        # value that actually differs from it is a real override worth storing.
         out = {n: spin.value() for n, (_, spin) in self._rows.items()
-               if spin.value() != 1}
+               if spin.value() != _DEFAULT_SURFACE_POINT_SIZE}
         return out or None
 
 
@@ -1068,6 +1144,12 @@ class FacadePropsWidget(_PropsBase):
             "that intersects the cutting plane (TOML: cut_point_size).\n"
             "Blank = default 1. Set to 0 to disable the cut-line overlay.")
 
+        self.include_layout_cb = QCheckBox()
+        self.include_layout_cb.setToolTip(
+            "Give this element its own numbered TechDraw print page\n"
+            "(TOML: include_layout). Off by default — not every element\n"
+            "needs a printed layout.")
+
         if sec_type == "section":
             self.w_front_spin.set_default_hint("2.00 m", value=2.0)
             self.w_back_spin.set_default_hint("0.00 m", value=0.0)
@@ -1076,13 +1158,14 @@ class FacadePropsWidget(_PropsBase):
         # Facades render with the default depth slab (1 m front / full depth
         # behind) — only sections expose the front/behind depth controls and the
         # cut-line point size. Surface-render point size lives per cloud in the
-        # "Render from" rows below (default 1 px = native size).
+        # "Render from" rows below (default _DEFAULT_SURFACE_POINT_SIZE).
         if sec_type == "section":
             gf.addRow(self._mk_label("Depth in front:"), self.w_front_spin)
             gf.addRow(self._mk_label("Depth behind:"),   self.w_back_spin)
         gf.addRow(self._mk_label("Render mode:"), self.render_combo)
         if sec_type == "section":
             gf.addRow(self._mk_label("Point size cut:"), self.cutsize_spin)
+        gf.addRow(self._mk_label("Include layout:"), self.include_layout_cb)
         # Label column width is finalized once, across all props widgets --
         # see _finalize_labels_shared, called from MainWindow._build_ui.
 
@@ -1097,6 +1180,7 @@ class FacadePropsWidget(_PropsBase):
                   self.w_front_spin, self.w_back_spin, self.cutsize_spin):
             w.valueChanged.connect(self.changed)
         self.render_combo.currentIndexChanged.connect(self.changed)
+        self.include_layout_cb.stateChanged.connect(self.changed)
         # Point size is a surface-render concept (splat footprint); hide the
         # per-cloud size column while this element renders in xray mode.
         self.render_combo.currentTextChanged.connect(self._sync_sizes_visible)
@@ -1124,6 +1208,7 @@ class FacadePropsWidget(_PropsBase):
         self.w_back_spin.set_value_or_blank(w_back)
         self.render_combo.set_value(d.get("render_mode"), render_default)
         self.cutsize_spin.set_value_or_blank(d.get("cut_point_size"))
+        self.include_layout_cb.setChecked(bool(d.get("include_layout", False)))
         self.cloud_row.load(d.get("clouds"), d.get("cloud_point_sizes"))
 
     def get_state(self) -> dict:
@@ -1138,7 +1223,7 @@ class FacadePropsWidget(_PropsBase):
             # Removed from the UI; cleared so the project defaults apply. Legacy
             # slab_depth is migrated into w_back on load (see load()). The
             # uniform point_size scalar is no longer user-editable -- every
-            # cloud renders at native size (1 px) unless nudged per cloud via
+            # cloud renders at the default splat size unless nudged per cloud via
             # cloud_point_sizes below -- so point_size is always cleared here;
             # an existing TOML with an explicit non-default value is untouched
             # by the loader and still honoured by the CLI.
@@ -1149,6 +1234,7 @@ class FacadePropsWidget(_PropsBase):
             "point_size":     None,
             "clouds":         self.cloud_row.get_optional(),
             "cloud_point_sizes": self.cloud_row.get_point_sizes(),
+            "include_layout": self.include_layout_cb.isChecked(),
         }
 
 
@@ -1178,6 +1264,12 @@ class PlanPropsWidget(_PropsBase):
             "xray = greyscale depth accumulation; "
             "surface = outermost RGB surface (TOML: render_mode).")
         gf.addRow(self._mk_label("Render mode:"), self.render_combo)
+        self.include_layout_cb = QCheckBox()
+        self.include_layout_cb.setToolTip(
+            "Give this element its own numbered TechDraw print page\n"
+            "(TOML: include_layout). Off by default — not every element\n"
+            "needs a printed layout.")
+        gf.addRow(self._mk_label("Include layout:"), self.include_layout_cb)
         # Surface-render point size lives per cloud in the "Render from" rows
         # below (default 1 px = native size).
         # Label column width is finalized once, across all props widgets --
@@ -1195,6 +1287,7 @@ class PlanPropsWidget(_PropsBase):
         # Without this, switching a plan's render mode never marked the project
         # dirty, so the change was silently lost on save/reopen.
         self.render_combo.currentIndexChanged.connect(self.changed)
+        self.include_layout_cb.stateChanged.connect(self.changed)
         # Point size is a surface-render concept (splat footprint); hide the
         # per-cloud size column while this plan renders in xray mode.
         self.render_combo.currentTextChanged.connect(self._sync_sizes_visible)
@@ -1214,6 +1307,7 @@ class PlanPropsWidget(_PropsBase):
         self.z_bottom.setValue(d.get("z_bottom", 0.0))
         self.z_top.setValue(d.get("z_top", 1.0))
         self.render_combo.set_value(d.get("render_mode"), render_default)
+        self.include_layout_cb.setChecked(bool(d.get("include_layout", False)))
         self.cloud_row.load(d.get("clouds"), d.get("cloud_point_sizes"))
 
     def get_state(self) -> dict:
@@ -1222,7 +1316,7 @@ class PlanPropsWidget(_PropsBase):
             "z_bottom":       self.z_bottom.value(),
             "z_top":          self.z_top.value(),
             # Removed from the UI; cleared so the project default applies.
-            # point_size: every cloud renders at native size (1 px) unless
+            # point_size: every cloud renders at the default splat size unless
             # nudged per cloud via cloud_point_sizes below (see FacadePropsWidget).
             "cell_size":      None,
             "n_voxel_layers": None,
@@ -1230,6 +1324,7 @@ class PlanPropsWidget(_PropsBase):
             "point_size":     None,
             "clouds":         self.cloud_row.get_optional(),
             "cloud_point_sizes": self.cloud_row.get_point_sizes(),
+            "include_layout": self.include_layout_cb.isChecked(),
         }
 
 
@@ -1383,6 +1478,7 @@ class MainWindow(QMainWindow):
         cloud_act.setShortcut(QKeySequence("Ctrl+Shift+O"))
         cloud_act.triggered.connect(self._open_cloud_file)
         fm.addAction(cloud_act)
+        fm.addSeparator()
         titleblock_act = QAction("Title block info…", self)
         titleblock_act.triggered.connect(self._show_title_block_info)
         fm.addAction(titleblock_act)
@@ -1645,6 +1741,9 @@ class MainWindow(QMainWindow):
         self._bg_dirty:    set[str] = set()
         self._bg_inflight: set[str] = set()
         self._bg_failed:   set[str] = set()
+        # Snapshot of _bg_dirty taken when a foreground run (_run_generate)
+        # launches -- see _on_proc_done for why this is needed.
+        self._run_launch_dirty: set[str] = set()
         self._bg_proc: Optional[QProcess] = None
         self._bg_shadow: Optional[Path] = None
         self._bg_timer = QTimer(self)
@@ -1841,7 +1940,22 @@ class MainWindow(QMainWindow):
         old_png = Path(images[idx].get("filepath", ""))
         if not old_png.is_file():
             return False
-        new_png = out_dir / f"{new_name}.png"
+        # The on-disk stem may carry a drawing-number prefix ("104 old_name",
+        # see cli.py's numbered filenames) that a pure rename must preserve --
+        # a rename alone never changes the element's position/number, only
+        # its name. Reconstruct the new stem by swapping just the name
+        # portion; an on-disk name that doesn't match either the plain or
+        # prefixed shape (unexpected) falls back to a full re-render rather
+        # than guessing.
+        old_stem = old_png.stem
+        if old_stem == old_name:
+            new_stem = new_name
+        elif old_stem.endswith(" " + old_name):
+            prefix = old_stem[: -len(old_name)]
+            new_stem = f"{prefix}{new_name}"
+        else:
+            return False
+        new_png = out_dir / f"{new_stem}.png"
         if new_png.exists():
             return False
 
@@ -2657,6 +2771,12 @@ class MainWindow(QMainWindow):
         # cleared again in _on_proc_done for whatever this run covers).
         self._bg_cancel(requeue=True)
         self._save()
+        # Snapshot exactly what's dirty as of the state _save() just wrote --
+        # this run's render can only possibly reflect edits up to this point.
+        # _on_proc_done uses this to avoid clearing the dirty flag for a name
+        # edited again while this run was still in flight (that edit's PNG
+        # was never rendered by this run, so it must stay dirty afterward).
+        self._run_launch_dirty = set(self._bg_dirty)
         self._log_win.append(f"\n▶ cloud2section run {self._toml_path.name} {' '.join(extra)}\n")
         self._proc = QProcess()
         self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -2704,16 +2824,23 @@ class MainWindow(QMainWindow):
         self._progress_dlg.hide()
         # A successful render brings the rendered names up to date for the
         # background queue: --only names, or everything when none were given.
+        # Only clear names that were ALREADY dirty when this run launched
+        # (_run_launch_dirty) -- a name edited again (re-enqueued) while the
+        # run was still in flight was not reflected in this run's output (the
+        # subprocess reads the TOML as of the _save() at launch time), so it
+        # must stay dirty for the background queue to pick up afterward.
+        # Clearing it unconditionally here was the bug: an edit made during a
+        # long "Process all" run used to be silently lost -- marked dirty,
+        # then wiped the moment the run finished, with no re-render ever
+        # happening for it.
         if code == 0 and self._proc is not None:
             args = self._proc.arguments()
-            names = {args[i + 1] for i, a in enumerate(args)
-                     if a == "--only" and i + 1 < len(args)}
-            if names:
-                self._bg_dirty -= names
-                self._bg_failed -= names
-            else:
-                self._bg_dirty.clear()
-                self._bg_failed.clear()
+            only_names = {args[i + 1] for i, a in enumerate(args)
+                          if a == "--only" and i + 1 < len(args)}
+            covered = (only_names & self._run_launch_dirty) if only_names \
+                else self._run_launch_dirty
+            self._bg_dirty -= covered
+            self._bg_failed -= covered
         # Chain into the export the user asked for before rendering.
         pending, self._pending_export = self._pending_export, None
         if pending is not None and code == 0:

@@ -49,7 +49,7 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   └── data/           ← layout fixtures + golden .FCMacro files (see test_layout.py)
 ├── example/
 │   └── example_project.toml
-├── SVG Page Template/   ← ScanArc A3-landscape TechDraw template (see "Print pages" below)
+├── Templates/           ← ScanArc A3-landscape TechDraw template (see "Print pages" below)
 └── TestProject/        ← live test project (not committed)
 ```
 
@@ -105,13 +105,16 @@ slab_depth     = 0.30
 n_voxel_layers = 64
 
 # Optional: TechDraw print page per element (see "Print pages" below).
-# Omitting page_template entirely skips page generation (default).
+# Omitting page_template entirely skips page generation (default); an
+# element also needs its own include_layout = true (below) to get a page.
 # page_template   = "template.svg"
+# project_code    = "MYH"  # 3-letter code; short Building BIM object label
 # project_street  = "Bahnhofstrasse 1"
 # project_town    = "8000 Zürich"
 # owner_name      = "Jane Doe"
 # owner_address1  = "Seestrasse 2"
 # owner_address2  = "8001 Zürich"
+# scale           = "1:100"  # one of SCALE_OPTIONS ("1:100", "1:50")
 
 # One or more aligned clouds. Every render uses ALL clouds merged unless it names
 # a subset with `clouds = [...]`. Legacy single `las_file = "cloud/scan.e57"` under
@@ -132,6 +135,7 @@ points = [[x1, y1], [x2, y2]]      # XY only; pick left-to-right facing facade
 # w_back  = 20.0  # metres behind plane into building (default: all / ∞)
 # cell_size / n_voxel_layers / render_mode / point_size override project defaults
 # clouds = ["lidar"]   # optional: render this facade from a subset of clouds
+# include_layout = true   # optional: give this facade a numbered TechDraw print page
 
 [[sections]]
 name       = "schnitt_AA"
@@ -268,23 +272,41 @@ streaks. The exterior background stays white. Because surface mode also **auto-s
 the pixel** to the point density (see `auto_cell` / `_auto_cell_size`), a sparse
 photogrammetry roof already renders solid at `point_size = 1` *when rendered alone*.
 
-#### Point size: native by default, manual per-cloud override (v0.13.5)
+#### Point size: 2px default, manual per-cloud override (v0.13.5; default raised in v0.16.0)
 
-Every point renders at its **true native pixel size by default** — `point_size`
-(project/section/plan scalar) defaults to `1`, a true no-op in
-`_depth_aware_splat` (`half = point_size - 1 = 0`), regardless of which or how
-many source clouds are present. There is deliberately no automatic per-cloud
-sizing any more: an earlier version (v0.12.1–v0.13.4) auto-derived a *different*
-splat size for each source cloud by comparing that cloud's own ideal
-`_auto_cell_size` to the shared grid's, specifically to make a sparse
-photogrammetry cloud read as solid when merged with a denser lidar cloud. That
-was removed — it made *why* one cloud's points were bigger than another's
-opaque and unpredictable, and for genuinely large density mismatches it still
-couldn't guarantee solidity anyway (see git history for the full back-and-forth,
-including a v0.12.1 floor-of-2 that was tried and reverted, and a numeric cap
-that was tried and reverted). Whether a specific cloud needs a bigger footprint
-in a given facade is now entirely a manual, visible decision (below), not a
-heuristic guess.
+Every point renders at one **uniform default pixel footprint** — `point_size`
+(project/section/plan scalar) defaults to `1`, which is a **sentinel**, not the
+actual rendered size: it means "use `_DEFAULT_SURFACE_POINT_SIZE`"
+(`projection.py`, `= 2` since v0.16.0, was `1`/true native single-pixel
+before) unless a specific cloud has its own `cloud_point_sizes` entry. This
+applies uniformly regardless of which or how many source clouds are present.
+There is deliberately no automatic *per-cloud* sizing: an earlier version
+(v0.12.1–v0.13.4) auto-derived a *different* splat size for each source cloud
+by comparing that cloud's own ideal `_auto_cell_size` to the shared grid's,
+specifically to make a sparse photogrammetry cloud read as solid when merged
+with a denser lidar cloud. That was removed — it made *why* one cloud's points
+were bigger than another's opaque and unpredictable, and for genuinely large
+density mismatches it still couldn't guarantee solidity anyway (see git
+history for the full back-and-forth, including a v0.12.1 floor-of-2 that was
+tried and reverted, and a numeric cap that was tried and reverted). Whether a
+specific cloud needs a bigger footprint than the default in a given facade is
+now entirely a manual, visible decision (below), not a heuristic guess.
+
+**The default splat size was raised from 1px (true native) to 2px in
+v0.16.0** — `_DEFAULT_SURFACE_POINT_SIZE` in `projection.py`, consulted at two
+spots inside `generate_surface`: the `point_size_overrides.get(cid,
+_DEFAULT_SURFACE_POINT_SIZE)` fallback for an unmentioned cloud, and the
+"no overrides at all" fast path, which now also calls `_depth_aware_splat`
+(it used to skip splatting entirely there, since true 1px native needed no
+splat step). Reasoning: true native size still read as faintly see-through
+too often in practice — even with the resolution-aware interior hole-fill
+(below) closing small gaps — and a 2px footprint is a small enough square
+splat (well under `_CIRCLE_THRESHOLD`, so it doesn't become a disk) to read
+as solid by default without the blocky look of a larger override. This only
+moves the **sentinel's** target value; the sentinel mechanism itself (`1` =
+"use the default, consult the per-cloud table"; anything else = "explicit
+legacy uniform override, bypass the per-cloud table entirely") is unchanged,
+so `cloud_point_sizes` overrides keep working exactly as before.
 
 Real-world coverage gaps in a native-size render (grazing angles, occlusion,
 sensor noise) do not read as see-through pinholes: `_fill_interior_holes` runs
@@ -468,53 +490,75 @@ Site
  └ Building (<project name>)
     ├ Plans      (group, FolderPlans)    → one Level per plan
     ├ Facades    (group, FolderFacades)  → one Level per facade
-    └ Sections   (group, FolderSections) → one Level per section
+    ├ Sections   (group, FolderSections) → one Level per section
+    └ Layout     (group)                 → one Page per printed element (v0.15.2)
 ```
 
 The three intermediate `Plans`/`Facades`/`Sections` containers are still plain
 `App::DocumentObjectGroup`s (`FolderPlans` etc., labels `Plans`/`Facades`/`Sections`,
-emitted only for types present). Each **element** (plan, facade or section) is now an
+emitted only for types present). `Layout` (also a plain group; only emitted
+when `page_template` is set) holds every element's `<name> Page` — see
+"Pages live in a shared Layout group" below — and is filed under `Building`
+**last**, so it always sits at the bottom regardless of the other groups.
+Each **element** (plan, facade or section) is now an
 **Arch Level** (`Arch.makeBuildingPart`) named after the element (`UG`, `EG`, `1. OG`,
-`FN`, `AA`, …), filed under the group matching its `type`. So the tree is
-`Sections > AA > (image + 2 datums + section line)`. The global `Z0Line` is filed
-directly under the `Building` (it spans all sections, so it sits alongside the type
-groups rather than inside any one Level).
+`FN`, `AA`, …) — prefixed with a drawing number when the element has
+`include_layout=True` (e.g. `104 1. Obergeschoss`; see "Per-element opt-in
+and plan numbering" above, v0.15.0) — filed under the group matching its
+`type`. So the tree is `Sections > AA > (image + datum + section line)`. The
+global `Z0Line` is filed directly under the `Building` (it spans all
+sections, so it sits alongside the type groups rather than inside any one
+Level).
 
 **Why a Level (BuildingPart) per element:** double-clicking a Level activates it as the
 current container, so any Draft/BIM geometry the user draws afterwards is filed inside
 that Level automatically — the BIM grouping benefit that replaced the old Draft-group
 workflow. Plans are flagged IFC `Building Storey`; facades/sections are generic Levels.
 
-Plan Levels contain **1 image + 2 datums**; facade/section Levels contain
-**1 image + 2 datums + 1 section line**. A datum is a black **cross** (one
-horizontal + one vertical line through the centre, each line 4 m long) with a
-single centre vertex as the snap point. Plans and facades/sections use the
-identical datum representation.
+Plan Levels contain **1 image + 1 datum**; facade/section Levels contain
+**1 image + 1 datum + 1 section line**. A datum is a single object holding
+**both** Datum A and Datum B as independent black **crosses** (merged into
+one object in v0.15.0, previously two separate objects — one row saved per
+element in the tree) — each cross is one horizontal + one vertical line
+through its centre (each line 4 m long) with its own centre vertex as the
+snap point. Plans and facades/sections use the identical datum
+representation.
 
 **Naming** (no underscores anywhere — labels use spaces):
-- Level label = element name (e.g. `FW`, `Slab OG`); no "Plan/Section/Facade" prefix
-- Site label = `Site`; Building label = project name (fallback `Building`)
+- Level label = element name, optionally prefixed with its drawing number
+  (e.g. `FW`, `104 Slab OG`); no "Plan/Section/Facade" prefix. The rendered
+  PNG on disk carries the same number prefix in its filename when
+  `page_template` is set (`cli.py`; v0.16.0 — see "Shared numbering + numbered
+  PNG filenames" below), including a 900+ number for elements with no page
+  at all, so the file and the Level label always agree.
+- Site label = `Site`; Building label = `project_code` if set, else project
+  name (fallback `Building`) — v0.15.0
 - Image (`Image::ImagePlane`) label = `<name> Image` (suffixed so it never collides
-  with its same-named parent Level — Levels are matched by Label, see `_find_arch`)
-- Datum labels = `<name> Datum A`, `<name> Datum B`
+  with its same-named parent Level — Levels are matched by a stable identity
+  key, see `_find_by_key` below)
+- Datum label = `<name> Datum` (one object, both crosses; was `<name> Datum A`
+  / `<name> Datum B` before v0.15.0)
 - Section line label = `<name> Section Line`
 - Internal Names of the geometry are alphanumeric, no spaces/underscores
-  (`FWImage`, `FWDatumA`, `FWDatumB`, `FWSectionLine`); the Z=0 line is `Z0Line` /
+  (`FWImage`, `FWDatum`, `FWSectionLine`); the Z=0 line is `Z0Line` /
   label `Z0 Level`. Arch container Names (Site/Building/Levels) are FreeCAD-assigned
-  (not controllable), so those objects are upserted by **Label** via `_find_arch`,
-  which only matches objects carrying an `IfcType` property (never the geometry inside
-  a Level).
+  (not controllable), so those objects are upserted by a hidden `C2SKey` custom
+  property via `_find_by_key` (v0.15.0; was Label matching via `_find_arch` — moved
+  off Label because a Level's Label can now carry a plan number that shifts across
+  reorders, see below), which only matches objects carrying an `IfcType` property
+  (never the geometry inside a Level). `_find_by_label` (the old Label-matching
+  logic) is kept as a one-time migration fallback for documents built by
+  pre-v0.15.0 macro runs.
 
 *Plan Levels:*
 - `Image::ImagePlane` — fully opaque, non-selectable in viewport
-- `<name> Datum A` — cross at plan bbox bottom-left outset
-- `<name> Datum B` — cross at plan bbox top-right outset
+- `<name> Datum` — both crosses: Datum A at the plan bbox bottom-left outset,
+  Datum B at the top-right outset
 
 *Facade/section Levels:*
 - `Image::ImagePlane` — fully opaque, non-selectable in viewport (Band 3)
-- `<name> Datum A` — the plan's Datum A world point, rigidly mapped into this
-  section's frame (Band 2)
-- `<name> Datum B` — the plan's Datum B world point, same mapping (Band 2)
+- `<name> Datum` — both crosses: Datum A and Datum B are the plan's Datum A/B
+  world points, rigidly mapped into this section's frame (Band 2)
 - `<name> Section Line` — the P1→P2 pick laid horizontal on the Band-2 centreline
   (black, width 3), from P1 (u=0) to P2 (u=pick length)
 
@@ -548,17 +592,36 @@ passes `--only` for "Process selected"; the cloud is still fully re-read.
 ### Macro structure (freecad_macro.py)
 
 Helpers in the generated macro:
-- `_find_arch(label)` — find an existing Arch container (Site/Building/Level) by
-  Label; only matches objects with an `IfcType` property (so it never grabs the
-  geometry inside a Level). Used for idempotent upserts of Arch objects, whose
-  internal Names FreeCAD assigns and we can't control.
-- `_upsert_site(label)` / `_upsert_building(label)` — `Arch.makeSite` / `makeBuilding`
-- `_upsert_level(label, storey=False)` — `Arch.makeBuildingPart`; `storey=True` sets
-  IfcType `Building Storey` (plans)
+- `_find_by_key(key)` (v0.15.0, was `_find_arch(label)`) — find an existing Arch
+  container (Site/Building/Level) by its hidden `C2SKey` custom property; only
+  matches objects with an `IfcType` property (so it never grabs the geometry
+  inside a Level). Used for idempotent upserts of Arch objects, whose internal
+  Names FreeCAD assigns and we can't control — keyed off `C2SKey` rather than
+  Label so a Level's displayed Label can carry a plan number that shifts
+  across reorders without losing track of the object.
+- `_find_by_label(label)` (v0.15.0) — the old Label-matching lookup, kept only
+  as a one-time migration fallback: adopts (sets `C2SKey` on) a pre-v0.15.0
+  document's existing objects instead of duplicating them.
+- `_adopt_key(obj, key)` / `_set_str_props(obj, values)` (v0.15.0) — set the
+  `C2SKey` identity property / a batch of metadata fields, preferring an
+  existing property of that name over creating a custom one (see "Metadata
+  prefers existing BIM fields over custom ones" above).
+- `_upsert_site(label, info)` (v0.15.0, `info` added in v0.15.1) — `Arch.makeSite`;
+  `info` maps the project address onto Site's native `Address`/`PostalCode`/`City`
+- `_upsert_building(label, legacy_label, info)` (v0.15.0, `legacy_label`/`info`
+  added) — `Arch.makeBuilding`; `info` is the reference-only property dict
+- `_upsert_level(key, label, legacy_label, storey=False, plan_number=None, plan_name="")`
+  (v0.15.0, `key`/`legacy_label`/`plan_number`/`plan_name` added) —
+  `Arch.makeBuildingPart`; `storey=True` sets IfcType `Building Storey` (plans)
 - `_upsert_group(name, label)` — plain `App::DocumentObjectGroup` (the type folders)
 - `_upsert_plane(name, label, filepath, cx, cy, cz, xsize, ysize)` — image plane (flat, no rotation)
-- `_upsert_datum(name, label, cx, cy, cz, arm_mm)` — black cross (2 lines, each 2·arm_mm long) + centre vertex (snap point)
+- `_upsert_datum_pair(name, label, ax, ay, bx, by, cz, arm_mm)` (v0.15.0, was
+  `_upsert_datum` — one cross, called twice per element) — both Datum A and
+  Datum B as black crosses (2 lines each, each 2·arm_mm long) + their own
+  centre vertex (snap point), in a single object
 - `_upsert_line(name, label, x1, y1, x2, y2, cz, color, width)` — coloured line (used for both the Z0 Level line and per-element section lines)
+- `_upsert_draft_view(name, page, source_group, scale)` (v0.15.0) — a
+  `TechDraw::DrawViewDraft` on the page, `Source=[source_group]`
 - `_nest(parent, *children)` — file children into a group-like parent (Site / Building
   / type group / Level) via `addObject`, falling back to `Arch.addComponents`. Replaces
   the old `_add_to_group`. Container placements are left at identity so the flat layout
@@ -731,27 +794,39 @@ only use the status bar (no modal progress dialog — that was FCStd-only,
 removed with it). Unlike the idempotent macro, DXF/IFC are one-shot
 snapshots — re-export after changes.
 
-## Print pages (TechDraw, v0.14.0; title-block dialog split out in v0.14.1)
+## Print pages (TechDraw, v0.14.0; title-block dialog split out in v0.14.1;
+## project code, per-element opt-in, plan numbering, merged datums in v0.15.0;
+## DraftView/scale/Site-metadata fixes and dialog grouping in v0.15.1;
+## user-selectable scale, shared Layout group, dash-safe filenames in v0.15.2;
+## Title Block dialog Save/Cancel staging + bigger default size in v0.15.3;
+## shared numbering + numbered PNG filenames + 900+ range in v0.16.0)
 
 Every element (plan, facade, section) can additionally get its own
 **TechDraw page** in the generated macro, bound to an A3-landscape SVG
 title-block template with its editable text fields filled in — the
-company's own `SVG Page Template/ScanArc Template-Layout_A3.svg` is the
-reference template. This is opt-in and fully backward compatible: a project
-that doesn't set `page_template` gets byte-identical per-element macro
-output to before this feature existed (only the shared `_MACRO_HEADER` text
-— new helper function definitions — changed, which is why the golden
-`.FCMacro` tests needed a deliberate regeneration alongside this change).
+company's own `Templates/ScanArc Template-Layout_A3.svg` is the reference
+template. This is opt-in and fully backward compatible: a project that
+doesn't set `page_template` gets byte-identical per-element macro output to
+before this feature existed (only the shared `_MACRO_HEADER` text — new
+helper function definitions — changed, which is why the golden `.FCMacro`
+tests needed a deliberate regeneration alongside this change).
 
 **TOML fields** (all optional, all under `[project]`; see the schema
 above): `page_template` (path to the SVG template, relative to the TOML —
-its presence is what turns page generation on at all), `project_title`,
-`building_name`, `project_street`, `project_town`, `owner_name`,
-`owner_address1`, `owner_address2`, `plan_type` (one of `project.PLAN_TYPES`),
-`drawn_by`, `drawn_date` (a `"DD/MM/YYYY"` display string). Threaded through
+its presence is what turns page generation on at all), `project_code`
+(3-letter code; short Building BIM object label + first field of the
+composite drawing-number text, v0.15.0), `project_title`, `building_name`,
+`project_street`, `project_town`, `owner_name`, `owner_address1`,
+`owner_address2`, `plan_type` (one of `project.PLAN_TYPES`), `drawn_by`,
+`drawn_date` (a `"DD/MM/YYYY"` display string), `scale` (one of
+`project.SCALE_OPTIONS`, default `"1:100"`, v0.15.2). Threaded through
 `project.Project` → `cli.py`'s two `generate_macro(...)` call sites (`run`,
 `export macro`) → `freecad_macro.generate_macro`/`render_macro`'s optional
-`proj` parameter.
+`proj` parameter. **Per-element `include_layout` (v0.15.0)** — a plain bool
+on `SectionDef`/`PlanDef`, default `False` — is the separate opt-in that
+actually gates whether *this* element gets a page at all (see "Per-element
+opt-in and plan numbering" below); `page_template` alone is no longer
+sufficient, unlike v0.14.x where every element got a page.
 
 **`project_title`/`building_name` are deliberately independent of
 `proj.name`** (v0.14.1; they reused `proj.name` in the initial v0.14.0 cut).
@@ -765,32 +840,64 @@ block and can differ freely from the file name.
 Information**) is read-only again — file name, TOML path, output folder,
 cell size, render mode, counts, clouds. All title-block/print-template
 fields moved to their own **`TitleBlockDialog`**, opened via **File → Title
-block info…** (`gui.py`, action added directly below "Add Cloud…" in the
-File menu; `MainWindow._titleblock_dlg` / `_show_title_block_info`, same
-non-modal refresh-then-show pattern as `_show_project_info`). Its `QLineEdit`
-fields (project title, building name, project street/town, owner name/
-address×2, drawn by) commit on `editingFinished`; the `QComboBox` (type of
-plan) commits on `currentTextChanged`; the `QDateEdit` (`dd/MM/yyyy` display
-format, calendar popup) commits on `dateChanged` — all writing straight into
-`self.parent()._state["project"][key]` + `_mark_dirty()` (the dialog's Qt
-parent is the `MainWindow`, so `self.parent()` reaches it directly). The
+block info…** (`gui.py`, action added directly below "Add Cloud…", with a
+separator between them, v0.15.1 — in the File menu;
+`MainWindow._titleblock_dlg` / `_show_title_block_info`, same non-modal
+refresh-then-show pattern as `_show_project_info`). Its `QLineEdit` fields
+(project code, project title, building name, project street/town, owner
+name/address×2, drawn by) stage on `editingFinished`; the `QComboBox`es
+(type of plan, scale) stage on `currentTextChanged`; the `QDateEdit`
+(`dd/MM/yyyy` display format, calendar popup) stages on `dateChanged`. The
 template path uses a "Browse…" button mirroring `_relink_cloud`'s
 `QFileDialog.getOpenFileName` shape, stored relative to the TOML via the
 existing `_store_cloud_path`. `_default_state()`/`_load_state_from_toml`
 default `drawn_date` to today (`_today_ddmmyyyy()`) and `plan_type` to
 `PLAN_TYPES[0]` ("Gebäudeaufnahme") when unset, so a brand-new or
-never-touched project still shows sensible values in the dialog — but
-nothing is written to the TOML until the user actually interacts with a
-field (or saves after opening the dialog, at which point the shown defaults
-become explicit).
+never-touched project still shows sensible values in the dialog.
+
+**Edits are staged, not committed live (v0.15.3).** Every field handler
+above writes into `self._pending` (a local `dict`, a shallow copy of
+`state["project"]` reset by `refresh()` every time the dialog is (re)opened)
+instead of `self.parent()._state["project"]` directly. A `QDialogButtonBox`
+(`Save` | `Cancel`, replacing the previous single "Close" button) is the only
+way pending edits reach the main window: `Save` (`_on_save`) merges
+`self._pending` into `main._state.setdefault("project", {})` and calls
+`main._mark_dirty()` once, then `self.accept()`; `Cancel` (`_on_cancel`) just
+`self.reject()`s — `_pending` is discarded, `main._state` is never touched.
+Closing the dialog any other way (titlebar X, Escape) also calls Qt's default
+`reject()`, so it behaves like Cancel too — there's no path that silently
+commits an edit outside the Save button. This replaced the original v0.14.1
+behavior where every field wrote straight into `main._state` + marked the
+project dirty on every keystroke/selection change, with no way to back out
+of an in-progress edit short of manually re-entering the old value.
+`refresh()` re-syncs `_pending`'s `drawn_date`/`plan_type`/`scale` from the
+widgets themselves (not verbatim from `proj.get(...)`) right after setting
+each widget's fallback-defaulted value, so an unmodified dialog's `Save`
+commits exactly what's displayed — including a freshly-applied default — not
+a raw/absent value from `state["project"]`.
+
+**Bigger default size (v0.15.3).** `self.resize(560, 640)` on top of the
+existing `setMinimumSize(420, 480)` floor — the three-group layout felt
+cramped at the old implicit (minimum-driven) size, especially for the
+longer address/owner text fields.
+
+**Fields are grouped into three `QGroupBox`es (v0.15.1)**: **Project**
+(project code, project title, building name, project street, project town),
+**Owner** (owner name, owner address 1/2), **Drawing** (drawn by, date, type
+of plan, **scale** [v0.15.2], template SVG) — purely visual, no change to how
+each field commits or to `refresh()` (still one `self._fields` dict keyed by
+TOML field name, populated by a shared `_text_field()` closure regardless of
+which group's `QFormLayout` it's added to; the Scale `QComboBox` itself
+follows separately, wired exactly like `plan_type`/`_plan_type_combo` — see
+"Scale is user-selectable" above).
 
 **What ends up on the SVG template.** `freecad:editable="FieldName"`
-attributes were added to eleven of the template's `<text>` elements (plus an
-`xmlns:freecad` declaration on the root `<svg>`), matched against the
-FreeCAD TechDraw scripting API (`TechDraw::DrawSVGTemplate.EditableTexts`,
-an `App::PropertyMap`; verified directly against FreeCAD's own
-`ISO/A3_Landscape_ISO5457_advanced.svg` production template, not just the
-wiki):
+attributes were added to twelve of the template's `<text>` elements (eleven
+in v0.14.0 + `PlanNr` in v0.15.0; plus an `xmlns:freecad` declaration on the
+root `<svg>`), matched against the FreeCAD TechDraw scripting API
+(`TechDraw::DrawSVGTemplate.EditableTexts`, an `App::PropertyMap`; verified
+directly against FreeCAD's own `ISO/A3_Landscape_ISO5457_advanced.svg`
+production template, not just the wiki):
 
 | Template text (original)      | `freecad:editable` name | Source                                       |
 |--------------------------------|--------------------------|-----------------------------------------------|
@@ -801,58 +908,294 @@ wiki):
 | "Bauherr adress" (1st)          | `OwnerAddress1`          | `proj.owner_address1`                         |
 | "Bauherr adress" (2nd)          | `OwnerAddress2`          | `proj.owner_address2`                         |
 | "Building name"                 | `BuildingName`           | `proj.building_name`                          |
-| "Plan name" (big text)          | `PlanName`               | the element's own name (e.g. `"AA"`)          |
+| "Plan name" (big text)          | `PlanName`               | the element's own name (e.g. `"AA"`), never the number |
 | "Gebäudeaufnahme" caption       | `PlanType`               | `proj.plan_type` (one of `PLAN_TYPES`)        |
 | "Gezeichnet von LC 01.09.2019"  | `DrawnInfo`              | `f"Gezeichnet von {drawn_by} {drawn_date}"`   |
-| "Masstab 1:50"                  | `Scale`                  | `_suggest_scale(img.xsize, img.ysize)`        |
+| "Masstab 1:50"                  | `Scale`                  | `proj.scale` (GUI dropdown, e.g. `"1:100"`)   |
+| "Plan Nr. XXX 3 100 EG S A3 1:50" | `PlanNr` (v0.15.0)    | `f"{project_code} {number} {name} A3 {scale}"` |
 
 `DrawnInfo` combines two distinct GUI fields (drawn-by, date) into the one
 existing composite template text node rather than splitting that node's SVG
 geometry into two independently-positioned `<text>` elements — safer than
 guessing new x/y offsets inside a `rotate(-90)` block without visual
 feedback in the actual template. Left untouched (no `freecad:editable`,
-static): the "Bauherr" caption, the whole ScanArc company block, "Plan Nr.
-XXX…", "Grösse ISO A3" — fixed company identity or boilerplate outside this
-feature's scope. `freecad:autofill` (FreeCAD's own interactive Extras ▸
-Autofill command) is deliberately **not** used anywhere — we set
-`EditableTexts` directly and deterministically at generation time instead,
-since the macro runs unattended.
+static): the "Bauherr" caption, the whole ScanArc company block, "Grösse ISO
+A3" — fixed company identity or boilerplate outside this feature's scope
+(the PaperSize component of `PlanNr` is hardcoded `"A3"` in Python, not read
+from this static text — the template only ever ships at A3). `freecad:autofill`
+(FreeCAD's own interactive Extras ▸ Autofill command) is deliberately **not**
+used anywhere — we set `EditableTexts` directly and deterministically at
+generation time instead, since the macro runs unattended.
 
-`_suggest_scale(width_mm, height_mm, usable_w_mm=350.0, usable_h_mm=250.0)`
-(`freecad_macro.py`) picks the largest ratio from a standard architectural
-list `(10,20,25,50,75,100,125,150,200,250,500,750,1000)` that fits the
-element's real-world size into a nominal usable print area, formatted
-`"1 : N"` — a starting suggestion only (no view exists yet to measure
-against the template's actual drawing area; the page has no content until
-the user adds it, see below).
+**Scale is user-selectable, not estimated (v0.15.1: fixed default; v0.15.2:
+GUI dropdown).** v0.15.0 shipped `_suggest_scale(width_mm, height_mm)`, which
+picked the largest of a couple of standard ratios that fit the element's raw
+image size into a nominal usable print area — but the real print scale is
+whatever's actually set on the page's DraftView in FreeCAD (below), which
+doesn't exist yet at generation time to measure against, so the estimate was
+never more than a guess. Removed entirely. In its place: `proj.scale`, one of
+`project.SCALE_OPTIONS = ("1:100", "1:50")` (default `"1:100"`), set via a
+**Scale** `QComboBox` in the Title Block dialog's Drawing group (same wiring
+pattern as `plan_type`/`_plan_type_combo`: `currentTextChanged` → `_state
+["project"]["scale"]` → `_mark_dirty()`; TOML key `scale`). Drives both the
+title-block `Scale` EditableText (verbatim, e.g. `"1:100"`) and the
+DraftView's numeric `Scale` via `_scale_denominator(proj.scale)` (parses the
+`"1:N"` string to `N`, `1/N` for the FreeCAD property) — the same parsed
+value feeds both, so they can't diverge. `_DEFAULT_SCALE = "1:100"` is the
+fallback used only when `proj` is `None` or `proj.scale` is unset (matches
+`SCALE_OPTIONS[0]`).
 
-**Per-element macro objects** (only emitted when `page_template` is set),
-nested inside that element's existing Level alongside its image/datums/
-line: a `<name> To print` `App::DocumentObjectGroup` (`_upsert_group`,
-unchanged helper) that starts **empty** — this is deliberately *not*
-auto-populated from the render. The user drafts/traces the drawing by hand
-over the rendered PNG (the same manual workflow as "FreeCAD drawing
-workflow" above) and files their own Draft/Sketch content into this group,
-then assembles the actual TechDraw view themselves; the macro's job is only
-to get a filled-in title-block page ready and waiting. A `<name> Trace bbox`
-red rectangle the size of the rendered image (`_upsert_rect`) is seeded into
-the group **once** — the first time that element's Level is created
-(`_upsert_level` now returns `(obj, created)`; the bbox line in
-`render_macro`'s per-element loop is guarded by `if _level_created:`) — as
-an optional tracing guide, meant to be deleted once tracing is done. Because
-it's only ever created on that one-time `created` branch, re-running the
-macro **never resurrects it** after the user deletes it, unlike every other
-object in the macro (which are all fully re-upserted on every run).
+**Per-element macro objects** (only emitted when `page_template` is set AND
+that element's `include_layout=True`, v0.15.0 — see "Per-element opt-in and
+plan numbering" below), nested inside that element's existing Level
+alongside its image/datum/line: a `<name> To print` `App::DocumentObjectGroup`
+(`_upsert_group`, unchanged helper) that starts **empty** — this is
+deliberately *not* auto-populated from the render. The user drafts/traces
+the drawing by hand over the rendered PNG (the same manual workflow as
+"FreeCAD drawing workflow" above) and files their own Draft/Sketch content
+into this group; the macro's job is only to get a filled-in title-block page
+— with a live view of that group already on it — ready and waiting. **This
+group is the one and only page-related object still inside the Level** — the
+Page itself moved out in v0.15.2, see "Pages live in a shared Layout group"
+below.
+
+**The red "Trace bbox" tracing-guide rectangle (`_upsert_rect`) was removed
+in v0.15.0** — superseded by the DraftView (below), which shows the actual
+traced content directly on the page instead of a static placeholder outline.
 
 A `<name> Page` `TechDraw::DrawPage` + `<name> Page Template`
-`TechDraw::DrawSVGTemplate` (`_upsert_page`) round out the Level: get-or-
+`TechDraw::DrawSVGTemplate` (`_upsert_page`) round out the picture: get-or-
 create by internal name (same idiom as `_upsert_plane`), `Template.Template`
 set to the resolved absolute template path, and `EditableTexts` refreshed
 every run by merging the computed field values into whatever FreeCAD itself
-already populated from the template on load (so any field we don't set —
-none currently — would keep FreeCAD's own default). The page starts with no
-`Views` — there is nothing to project until the user has drafted the "To
-print" content and inserted a view themselves in FreeCAD.
+already populated from the template on load. **The Page's `Label` is set to
+the same composite `PlanNr` string** (v0.15.0, not `"<name> Page"`) so that
+FreeCAD's own File → Export PDF dialog suggests that name — this is the
+extent of PDF-filename support; there is no automated CLI/freecadcmd PDF
+export (deliberately not reintroduced, see "Exports" below on why headless
+FreeCAD driving was dropped in v0.13.0). **`PlanNr`'s `":"` is replaced with
+`"-"` (v0.15.2)** — a raw colon is unwelcome/invalid in exported PDF
+filenames on most platforms, and since this string doubles as the Page's
+Label it drives that filename; only the scale segment ever contains a colon
+(e.g. `"1:100"` → `"1-100"`), so `plan_nr.replace(":", "-")` covers it. The
+separate standalone `Scale` EditableText field is unaffected and keeps the
+normal `"1:100"` colon form — it isn't used as a filename.
+
+**A `<name> DraftView` `TechDraw::DrawViewDraft` (v0.15.0)** is added to the
+page, `Source=<name> To print`, `Scale=1/_scale_denominator(proj.scale)`, via
+`page.addView(...)` — confirmed correct against a real generated `.FCStd` in
+FreeCAD 1.1.1. Because the "To print" group starts empty, the view starts
+empty too — it fills in live as the user files Draft/Sketch content into that
+group, with no further FreeCAD-side setup.
+
+**`Source` is a SINGLE `App::PropertyLink`, not a list (fixed in v0.15.1).**
+v0.15.0 shipped `view.Source = [source_group]`; `TechDraw::DrawViewDraft`
+only ever accepts one linked object, so assigning a list raised a `TypeError`
+that the surrounding `try/except` silently swallowed — which also skipped
+`view.Scale = scale` and `page.addView(view)` (both after it in the same
+`try`), since they never ran once the exception fired. Confirmed empirically:
+a macro run before this fix left the `DrawViewDraft` objects sitting at the
+document root with `Source=""`, `Scale=1.0`, and `Views` empty on their
+Page — created but completely disconnected. Fixed to `view.Source =
+source_group` (no brackets); `Source` accepting a Group and rendering its
+children is standard `DrawViewDraft` behavior, also now confirmed via the
+same `.FCStd` inspection.
+
+**`view.X = -30.0` (v0.15.2).** The title block sits on the page's right
+edge (rotated, occupying roughly its own ~6cm width the full height of the
+page), so a view centred on the *full* page reads as visually off-centre —
+shifted right — inside the actual drawable space once the title block is
+accounted for. `-30.0` (mm, half the ~6cm strip) nudges the DraftView left so
+it reads as centred in that remaining space instead. `Y` is left alone — the
+default vertical placement already looked right. This is a fixed constant
+tied to this one specific A3 template's title-block geometry, not derived
+from `proj`/the element.
+
+## Pages live in a shared "Layout" group, not inside Levels (v0.15.2)
+
+Every element's `<name> Page` (+ its Template, and its DraftView once
+`page.addView` claims it as a tree child) used to be nested inside that
+element's own Level, alongside its image/datum/"To print" group. They now
+all file into one shared `App::DocumentObjectGroup` named `Layout`, directly
+under the `Building` — **not** inside any Level. Only the `<name> To print`
+group (where the user's own hand-drafted content goes) stays inside the
+Level; everything else page-related moved out.
+
+`_nest(_level, _page)` → `_nest(_layout, _page)` is the only per-element
+change (`render_macro`'s per-element loop); `_layout` itself
+(`_upsert_group('Layout', 'Layout')`) is created once, right after the
+Plans/Facades/Sections type-group block — early enough to be in scope for
+every element's loop iteration — but its own `_nest(_building, _layout)`
+call is deferred to the very **end** of `render_macro`, after the Z0 Level
+line's. Since a `Group`'s FreeCAD-tree position is determined by *when* it's
+added to its parent's `Group` array (not when the object itself was
+created), this makes `Layout` land at the **bottom** of `Building`'s
+children regardless of how many elements/pages it ends up holding. Emitted
+only when `page_template` is set (an unset `page_template` still gets
+byte-identical output to before print pages existed at all — same guarantee
+as everywhere else in this feature).
+
+## Per-element opt-in and plan numbering (v0.15.0)
+
+Getting a print page is now **opt-in per element**, not automatic whenever
+`page_template` is set: `SectionDef`/`PlanDef.include_layout` (TOML:
+`include_layout = true`, default `false`) gates the entire page/`To
+print`/DraftView block for that element — an excluded element still gets
+its normal image/datum/Level (fully traceable), it just has no title-block
+page or plan number. **This changed default behavior for existing projects**
+— one that already had `page_template` set will generate **zero** pages
+after upgrading, until `include_layout` is explicitly checked per element
+(GUI: the "Include layout" checkbox in each Facade/Section/Plan's props
+panel, in the overrides group next to Render mode).
+
+**Numbering**: plans start at 100, facades at 200, sections at 300, assigned
+sequentially in **list order** (`proj.plans`/`facades`/`sections` — the same
+order as the TOML `[[...]]` arrays and the GUI tree), skipping any element
+with `include_layout=False` (excluded elements consume no *layout* number —
+see the 900+ range below for what they do get). `project.compute_drawing_numbers`
+computes this **fresh on every call, never persisted** — so reordering
+elements in the tree and re-running the macro is what updates all the
+numbers; there is no stored number to go stale. The number becomes the
+Level's displayed `Label` prefix (`f"{number} {name}"`, e.g. `"104 1.
+Obergeschoss"`) and the second field of the `PlanNr` composite text — but
+**never** the `PlanName` EditableText, which always stays the bare element
+name (see the table above).
+
+**Shared numbering + numbered PNG filenames (v0.16.0).** The numbering logic
+used to live only in `freecad_macro.py` (as `_number_table`, one call per
+kind/base). It moved to `project.compute_drawing_numbers(proj)` — a single
+function returning `{"plan": {name: number}, "facade": {...}, "section":
+{...}}` — so `cli.py` can use the *same* numbers to name the rendered PNGs,
+not just `freecad_macro.py` to label the Levels. Two consumers, one number
+per element, no drift possible between "what the Level says" and "what the
+file is called". `compute_drawing_numbers` assigns the 100/200/300 numbers
+exactly as before for `include_layout=True` elements, **plus** a single
+shared 900+ range for every other element (walked in facade → section →
+plan order, matching `cli.py`'s own render-job order) — so an element
+without a print page still gets a distinct, stable filename number instead
+of a bare, un-numbered `name.png`, without that number ever polluting the
+100/200/300 layout sequences or appearing on a Level label/`PlanNr` (see
+`render_macro`: it reads a `number` for an element only when that element's
+own `include_layout` is true, ignoring the 900+ half of the dict entirely
+for everything else).
+
+In `cli.py`'s `run()`, `numbers = compute_drawing_numbers(proj) if
+proj.page_template else None` — filenames are only numbered when there's a
+print template to number them *for* at all, same "moot without a template"
+gating `freecad_macro.py` already applied to Level labels. Each render job's
+`file_stem` kwarg (`_process_vertical`/`_process_plan`, threaded separately
+from `name` — `name` stays the plain element identity used everywhere else:
+sections.json `name`, GUI dirty-tracking, `--only` matching) becomes `f"{n}
+{name}"` when numbering is on, else `None` (→ falls back to the plain
+`name`). Because `sections.json`'s `filepath` is whatever `png_path` was
+actually written to, the macro/DXF/IFC exporters pick up the numbered
+filename automatically via `layout.py`'s `ElementLayout.image.filepath` — no
+separate update needed on that side. Numbers are recomputed fresh from the
+*current* TOML on every `run` (including a partial `--only` render), so a
+single re-rendered element always gets the number matching its current
+position, never a stale cached one.
+
+**Renaming an element preserves its numbered filename's prefix.**
+`_try_rename_metadata_only` in `gui.py` (the rename-without-re-render
+optimization, see "Background render queue" below) used to always
+reconstruct the new PNG path as `f"{new_name}.png"`; with numbered
+filenames the on-disk name is `f"{number} {name}.png"`; and a *pure* rename
+never changes an element's position (only reordering does), so its number
+is unchanged. The fix reads the existing filename's stem and swaps only the
+name portion (`"204 nord" → "204 north"`), falling back to a full
+discard+enqueue re-render if the on-disk name doesn't match either the
+plain or `"{prefix} {name}"` shape (defensive — never guesses).
+
+**Known gap: reordering does not auto-renumber existing PNG filenames.**
+Dragging an element to a new tree position changes what number
+`compute_drawing_numbers` will assign it (and everyone after it in that
+kind) on the *next* render, but reordering itself has never triggered any
+re-render (`_on_tree_reordered` only rebuilds the canvas/tree and marks the
+*project* dirty, not the *render queue* dirty — same as before this
+feature). So immediately after a reorder, a Level's freshly-regenerated
+label can show a new number while its still-cached PNG filename (and
+`sections.json` `filepath`) keeps the old one, until the affected elements
+are actually re-rendered (Process all, or edit each one). This mirrors the
+pre-existing "reordering doesn't move objects in an already-open FreeCAD
+document" caveat elsewhere in this file — same root cause (numbers/positions
+are recomputed at render/macro time, not tracked as a live diff), same
+mitigation (re-run Process all after a reorder to resync).
+
+**Idempotent Level/Building lookup no longer uses Label matching.** Because
+a Level's `Label` can now carry a plan number that shifts across reorders,
+`_find_arch` (the old Label-based get-or-create used for Site/Building/Level,
+since `Arch.makeSite`/`makeBuilding`/`makeBuildingPart` don't accept a
+controllable internal object Name) was replaced by `_find_by_key`, matching
+a hidden `C2SKey` custom string property instead — stable regardless of what
+the Label displays. Keeping the old Label-matching would have meant every
+renumber-triggered relabel silently created a **duplicate** Level, orphaning
+whatever the user had traced inside the old one. `_find_by_label` (the old
+matching logic, kept as a fallback) adopts a pre-`C2SKey` document's existing
+objects in place on first encounter (setting their `C2SKey` then), so
+documents built by pre-v0.15.0 macro runs self-heal on the next run instead
+of duplicating. `_upsert_site`/`_upsert_building`/`_upsert_level` also now
+write metadata onto the Site/Building/Level objects — see "Metadata prefers
+existing BIM fields over custom ones" below.
+
+**Metadata prefers existing BIM fields over custom ones (v0.15.0, mapping
+corrected in v0.15.1).** `_set_str_props(obj, values)` sets each `values`
+entry onto whatever property with that name already exists on `obj`, and
+only creates a new `cloud2section`-namespaced custom `App::PropertyString`
+when nothing already fits — verified by inspecting a real generated
+`.FCStd`'s `Document.xml` (`Arch::Site`/`Arch::Building` carry a full IFC-
+mapped property set, not just `Label`/`Description`). Concretely:
+- **Site** gets the project **address** on its *native* fields:
+  `proj.project_street` → `Site.Address`; `proj.project_town` (e.g. `"8000
+  Zürich"`) → split by `_split_postal_city` into `Site.PostalCode` +
+  `Site.City` (the leading token is treated as a postal code only if it
+  contains a digit — `"Beta town"` must not split into postal code `"Beta"`
+  + city `"town"`). No custom Site properties are created for this data.
+- **Building** keeps `BuildingName` on its own *native* property (same name,
+  so `_set_str_props` finds and reuses it automatically — this was already
+  correct by coincidence before v0.15.1's audit). Everything else with no
+  Building-level equivalent (`ProjectCode`, `ProjectTitle`, `OwnerName`,
+  `OwnerAddress1`, `OwnerAddress2`, `PlanType`, `DrawnBy`, `DrawnDate`)
+  becomes a custom property, same as v0.15.0. `ProjectStreet`/`ProjectTown`
+  were custom Building properties in v0.15.0 — **removed** in v0.15.1 now
+  that the same data lives on Site's native fields instead, avoiding two
+  divergent copies.
+- All of this is still **write-only decoration, not a data source**: the
+  title block's `EditableTexts` are computed straight from `proj`/the
+  element's own name in Python at macro-generation time, exactly as before —
+  never read back from these BIM object properties. Renaming a Level's Label
+  or editing Site's Address by hand inside FreeCAD does **not** propagate
+  back into cloud2section or the title block; cloud2section (edit there,
+  then re-run the macro) remains the single source of truth — a deliberate
+  choice over FreeCAD-native expression binding, which would have made the
+  title block genuinely fragile across FreeCAD versions.
+
+## Building label uses the project code (v0.15.0)
+
+The Arch **Building** object's `Label` (FreeCAD model-tree display) is
+`proj.project_code` when set, falling back to the existing `layout.project`
+(the `proj.name`-derived string) when it's blank — so an untouched project
+keeps its current Building label unchanged. `project_code` (3 letters,
+uppercased in the GUI's Title Block dialog — `TitleBlockDialog`, not
+enforced at the TOML/CLI layer) is meant purely to keep the FreeCAD tree
+label short; it is not used anywhere in exported filenames.
+
+## Datum objects merged into one per element (v0.15.0)
+
+Each plan/facade/section's Datum A and Datum B — previously two separate
+`Part::Feature` objects (`<name> Datum A`, `<name> Datum B`) — are now ONE
+object, `<name> Datum`, via `_upsert_datum_pair`: a single `Part::Feature`
+whose `Shape` is a `Part.Compound` of **both** crosses (4 lines + 2 vertices
+total), saving one row per element in the FreeCAD tree. Both centre vertices
+remain independently snappable — required by the documented "Move Datum A →
+Rotate around Datum B" plan-to-section alignment workflow and the `|A-B|`
+separation invariant, both unchanged. `layout.py`'s `ElementLayout.datum_a`/
+`datum_b` dataclass fields are **unchanged**; only the FreeCAD-macro emission
+collapses them — DXF/IFC exporters still consume the two points separately.
+**Migration note**: re-running the new macro against a `.FCStd` built by an
+older macro version creates the new `<name> Datum` object but leaves the old
+`<name> Datum A`/`<name> Datum B` pair orphaned (stable-name lookup has no
+way to know they're superseded) — delete the old pair once, by hand, after
+upgrading.
 
 ## Background render queue (v0.10.0)
 
@@ -918,6 +1261,24 @@ re-rendered in the background so images are (mostly) ready at export time.
   the names the run covered (all, if no `--only`) and resumes the queue.
   Cloud add/remove/relink cancel+requeue; project close/open/new and
   `closeEvent` call `_bg_shutdown()` (full reset + shadow cleanup).
+  **`_run_launch_dirty` snapshot (v0.16.0, race-condition fix):** the UI
+  staying live during a foreground run means an edit can land *after* the
+  run's images were already computed from a `_save()`'d snapshot but
+  *before* `_on_proc_done` fires — e.g. changing a facade's per-cloud point
+  size mid-"Process all". The old `_on_proc_done` unconditionally cleared
+  every name the run covered from `_bg_dirty`, discarding that edit's own
+  re-render request even though the just-finished run never saw it (this
+  was the reported bug: "I changed the point size and it did not trigger a
+  recalculation… I had to export the macro to force it"). `_run_generate`
+  now snapshots `self._run_launch_dirty = set(self._bg_dirty)` right after
+  `self._save()` — i.e. exactly what's dirty as of the state that run can
+  possibly reflect — and `_on_proc_done` intersects that snapshot with the
+  run's own covered names (`only_names` from `self._proc.arguments()`, or
+  the whole snapshot if no `--only`) before subtracting from `_bg_dirty`/
+  `_bg_failed`. A mid-run edit to a name already in the snapshot still
+  correctly clears (the run *did* cover that state); a mid-run edit that
+  changes something *not* in the snapshot, or arrives after the snapshot was
+  taken, stays dirty and the queue picks it up on the next batch.
 - Orphan PNGs from renames/deletes stay on disk (harmless; `_merge_images`
   drops them from sections.json on the next run).
 - **Foreground Process also skips the macro (v0.13.0)**: `_run_generate`
@@ -1163,8 +1524,15 @@ Override fields differ by type (`FacadePropsWidget` branches on `sec_type`):
   → `overlay_section_cut(point_size=…)`. See "Facade vs section: which side is
   `w_front`?" above for what "front"/"behind" mean for sections.
 
+**All three types (Facades, Sections, Plans) show an "Include layout"
+checkbox** (v0.15.0, `QCheckBox`, in the overrides group), default
+unchecked — TOML: `include_layout`. This is the per-element opt-in that
+gates a TechDraw print page (see "Per-element opt-in and plan numbering"
+above); unrelated to render mode/depth and shown regardless of it.
+
 Neither type shows a **uniform Point size** field any more — every cloud
-renders at native size (1 px) by default. What both types *do* show, in the
+renders at the default splat size (`_DEFAULT_SURFACE_POINT_SIZE`, 2 px as of
+v0.16.0) unless overridden. What both types *do* show, in the
 "Render from" group **while render mode is surface**, is a **per-cloud**
 point-size spin (`_CloudRenderRow`, see "Per-cloud manual point-size override"
 above) — a manual nudge for one specific cloud that renders too sparse in that
@@ -1445,7 +1813,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.14.1** (pyproject.toml carries the same version — keep in sync)
+Current: **0.16.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin (v0.4.0)
 
@@ -1464,26 +1832,45 @@ sections at once multiplies that working set, which OOM-killed large clouds
 (225M points → ~15 GB/section × 4 workers ≫ RAM). Sequential bounds memory to one
 section's working set.
 
-**GUI "Process all" uses `--jobs 0` (auto, capped at 4); "Process selected" and
+**GUI "Process all" uses `--jobs 0` (auto, see below); "Process selected" and
 the background queue stay sequential (v0.13.7).** `_generate_all` (Process all,
 `Ctrl+R`) passes `["--jobs", "0"]` to `_run_generate` — the CLI's own
-conservative default, picked because "Process all" is the slow whole-project
+auto-sized default, picked because "Process all" is the slow whole-project
 run where parallelism pays off most (e.g. several facades each pulling in
 most of a large cloud). `_generate_selected` (Process selected,
 `Ctrl+Shift+R`) still calls `_run_generate(["--only", name])` with no `--jobs`
 — usually 1-2 items, where parallelism buys little. The background render
 queue (`_bg_spawn`) is untouched too — it's not time-constrained the way an
 interactive "Process all" click is, and batches items as they go dirty rather
-than all-at-once. If a project's clouds are too large for 4 concurrent
-workers' memory, there is no GUI control to lower this — only the CLI's own
+than all-at-once. If a project's clouds are too large for what `--jobs 0`
+auto-picks, there is no GUI control to lower this — only the CLI's own
 `--jobs N` gives an explicit worker count.
 
-`--jobs 0` = auto (fork pool, capped at 4), `--jobs N` = N workers — opt in only
-for small clouds or high-RAM machines. The parallel path uses a
-`ProcessPoolExecutor` with the **fork** start method so workers inherit the cloud
-copy-on-write via module globals (`_WORKER_CLOUD` / `_WORKER_COLORS`) — no pickling
-of the multi-GB arrays. Each worker writes its own PNG and returns a metadata
-dict; results are reassembled in definition order.
+`--jobs 0` = auto, `--jobs N` = N workers — opt in only for small clouds or
+high-RAM machines. The parallel path uses a `ProcessPoolExecutor` with the
+**fork** start method so workers inherit the cloud copy-on-write via module
+globals (`_WORKER_CLOUD` / `_WORKER_COLORS`) — no pickling of the multi-GB
+arrays. Each worker writes its own PNG and returns a metadata dict; results
+are reassembled in definition order.
+
+**`--jobs 0` sizes itself from both CPU cores and total RAM, not a flat
+cap (v0.16.0).** `_default_auto_jobs()` (`cli.py`) replaces the old flat
+`min(cpu_count, 4)`: it reads `MemTotal` from `/proc/meminfo`
+(`_total_ram_gb()`), reserves `_RAM_GB_RESERVED = 4` GB for the OS/other
+processes, and budgets `_RAM_GB_PER_JOB = 4` GB per worker — a deliberately
+rough per-job estimate (CLAUDE.md's own "Generation concurrency & memory"
+section above documents actual per-section memory as highly variable, from
+well under 1 GB to double digits depending on cloud size/density and
+`cell_size`) picked to keep a 32 GB machine (the documented minimum spec) at
+a sensible ~6-7 workers rather than the old flat 4, while scaling up
+further on a 64 GB "standard" spec machine. The result is
+`min(cpu_count, ram_jobs, _AUTO_JOBS_CEILING=16)`, floored at 1. When
+`/proc/meminfo` can't be read (non-Linux, or the file's unexpectedly
+missing/malformed), `_default_auto_jobs()` falls back to the old flat
+`min(cpu_count, 4)` — same behavior as before this existed. This is a rough
+sizing heuristic, not a memory guarantee: a project with unusually fine
+`cell_size` or very dense/large clouds can still exceed the per-job budget
+and should pass an explicit `--jobs N` instead of relying on `0`.
 
 `geometry.project_to_plane` computes `points @ axis - (origin @ axis)` directly
 instead of materialising a `points - origin` (N, 3) copy, saving several GB of

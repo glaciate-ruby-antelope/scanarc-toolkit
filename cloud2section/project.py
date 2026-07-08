@@ -15,6 +15,7 @@ n_voxel_layers = 64               # accumulation depth resolution
 # page_template entirely to skip page generation (default, fully backward compatible).
 # All fields below are edited via the GUI's File > Title block info dialog.
 page_template   = "template.svg"  # relative to this TOML; A3-landscape SVG w/ freecad:editable fields
+project_code    = "MYH"           # 3-letter code; short Building BIM object label + plan-number prefix
 project_title   = "My House"      # title-block "Project name" field (independent of `name` above)
 building_name   = "My House"      # title-block "Building name" field
 project_street  = "Bahnhofstrasse 1"
@@ -25,6 +26,7 @@ owner_address2  = "8001 Zürich"
 plan_type       = "Gebäudeaufnahme"  # one of PLAN_TYPES
 drawn_by        = "LC"
 drawn_date      = "07/07/2026"      # DD/MM/YYYY, freeform display string
+scale           = "1:100"           # one of SCALE_OPTIONS ("1:100", "1:50")
 
 # One or more aligned point clouds. Every render uses ALL clouds merged unless it
 # names a subset via `clouds = [...]`. The legacy single `las_file = "cloud.laz"`
@@ -42,6 +44,7 @@ name   = "nord"
 points = [[0.0, 0.0], [10.0, 0.0]]   # 2 XY picks from CloudCompare
 slab_depth  = 0.20                    # optional: override project default
 cell_size   = 0.005                   # optional: override project default
+include_layout = true                 # optional: give this facade a numbered TechDraw print page
 
 [[sections]]
 name   = "schnitt_A"
@@ -66,6 +69,10 @@ PLAN_TYPES = (
     "Gebäudeaufnahme", "Vorstudien", "Projektierung",
     "Ausschreibung", "Realisierung", "Bewirtschaftung",
 )
+
+# Print-page scale choices. First entry is the default. Drives both the
+# title-block "Scale" text and the DraftView's numeric Scale (1/N).
+SCALE_OPTIONS = ("1:100", "1:50")
 
 
 @dataclass
@@ -94,6 +101,10 @@ class SectionDef:
     w_back:      Optional[float] = None   # metres behind plane (into building/wall)
     clouds:      Optional[list[str]] = None  # render from these cloud names; None = all
     cloud_point_sizes: Optional[dict[str, int]] = None  # {cloud_name: pixels}; absent cloud = auto
+    # Opt-in: give this element its own TechDraw print page + a plan number
+    # (see freecad_macro.py "Print pages"). Default off -- not every element
+    # needs a printed layout.
+    include_layout: bool = False
 
 
 @dataclass
@@ -108,6 +119,7 @@ class PlanDef:
     point_size:  Optional[int] = None
     clouds:      Optional[list[str]] = None  # render from these cloud names; None = all
     cloud_point_sizes: Optional[dict[str, int]] = None  # {cloud_name: pixels}; absent cloud = auto
+    include_layout: bool = False
 
 
 @dataclass
@@ -125,6 +137,7 @@ class Project:
     point_size:     int = 1        # project-level default pixels per point
     padding:        float = 0.0    # extra absolute margin (m); on top of the 10% proportional margin
     page_template:   Optional[Path] = None   # SVG TechDraw title-block template, resolved absolute
+    project_code:    str = ""              # 3-letter code; short Building BIM object label
     project_street:  str = ""
     project_town:    str = ""
     owner_name:      str = ""
@@ -135,10 +148,54 @@ class Project:
     plan_type:       str = PLAN_TYPES[0]   # one of PLAN_TYPES; default "Gebäudeaufnahme"
     drawn_by:        str = ""
     drawn_date:      str = ""              # "DD/MM/YYYY", freeform display string
+    scale:           str = SCALE_OPTIONS[0]  # one of SCALE_OPTIONS; default "1:100"
 
     @property
     def cloud_names(self) -> list[str]:
         return [c.name for c in self.clouds]
+
+
+def compute_drawing_numbers(proj: "Project") -> dict[str, dict[str, int]]:
+    """Per-kind drawing numbers, in list order (= TOML/tree order).
+
+    Elements with `include_layout=True` get sequential numbers from the
+    kind's base (plans 100+, facades 200+, sections 300+) -- this half is
+    exactly `freecad_macro.py`'s pre-existing layout numbering, so a
+    consumer that only wants those numbers must filter on `include_layout`
+    itself (see `render_macro`) rather than assume every entry here is a
+    layout number.
+
+    Every other element (`include_layout=False`) gets a number from a
+    single shared 900+ range instead, walked in facade/section/plan order
+    (matching `cli.py`'s render-job order) -- distinct and stable per
+    element, but deliberately outside the 100/200/300 sequences so it can
+    never collide with or shift a "real" layout number. This half exists so
+    every rendered PNG gets a numbered filename, not just the ones with a
+    printed page.
+
+    Numbers are computed fresh every call, never persisted, so reordering
+    or adding/removing elements is reflected on the next render/macro run
+    with no migration step -- same property the old layout-only numbering
+    already had.
+
+    Returns `{"plan": {name: number}, "facade": {...}, "section": {...}}`.
+    """
+    kind_items = {"plan": proj.plans, "facade": proj.facades, "section": proj.sections}
+    numbers: dict[str, dict[str, int]] = {"plan": {}, "facade": {}, "section": {}}
+    bases = {"plan": 100, "facade": 200, "section": 300}
+    for kind, items in kind_items.items():
+        n = bases[kind]
+        for it in items:
+            if it.include_layout:
+                numbers[kind][it.name] = n
+                n += 1
+    shelf = 900
+    for kind in ("facade", "section", "plan"):
+        for it in kind_items[kind]:
+            if not it.include_layout:
+                numbers[kind][it.name] = shelf
+                shelf += 1
+    return numbers
 
 
 def load_project(toml_path: Path) -> Project:
@@ -213,6 +270,7 @@ def load_project(toml_path: Path) -> Project:
             w_back=s.get("w_back"),
             clouds=parse_clouds_field(s, f"Section '{s['name']}'"),
             cloud_point_sizes=parse_cloud_point_sizes(s, f"Section '{s['name']}'"),
+            include_layout=bool(s.get("include_layout", False)),
         )
 
     def parse_plan(p: dict) -> PlanDef:
@@ -231,6 +289,7 @@ def load_project(toml_path: Path) -> Project:
             point_size=p.get("point_size"),
             clouds=parse_clouds_field(p, f"Plan '{p['name']}'"),
             cloud_point_sizes=parse_cloud_point_sizes(p, f"Plan '{p['name']}'"),
+            include_layout=bool(p.get("include_layout", False)),
         )
 
     # ── Clouds: new [[clouds]] list, or legacy single las_file ────────────────
@@ -288,6 +347,7 @@ def load_project(toml_path: Path) -> Project:
         point_size=int(proj.get("point_size", 1)),
         padding=float(proj.get("padding", 0.0)),
         page_template=(base / proj["page_template"]).resolve() if proj.get("page_template") else None,
+        project_code=proj.get("project_code", ""),
         project_street=proj.get("project_street", ""),
         project_town=proj.get("project_town", ""),
         owner_name=proj.get("owner_name", ""),
@@ -298,4 +358,5 @@ def load_project(toml_path: Path) -> Project:
         plan_type=proj.get("plan_type", PLAN_TYPES[0]),
         drawn_by=proj.get("drawn_by", ""),
         drawn_date=proj.get("drawn_date", ""),
+        scale=proj.get("scale", SCALE_OPTIONS[0]),
     )

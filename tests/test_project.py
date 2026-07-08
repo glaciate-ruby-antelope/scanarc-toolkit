@@ -2,7 +2,9 @@
 
 import pytest
 
-from cloud2section.project import load_project
+from cloud2section.project import (
+    PlanDef, Project, SectionDef, compute_drawing_numbers, load_project,
+)
 
 
 def _write(tmp_path, body: str):
@@ -216,3 +218,63 @@ path = "a.laz"
 name = "f"
 points = [[0.0, 0.0]]
 """))
+
+
+# ── compute_drawing_numbers ─────────────────────────────────────────────────
+
+def _proj(facades=(), sections=(), plans=()):
+    return Project(
+        name="P", clouds=[], output_dir=None,
+        cell_size=0.005, slab_depth=0.3, n_voxel_layers=64,
+        facades=list(facades), sections=list(sections), plans=list(plans),
+    )
+
+
+def _sec(name, included):
+    return SectionDef(name=name, points=[[0.0, 0.0], [1.0, 0.0]], include_layout=included)
+
+
+def _plan(name, included):
+    return PlanDef(name=name, z_bottom=0.0, z_top=1.0, include_layout=included)
+
+
+def test_included_elements_get_sequential_100_200_300():
+    proj = _proj(
+        facades=[_sec("f1", True), _sec("f2", True)],
+        sections=[_sec("s1", True)],
+        plans=[_plan("p1", True)],
+    )
+    numbers = compute_drawing_numbers(proj)
+    assert numbers["plan"]["p1"] == 100
+    assert numbers["facade"]["f1"] == 200 and numbers["facade"]["f2"] == 201
+    assert numbers["section"]["s1"] == 300
+
+
+def test_excluded_elements_share_a_900_range_in_render_order():
+    proj = _proj(
+        facades=[_sec("f1", False), _sec("f2", True)],
+        sections=[_sec("s1", False)],
+        plans=[_plan("p1", False)],
+    )
+    numbers = compute_drawing_numbers(proj)
+    assert numbers["facade"]["f2"] == 200          # included, unaffected by excluded siblings
+    # 900+ range walked in facade -> section -> plan order (cli.py's job order)
+    assert numbers["facade"]["f1"] == 900
+    assert numbers["section"]["s1"] == 901
+    assert numbers["plan"]["p1"] == 902
+
+
+def test_excluded_numbers_never_collide_with_included_ranges():
+    proj = _proj(
+        facades=[_sec(f"f{i}", True) for i in range(5)] + [_sec("fx", False)],
+    )
+    numbers = compute_drawing_numbers(proj)
+    assert numbers["facade"]["fx"] == 900
+    assert set(numbers["facade"].values()) == {200, 201, 202, 203, 204, 900}
+
+
+def test_reorder_changes_numbers_deterministically():
+    proj_a = _proj(facades=[_sec("f1", True), _sec("f2", True)])
+    proj_b = _proj(facades=[_sec("f2", True), _sec("f1", True)])   # reordered
+    assert compute_drawing_numbers(proj_a)["facade"] == {"f1": 200, "f2": 201}
+    assert compute_drawing_numbers(proj_b)["facade"] == {"f2": 200, "f1": 201}

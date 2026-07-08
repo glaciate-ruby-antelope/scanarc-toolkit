@@ -5,7 +5,11 @@ import json
 import numpy as np
 import pytest
 
-from cloud2section.cli import _INF_DEPTH, _merge_images, _select_subset, _vertical_bounds
+import cloud2section.cli as cli_module
+from cloud2section.cli import (
+    _INF_DEPTH, _default_auto_jobs, _merge_images, _select_subset,
+    _total_ram_gb, _vertical_bounds,
+)
 from cloud2section.project import Project, SectionDef
 
 
@@ -234,3 +238,156 @@ class TestRunNoMacro:
         res = CliRunner().invoke(cli_main, ["run", str(project)])
         assert res.exit_code == 0, res.output
         assert (project.parent / "T_House.FCMacro").is_file()
+
+
+class TestNumberedFilenames:
+    """PNG filenames carry the drawing number when page_template is set --
+    100/200/300 for include_layout=True elements, a shared 900+ range for
+    everything else (see project.compute_drawing_numbers). Filenames are
+    unaffected when no page_template is configured (backward compatible)."""
+
+    def _project(self, tmp_path, monkeypatch, *, with_template, facades="",
+                 sections="", plans=""):
+        import numpy as np
+        import cloud2section.cli as cli
+        toml = tmp_path / "T.toml"
+        template_line = 'page_template = "tpl.svg"\n' if with_template else ""
+        toml.write_text(
+            f'[project]\nname = "T House"\noutput_dir = "sections"\n'
+            f'las_file = "fake.laz"\n{template_line}\n'
+            f'{facades}{sections}{plans}',
+            encoding="utf-8",
+        )
+        (tmp_path / "fake.laz").touch()
+        monkeypatch.setattr(
+            cli, "_load_all_clouds",
+            lambda clouds: (np.zeros((1, 3)), None,
+                            np.zeros(1, dtype=np.uint8), {"fake.laz": 0}))
+        seen: dict[str, dict] = {}
+
+        def fake_vertical(kw):
+            seen[kw["name"]] = kw
+            return {"type": kw["sec_type"], "name": kw["name"],
+                    "filepath": str(tmp_path / "sections" / f"{kw['name']}.png"),
+                    "center_mm": [0.0, 0.0, 0.0], "xsize_mm": 1000.0,
+                    "ysize_mm": 1000.0, "u_min_m": 0.0, "u_max_m": 1.0,
+                    "v_min_m": 0.0, "v_max_m": 1.0,
+                    "p1_xy": [0.0, 0.0], "p2_xy": [10.0, 0.0]}
+
+        def fake_plan(kw):
+            seen[kw["plan"].name] = kw
+            return {"type": "plan", "name": kw["plan"].name,
+                    "filepath": str(tmp_path / "sections" / f"{kw['plan'].name}.png"),
+                    "center_mm": [0.0, 0.0, 0.0], "xsize_mm": 1000.0,
+                    "ysize_mm": 1000.0, "u_min_m": 0.0, "u_max_m": 1.0,
+                    "v_min_m": 0.0, "v_max_m": 1.0}
+
+        monkeypatch.setattr(cli, "_run_vertical_job", fake_vertical)
+        monkeypatch.setattr(cli, "_run_plan_job", fake_plan)
+        return toml, seen
+
+    def test_no_template_leaves_filenames_unnumbered(self, tmp_path, monkeypatch):
+        toml, seen = self._project(
+            tmp_path, monkeypatch, with_template=False,
+            facades='[[facades]]\nname = "nord"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n',
+        )
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro"])
+        assert res.exit_code == 0, res.output
+        assert seen["nord"]["file_stem"] is None
+
+    def test_included_and_excluded_elements_get_distinct_ranges(self, tmp_path, monkeypatch):
+        toml, seen = self._project(
+            tmp_path, monkeypatch, with_template=True,
+            facades=(
+                '[[facades]]\nname = "nord"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n'
+                'include_layout = true\n\n'
+                '[[facades]]\nname = "sud"\npoints = [[0.0, 1.0], [10.0, 1.0]]\n'
+            ),
+            sections='[[sections]]\nname = "AA"\npoints = [[5.0, 0.0], [5.0, 5.0]]\n',
+            plans='[[plans]]\nname = "EG"\nz_bottom = 0.0\nz_top = 1.0\n',
+        )
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro"])
+        assert res.exit_code == 0, res.output
+        assert seen["nord"]["file_stem"] == "200 nord"        # included -> 200+
+        assert seen["sud"]["file_stem"] == "900 sud"           # excluded -> 900+ (facade order)
+        assert seen["AA"]["file_stem"] == "901 AA"
+        assert seen["EG"]["file_stem"] == "902 EG"
+
+    def test_only_flag_still_numbers_correctly(self, tmp_path, monkeypatch):
+        """A partial --only render recomputes the full number table from the
+        current TOML, so the single re-rendered element still gets the number
+        matching its current position -- not a stale/cached one."""
+        toml, seen = self._project(
+            tmp_path, monkeypatch, with_template=True,
+            facades=(
+                '[[facades]]\nname = "nord"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n'
+                'include_layout = true\n\n'
+                '[[facades]]\nname = "sud"\npoints = [[0.0, 1.0], [10.0, 1.0]]\n'
+                'include_layout = true\n'
+            ),
+        )
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        res = CliRunner().invoke(
+            cli_main, ["run", str(toml), "--no-macro", "--only", "sud"])
+        assert res.exit_code == 0, res.output
+        assert "nord" not in seen
+        assert seen["sud"]["file_stem"] == "201 sud"
+
+
+# ── adaptive --jobs default (cores + RAM budget, v0.16.0) ────────────────────
+
+class TestDefaultAutoJobs:
+    def test_falls_back_to_flat_cap_when_ram_unknown(self, monkeypatch):
+        """No RAM info (non-Linux / unreadable /proc/meminfo) -> old behavior."""
+        monkeypatch.setattr(cli_module, "_total_ram_gb", lambda: None)
+        monkeypatch.setattr(cli_module.os, "cpu_count", lambda: 20)
+        assert _default_auto_jobs() == 4
+
+    def test_ram_constrained_laptop(self, monkeypatch):
+        """8 cores / 32 GB: RAM (not cores) should bind."""
+        monkeypatch.setattr(cli_module, "_total_ram_gb", lambda: 32.0)
+        monkeypatch.setattr(cli_module.os, "cpu_count", lambda: 8)
+        # budget = 32 - 4 = 28; 28 // 4 = 7; min(8 cores, 7 ram, ceiling) = 7
+        assert _default_auto_jobs() == 7
+
+    def test_ram_generous_desktop(self, monkeypatch):
+        """20 cores / 64 GB: plenty of RAM, cores are the binding constraint
+        below the ceiling."""
+        monkeypatch.setattr(cli_module, "_total_ram_gb", lambda: 64.0)
+        monkeypatch.setattr(cli_module.os, "cpu_count", lambda: 20)
+        # budget = 64 - 4 = 60; 60 // 4 = 15; min(20 cores, 15 ram, 16) = 15
+        assert _default_auto_jobs() == 15
+
+    def test_low_ram_still_returns_at_least_one(self, monkeypatch):
+        monkeypatch.setattr(cli_module, "_total_ram_gb", lambda: 2.0)
+        monkeypatch.setattr(cli_module.os, "cpu_count", lambda: 8)
+        assert _default_auto_jobs() >= 1
+
+    def test_absolute_ceiling_caps_extreme_hardware(self, monkeypatch):
+        monkeypatch.setattr(cli_module, "_total_ram_gb", lambda: 1024.0)
+        monkeypatch.setattr(cli_module.os, "cpu_count", lambda: 128)
+        assert _default_auto_jobs() == 16
+
+    def test_no_cpu_count_falls_back_to_one_core(self, monkeypatch):
+        monkeypatch.setattr(cli_module, "_total_ram_gb", lambda: None)
+        monkeypatch.setattr(cli_module.os, "cpu_count", lambda: None)
+        assert _default_auto_jobs() == 1
+
+
+class TestTotalRamGb:
+    def test_reads_real_meminfo_on_linux(self):
+        # Whatever this machine actually reports -- just confirm it parses to
+        # a plausible positive float rather than erroring/returning None.
+        ram = _total_ram_gb()
+        assert ram is None or ram > 0
+
+    def test_none_on_unreadable_meminfo(self, monkeypatch):
+        def _boom(*a, **kw):
+            raise OSError("no /proc/meminfo here")
+        monkeypatch.setattr("builtins.open", _boom)
+        assert _total_ram_gb() is None

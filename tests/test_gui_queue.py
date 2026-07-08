@@ -192,6 +192,25 @@ def test_rename_patches_metadata_without_rerender(win):
     assert entry["center_mm"] == [1.0, 2.0, 3.0]
 
 
+def test_rename_preserves_numbered_filename_prefix(win):
+    """When page_template numbering is on, the on-disk PNG is named
+    "<number> <name>.png" (see cli.py). A pure rename must keep that same
+    number -- only the name portion changes -- not drop the prefix or
+    require a full re-render."""
+    old_png = _write_facade_sections_json(win, "204 nord", extra={"name": "nord"})
+    win._populate_tree()
+
+    win._rename_item("facade", 0, "north")
+
+    assert "nord" not in win._bg_dirty and "north" not in win._bg_dirty
+    assert not old_png.exists()
+    new_png = win._output_dir() / "204 north.png"
+    assert new_png.is_file()
+    entry = json.loads((win._output_dir() / "sections.json").read_text())["images"][0]
+    assert entry["name"] == "north"
+    assert entry["filepath"] == str(new_png.resolve())
+
+
 def test_rename_falls_back_when_png_missing(win):
     """No valid cached PNG to preserve -- fall back to the normal
     discard+enqueue re-render, same as before this optimization existed."""
@@ -250,9 +269,14 @@ def test_shutdown_clears_everything_and_shadow(win):
 
 
 # ── foreground run clears dirty for what it rendered ─────────────────────────
+# _run_launch_dirty is the snapshot _run_generate takes right after _save(),
+# i.e. "what's dirty as of the state this run will actually render." Tests
+# set it explicitly to simulate that snapshot without going through the full
+# _run_generate flow (subprocess launch, _save(), etc.).
 
 def test_foreground_done_clears_only_names(win):
     win._bg_dirty = {"nord", "sud"}
+    win._run_launch_dirty = {"nord", "sud"}   # both were dirty at launch
 
     class FakeProc:
         def arguments(self):
@@ -263,23 +287,88 @@ def test_foreground_done_clears_only_names(win):
             return QProcess.ProcessState.Running   # blocks the bg resume
 
     win._proc = FakeProc()
-    win._on_proc_done(0, None)
-    assert win._bg_dirty == {"sud"}
-    win._proc = None
+    try:
+        win._on_proc_done(0, None)
+        assert win._bg_dirty == {"sud"}
+    finally:
+        win._proc = None
 
 
 def test_foreground_done_all_clears_everything(win):
     win._bg_dirty = {"nord", "sud"}
     win._bg_failed = {"nord"}
+    win._run_launch_dirty = {"nord", "sud"}   # both were dirty at launch
 
     class FakeProc:
         def arguments(self):
             return ["-m", "cloud2section", "run", "x.toml"]
 
     win._proc = FakeProc()
-    win._on_proc_done(0, None)
-    assert win._bg_dirty == set() and win._bg_failed == set()
-    win._proc = None
+    try:
+        win._on_proc_done(0, None)
+        # _bg_dirty ends up empty, so _on_proc_done's own _bg_maybe_start()
+        # call is a no-op (guarded by `if self._bg_dirty:`) -- FakeProc is
+        # never asked for .state(), unlike the "still dirty" tests above/below.
+        assert win._bg_dirty == set() and win._bg_failed == set()
+    finally:
+        win._proc = None
+
+
+def test_foreground_done_keeps_edit_made_during_the_run_dirty(win):
+    """Regression test: editing an element (e.g. its point size) WHILE a full
+    "Process all" run is already in flight must not have its dirty flag wiped
+    when that run completes -- the run's output can't possibly reflect an
+    edit made after it launched. Before the fix, _on_proc_done unconditionally
+    cleared _bg_dirty for a no-"--only" run, silently losing that edit: it
+    stayed marked dirty only until the run finished, then was cleared as if
+    it had been rendered, and the background queue never picked it up.
+
+    _on_proc_done resumes the background queue itself once it's done (calls
+    _bg_maybe_start()), which -- since the fixture has a real toml_path/cloud
+    and _bg_spawn stubbed -- immediately moves any still-dirty, still-valid
+    name from _bg_dirty into _bg_inflight. So "not lost" means "still dirty
+    OR now in flight", not "still literally in _bg_dirty"."""
+    win._run_launch_dirty = {"nord"}          # only "nord" was dirty at launch
+    win._bg_dirty = {"nord", "sud"}           # "sud" got edited mid-run
+
+    class FakeProc:
+        def arguments(self):
+            return ["-m", "cloud2section", "run", "x.toml"]   # full run, no --only
+
+        def state(self):
+            from PyQt6.QtCore import QProcess
+            return QProcess.ProcessState.NotRunning   # this proc just finished
+
+    win._proc = FakeProc()
+    try:
+        win._on_proc_done(0, None)
+        assert "nord" not in win._bg_dirty and "nord" not in win._bg_inflight
+        assert "sud" in (win._bg_dirty | win._bg_inflight)
+    finally:
+        win._proc = None
+
+
+def test_foreground_done_only_run_keeps_unrelated_mid_run_edit_dirty(win):
+    """Same race, but for a --only run: editing a DIFFERENT element while a
+    --only render for one element is in flight must not clear the other
+    element's dirty flag either."""
+    win._run_launch_dirty = {"nord"}
+    win._bg_dirty = {"nord", "sud"}   # "sud" edited mid-run, unrelated to --only nord
+
+    class FakeProc:
+        def arguments(self):
+            return ["-m", "cloud2section", "run", "x.toml", "--only", "nord"]
+
+        def state(self):
+            from PyQt6.QtCore import QProcess
+            return QProcess.ProcessState.Running   # blocks the bg resume
+
+    win._proc = FakeProc()
+    try:
+        win._on_proc_done(0, None)
+        assert win._bg_dirty == {"sud"}
+    finally:
+        win._proc = None
 
 
 # ── drawing enqueues ─────────────────────────────────────────────────────────
