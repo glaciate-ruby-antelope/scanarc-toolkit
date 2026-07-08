@@ -25,6 +25,7 @@
 import json
 import os
 import Part
+import Draft
 import FreeCAD
 try:
     import FreeCADGui
@@ -68,6 +69,18 @@ def _find_by_label(label):
     is then set) instead of duplicated."""
     for o in doc.Objects:
         if getattr(o, "Label", None) == label and hasattr(o, "IfcType"):
+            return o
+    return None
+
+
+def _find_by_key_any(key):
+    """Like _find_by_key, but for non-Arch objects (e.g. Draft::Text section
+    tags) that carry no IfcType -- matches purely on the C2SKey custom
+    property. Draft.make_text/Draft.make_wire don't accept a controllable
+    internal object Name either, same problem _find_by_key solves for
+    Arch.makeSite/makeBuilding/makeBuildingPart."""
+    for o in doc.Objects:
+        if getattr(o, "C2SKey", None) == key:
             return o
     return None
 
@@ -257,6 +270,43 @@ def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
     return obj
 
 
+def _upsert_text(key, label, text, x, y, z, tag_h=200.0):
+    """Get-or-create a Draft::Text letter tag, keyed by C2SKey (Draft.make_text
+    doesn't accept a controllable internal object Name, same reason
+    _upsert_site/_upsert_building/_upsert_level use C2SKey instead of Name).
+    Used for the section-line letter tags placed on a floor plan's "To print"
+    content -- TechDraw::DrawViewDraft renders Draft::Text specially (its
+    FontSize property controls the printed size), unlike plain Part shapes.
+
+    Placement is exactly (x, y, z) -- no Justification override, no
+    compensating shift. An earlier version tried both (Justification='Center'
+    plus dropping y by half the text height) to correct for Draft::Text's
+    default bottom-left anchor, but a real .FCStd where a user had manually
+    corrected this version's auto-placed tags to their preferred final
+    position showed no Justification property on those objects at all -- the
+    default anchor, used as-is, is what the accepted result was built from.
+    _SECTION_TAG_PERP_MM/_SECTION_TAG_INWARD_MM (see their definition) already
+    account for that anchor, fit directly from that same file."""
+    obj = _find_by_key_any(key)
+    if obj is None:
+        # Positional/keyword name for the placement point has drifted across
+        # FreeCAD versions (e.g. a "point" kwarg some builds reject outright
+        # with a TypeError) -- sidestep that entirely by creating at the
+        # default origin and setting Placement ourselves right after, the
+        # same statement the update branch below already uses.
+        obj = Draft.make_text([text])
+        _adopt_key(obj, key)
+    obj.Text = [text]
+    obj.Placement = FreeCAD.Placement(FreeCAD.Vector(x, y, z), FreeCAD.Rotation())
+    obj.Label = label
+    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
+        try:
+            obj.ViewObject.FontSize = tag_h
+        except Exception:
+            pass
+    return obj
+
+
 def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm=640.0):
     """Both datum crosses (Datum A + Datum B) as ONE object -- two black crosses
     (each one horizontal + one vertical line through its centre), each with its
@@ -314,7 +364,7 @@ def _upsert_page(name, label, template_path, editable_texts):
     return page
 
 
-def _upsert_draft_view(name, page, source_group, scale):
+def _upsert_draft_view(name, page, source_group, scale, line_width):
     """Live view of the element's (initially empty) "To print" group on its
     TechDraw page, at the default print scale. The user's own hand-drafted
     content, filed into that group afterward, then shows up on the page
@@ -326,22 +376,45 @@ def _upsert_draft_view(name, page, source_group, scale):
     view object was created but left with Source empty and off the page,
     stranded at the document root instead of nested under it.
 
-    X is nudged left of centre by half the title block's ~6cm width (it sits
-    on the page's right edge, rotated), so the drawing reads as centred in
-    the remaining (negative) space rather than centred on the full page --
-    vertical (Y) needs no such adjustment, the title block doesn't affect it."""
+    X/Y are absolute page coordinates from the page's bottom-left corner (an
+    A3-landscape TechDraw page is 420x297 mm) -- NOT page-centre-relative, as
+    an earlier version (X=-30.0) incorrectly assumed; that put the view's
+    centre almost exactly on the page's *left edge* instead of 3 cm left of
+    page centre, since -30 is barely off X=0. X=180.0 is page-centre (210)
+    minus 3 cm, leaving room for the ~6 cm title block on the page's right
+    edge; Y=150.0 is (deliberately rounded from) the page's vertical centre
+    (148.5), which the title block doesn't affect.
+
+    X/Y are set AFTER page.addView(view), not before -- page.addView() on a
+    freshly created view re-centres it on the page itself (TechDraw's own
+    auto-placement for a view with no prior position), which was silently
+    clobbering whatever X/Y had just been assigned. That's why an explicit
+    X=180.0 was still showing up at the page's true centre (21 cm, i.e.
+    exactly half the 420 mm page width) instead of 18 cm: addView's own
+    auto-centre was the last write, not this function's.
+
+    LineWidth/FontSize are set in their own try -- kept separate from the
+    Source/Scale/addView try above so a property glitch here can never again
+    skip that essential wiring (the exact failure mode of the Source-as-list
+    bug this docstring already warns about)."""
     view = doc.getObject(name)
     try:
         if view is None:
             view = doc.addObject("TechDraw::DrawViewDraft", name)
         view.Source = source_group
         view.Scale = scale
-        view.X = -30.0
         if page is not None and view not in getattr(page, "Views", []):
             page.addView(view)
+        view.X = 180.0
+        view.Y = 150.0
     except Exception as exc:
         FreeCAD.Console.PrintError(
             f"[cloud2section] Could not add print view {name}: {exc}\n")
+    try:
+        view.LineWidth = line_width
+        view.FontSize = 8.00
+    except Exception:
+        pass
     return view
 
 

@@ -91,6 +91,10 @@ class ElementLayout:
     # DXF export.  (0, 0) for plans (they already sit at real-world XY).
     anchor_x: float = 0.0
     anchor_y: float = 0.0
+    # Real-world P1/P2 picks (mm, same frame plans sit in), used to mark where
+    # a facade/section's cut crosses a floor plan.  None for plans.
+    p1_xy_mm: tuple[float, float] | None = None
+    p2_xy_mm: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -244,6 +248,7 @@ def compute_layout(meta: dict) -> Layout:
             da_x, da_y = p1x, p1y
             db_x, db_y = p2x, p2y
             section_line = None
+            p1_xy_mm = p2_xy_mm = None
         else:
             e     = next(vert_iter)   # same order as `verticals` == images order
             fp1_x = e["fp1_x"]
@@ -268,6 +273,8 @@ def compute_layout(meta: dict) -> Layout:
                 z=_Z_FLAT_MM, color=(0.0, 0.0, 0.0), width=3.0,
             )
             anchor_x, anchor_y = fp1_x, image_zero
+            p1_xy_mm = (item["p1_xy"][0] * 1000, item["p1_xy"][1] * 1000)
+            p2_xy_mm = (item["p2_xy"][0] * 1000, item["p2_xy"][1] * 1000)
 
         elements.append(ElementLayout(
             name=name, kind=item["type"],
@@ -281,6 +288,7 @@ def compute_layout(meta: dict) -> Layout:
                                cx=db_x, cy=db_y, cz=_Z_FLAT_MM),
             section_line=section_line,
             anchor_x=anchor_x, anchor_y=anchor_y,
+            p1_xy_mm=p1_xy_mm, p2_xy_mm=p2_xy_mm,
         ))
 
     z0_line = None

@@ -54,6 +54,8 @@ Workflow — align a plan Level to a facade/section:
   4. The plan copy lands exactly aligned to that section's plane.
 """
 
+import math
+import re
 from pathlib import Path
 
 from PIL import Image
@@ -62,7 +64,7 @@ from PIL import Image
 # layout.py so the DXF/IFC exporters share it; the constants are re-exported
 # here for back-compat.
 from .layout import (          # noqa: F401  (re-exports)
-    _Z_FLAT_MM, _CROSS_OFFSET_MM, _GAP_BETWEEN_MM, _GAP_PLAN_MM,
+    _Z_FLAT_MM, _Z_LINE_LIFT_MM, _CROSS_OFFSET_MM, _GAP_BETWEEN_MM, _GAP_PLAN_MM,
     _DATUM_ARM_MM, _REF_SIZE_MM, _MIN_SCALE,
     _ident, Layout, load_layout,
 )
@@ -86,6 +88,143 @@ _CAD_DECODE_BUDGET = 96 * 1024 * 1024
 # that estimation logic was removed in v0.15.1. This is the fallback used
 # only when proj is None / proj.scale is unset (matches SCALE_OPTIONS[0]).
 _DEFAULT_SCALE = "1:100"
+
+# Printed line thickness for a plan's "To print" DraftView (TechDraw's own
+# LineWidth property, mm) -- coarser at the larger 1:50 scale so lines don't
+# read as too thin once actually plotted at that size.
+_DRAFT_LINE_WIDTH_BY_SCALE = {"1:100": 0.05, "1:50": 0.1}
+_DEFAULT_DRAFT_LINE_WIDTH = 0.05
+
+# Section-line markers on a floor plan's "To print" layout (see "Section-line
+# markers on floor plans" below): a short 1 m stub at each end of a
+# section's P1->P2 pick (not the full line -- that would run across the whole
+# plan), tagged with that section's letter (e.g. "A") near the tick's outer
+# end, offset toward the side the section faces (perpendicular to the tick)
+# with a small pull back in along the tick toward the other end. A name with
+# no trailing "<letter> - <letter>" gets the tick marks but no letter tag.
+# Facades never get any of this (only sections cut through a plan in a way
+# worth calling out on it).
+#
+# _SECTION_TAG_PERP_MM / _SECTION_TAG_INWARD_MM were fit (not guessed) from a
+# real project: a user manually nudged an earlier version's auto-placed tags
+# to their preferred final position in FreeCAD, and that .FCStd's raw
+# Placement values were read back and compared against each tag's own tick
+# endpoint. Across 6 tags (3 sections x 2 ends) the perpendicular component
+# (toward the section's facing side, same axis/sign as the canvas direction
+# triangle) averaged ~160 mm; a smaller, consistent pull back along the tick
+# toward its *other* end averaged ~80-110 mm -- i.e. the tag sits a little
+# inside the tick's own span, not beyond its outer tip. Both are averages
+# over hand-placed (not measured) positions, so treat them as a good
+# starting point, not a guarantee of an exact match -- see CLAUDE.md for the
+# per-point spread this was fit from, and for the follow-up rounds that
+# raised _INWARD (80 -> 110 -> 140 -> 170) and _HALFWIDTH (added at 70, then
+# -> 140 -> 210) against further visual feedback on the same real project.
+_SECTION_TICK_LEN_MM = 1000.0
+_SECTION_TAG_PERP_MM = 160.0
+_SECTION_TAG_INWARD_MM = 170.0
+# Draft::Text grows left-to-right from its (default, unmodified) insertion
+# point. When the perpendicular offset above places that point to the *left*
+# of the tick (perp_hat's X component negative), the glyph then grows back
+# toward the tick, eating into the clearance _SECTION_TAG_PERP_MM was meant
+# to provide -- reported as a tag reading "too close to the line" on that
+# specific side while the opposite side (perp_hat pointing right, glyph
+# growing further away) looked fine. _SECTION_TAG_HALFWIDTH_MM is added as
+# extra clearance only in that case (see _section_marker_lines) -- roughly
+# half a single capital letter's advance width at _SECTION_TAG_HEIGHT_MM.
+_SECTION_TAG_HALFWIDTH_MM = 210.0
+# 3D-view-only text height (unrelated to the printed size, which is governed
+# entirely by DrawViewDraft.FontSize -- see _upsert_draft_view).
+_SECTION_TAG_HEIGHT_MM = 200.0
+_SECTION_LETTER_RE = re.compile(r"([A-Za-z])\s*-\s*\1\s*$")
+
+
+def _section_letter(name: str) -> str | None:
+    """The trailing "A" of a "... A - A"-style element name, or None if the
+    name doesn't end that way (see _SECTION_LETTER_RE)."""
+    m = _SECTION_LETTER_RE.search(name.strip())
+    return m.group(1) if m else None
+
+
+def _section_marker_lines(plan, elements, toprint_var: str) -> list[str]:
+    """Code lines that mark, on one floor plan's "To print" content, where
+    every section's cut crosses it (facades are excluded -- only a section
+    actually cuts through a plan in a way worth calling out on it): a 1 m
+    tick at each end of that element's real-world P1->P2 pick (not the full
+    line -- it would run across the whole plan) plus, when the name ends
+    "... A - A"-style, that letter tagged in line with the tick, just beyond
+    its outer end (the true pick point) -- not offset to either side.
+    Recomputed fresh from the current element name every macro run, so a
+    renamed section's letter (or its disappearance) is always up to date.
+
+    Ticks/tags sit above the plan's own opaque image plane in Z (same
+    `_Z_LINE_LIFT_MM` trick as the shared Z0 Level line) -- otherwise, unlike
+    the Band-2 datums/section lines (which never overlap an image), these
+    markers are drawn directly on top of the plan image itself and would
+    render hidden underneath it.
+    """
+    out: list[str] = []
+    plan_base = _ident(plan.name)
+    z = _Z_FLAT_MM + _Z_LINE_LIFT_MM
+    for el in elements:
+        if el.kind != "section" or el.p1_xy_mm is None:
+            continue
+        sec_base = _ident(el.name)
+        x1, y1 = el.p1_xy_mm
+        x2, y2 = el.p2_xy_mm
+        dx, dy = x2 - x1, y2 - y1
+        length = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / length, dy / length
+        # Facing direction = -n_hat. geometry.define_vertical_plane's n_hat =
+        # (u_hat[1], -u_hat[0]) is the outward/camera (+w) side; a section is
+        # actually looking the other way (see CLAUDE.md "Facade vs section:
+        # which side is w_front?" -- same -n convention the canvas direction
+        # triangle uses). Confirmed against the real project this offset was
+        # fit from: this axis and sign matched the user's own accepted tag
+        # placement at all 3 sections tested.
+        fx, fy = -uy, ux
+        t1x = x1 + ux * _SECTION_TICK_LEN_MM
+        t1y = y1 + uy * _SECTION_TICK_LEN_MM
+        t2x = x2 - ux * _SECTION_TICK_LEN_MM
+        t2y = y2 - uy * _SECTION_TICK_LEN_MM
+        out.append(
+            f"_nest({toprint_var}, _upsert_line("
+            f"{repr(plan_base + sec_base + 'TickP1')}, {repr(el.name + ' Section Tick P1')}, "
+            f"{x1:.3f}, {y1:.3f}, {t1x:.3f}, {t1y:.3f}, {z:.1f}))"
+        )
+        out.append(
+            f"_nest({toprint_var}, _upsert_line("
+            f"{repr(plan_base + sec_base + 'TickP2')}, {repr(el.name + ' Section Tick P2')}, "
+            f"{x2:.3f}, {y2:.3f}, {t2x:.3f}, {t2y:.3f}, {z:.1f}))"
+        )
+        letter = _section_letter(el.name)
+        if letter is not None:
+            # Perpendicular offset toward the facing side (_SECTION_TAG_PERP_MM),
+            # plus a small pull back in along the tick toward the *other* end
+            # (_SECTION_TAG_INWARD_MM) -- both fit from a real user-corrected
+            # example, see the constants' own comment above.
+            l1x = x1 + ux * _SECTION_TAG_INWARD_MM + fx * _SECTION_TAG_PERP_MM
+            l1y = y1 + uy * _SECTION_TAG_INWARD_MM + fy * _SECTION_TAG_PERP_MM
+            l2x = x2 - ux * _SECTION_TAG_INWARD_MM + fx * _SECTION_TAG_PERP_MM
+            l2y = y2 - uy * _SECTION_TAG_INWARD_MM + fy * _SECTION_TAG_PERP_MM
+            # Extra clearance when the glyph's left-to-right growth would
+            # otherwise eat back into the perpendicular gap (see
+            # _SECTION_TAG_HALFWIDTH_MM's own comment) -- only when this
+            # section's perp_hat points left (fx < 0); a right-pointing
+            # perp_hat already grows further away and needs no help.
+            if fx < 0:
+                l1x -= _SECTION_TAG_HALFWIDTH_MM
+                l2x -= _SECTION_TAG_HALFWIDTH_MM
+            out.append(
+                f"_nest({toprint_var}, _upsert_text("
+                f"{repr(plan_base + sec_base + 'LabelP1')}, {repr(el.name + ' Label P1')}, "
+                f"{repr(letter)}, {l1x:.3f}, {l1y:.3f}, {z:.1f}))"
+            )
+            out.append(
+                f"_nest({toprint_var}, _upsert_text("
+                f"{repr(plan_base + sec_base + 'LabelP2')}, {repr(el.name + ' Label P2')}, "
+                f"{repr(letter)}, {l2x:.3f}, {l2y:.3f}, {z:.1f}))"
+            )
+    return out
 
 
 def _scale_denominator(scale: str) -> int:
@@ -166,6 +305,7 @@ _MACRO_HEADER = '''\
 import json
 import os
 import Part
+import Draft
 import FreeCAD
 try:
     import FreeCADGui
@@ -209,6 +349,18 @@ def _find_by_label(label):
     is then set) instead of duplicated."""
     for o in doc.Objects:
         if getattr(o, "Label", None) == label and hasattr(o, "IfcType"):
+            return o
+    return None
+
+
+def _find_by_key_any(key):
+    """Like _find_by_key, but for non-Arch objects (e.g. Draft::Text section
+    tags) that carry no IfcType -- matches purely on the C2SKey custom
+    property. Draft.make_text/Draft.make_wire don't accept a controllable
+    internal object Name either, same problem _find_by_key solves for
+    Arch.makeSite/makeBuilding/makeBuildingPart."""
+    for o in doc.Objects:
+        if getattr(o, "C2SKey", None) == key:
             return o
     return None
 
@@ -398,6 +550,43 @@ def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
     return obj
 
 
+def _upsert_text(key, label, text, x, y, z, tag_h={tag_h}):
+    """Get-or-create a Draft::Text letter tag, keyed by C2SKey (Draft.make_text
+    doesn't accept a controllable internal object Name, same reason
+    _upsert_site/_upsert_building/_upsert_level use C2SKey instead of Name).
+    Used for the section-line letter tags placed on a floor plan's "To print"
+    content -- TechDraw::DrawViewDraft renders Draft::Text specially (its
+    FontSize property controls the printed size), unlike plain Part shapes.
+
+    Placement is exactly (x, y, z) -- no Justification override, no
+    compensating shift. An earlier version tried both (Justification='Center'
+    plus dropping y by half the text height) to correct for Draft::Text's
+    default bottom-left anchor, but a real .FCStd where a user had manually
+    corrected this version's auto-placed tags to their preferred final
+    position showed no Justification property on those objects at all -- the
+    default anchor, used as-is, is what the accepted result was built from.
+    _SECTION_TAG_PERP_MM/_SECTION_TAG_INWARD_MM (see their definition) already
+    account for that anchor, fit directly from that same file."""
+    obj = _find_by_key_any(key)
+    if obj is None:
+        # Positional/keyword name for the placement point has drifted across
+        # FreeCAD versions (e.g. a "point" kwarg some builds reject outright
+        # with a TypeError) -- sidestep that entirely by creating at the
+        # default origin and setting Placement ourselves right after, the
+        # same statement the update branch below already uses.
+        obj = Draft.make_text([text])
+        _adopt_key(obj, key)
+    obj.Text = [text]
+    obj.Placement = FreeCAD.Placement(FreeCAD.Vector(x, y, z), FreeCAD.Rotation())
+    obj.Label = label
+    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
+        try:
+            obj.ViewObject.FontSize = tag_h
+        except Exception:
+            pass
+    return obj
+
+
 def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm={datum_r}):
     """Both datum crosses (Datum A + Datum B) as ONE object -- two black crosses
     (each one horizontal + one vertical line through its centre), each with its
@@ -455,7 +644,7 @@ def _upsert_page(name, label, template_path, editable_texts):
     return page
 
 
-def _upsert_draft_view(name, page, source_group, scale):
+def _upsert_draft_view(name, page, source_group, scale, line_width):
     """Live view of the element's (initially empty) "To print" group on its
     TechDraw page, at the default print scale. The user's own hand-drafted
     content, filed into that group afterward, then shows up on the page
@@ -467,22 +656,45 @@ def _upsert_draft_view(name, page, source_group, scale):
     view object was created but left with Source empty and off the page,
     stranded at the document root instead of nested under it.
 
-    X is nudged left of centre by half the title block's ~6cm width (it sits
-    on the page's right edge, rotated), so the drawing reads as centred in
-    the remaining (negative) space rather than centred on the full page --
-    vertical (Y) needs no such adjustment, the title block doesn't affect it."""
+    X/Y are absolute page coordinates from the page's bottom-left corner (an
+    A3-landscape TechDraw page is 420x297 mm) -- NOT page-centre-relative, as
+    an earlier version (X=-30.0) incorrectly assumed; that put the view's
+    centre almost exactly on the page's *left edge* instead of 3 cm left of
+    page centre, since -30 is barely off X=0. X=180.0 is page-centre (210)
+    minus 3 cm, leaving room for the ~6 cm title block on the page's right
+    edge; Y=150.0 is (deliberately rounded from) the page's vertical centre
+    (148.5), which the title block doesn't affect.
+
+    X/Y are set AFTER page.addView(view), not before -- page.addView() on a
+    freshly created view re-centres it on the page itself (TechDraw's own
+    auto-placement for a view with no prior position), which was silently
+    clobbering whatever X/Y had just been assigned. That's why an explicit
+    X=180.0 was still showing up at the page's true centre (21 cm, i.e.
+    exactly half the 420 mm page width) instead of 18 cm: addView's own
+    auto-centre was the last write, not this function's.
+
+    LineWidth/FontSize are set in their own try -- kept separate from the
+    Source/Scale/addView try above so a property glitch here can never again
+    skip that essential wiring (the exact failure mode of the Source-as-list
+    bug this docstring already warns about)."""
     view = doc.getObject(name)
     try:
         if view is None:
             view = doc.addObject("TechDraw::DrawViewDraft", name)
         view.Source = source_group
         view.Scale = scale
-        view.X = -30.0
         if page is not None and view not in getattr(page, "Views", []):
             page.addView(view)
+        view.X = 180.0
+        view.Y = 150.0
     except Exception as exc:
         FreeCAD.Console.PrintError(
             f"[cloud2section] Could not add print view {name}: {exc}\\n")
+    try:
+        view.LineWidth = line_width
+        view.FontSize = 8.00
+    except Exception:
+        pass
     return view
 
 
@@ -566,7 +778,11 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
     if warnings is None:
         warnings = []
     page_template = str(proj.page_template) if proj and proj.page_template else None
-    header = _MACRO_HEADER.replace("{datum_r}", f"{layout.arm:.1f}")
+    header = (
+        _MACRO_HEADER
+        .replace("{datum_r}", f"{layout.arm:.1f}")
+        .replace("{tag_h}", f"{_SECTION_TAG_HEIGHT_MM:.1f}")
+    )
     lines  = [header]
 
     # Drawing numbers (100+/200+/300+) and per-element include_layout, looked
@@ -591,6 +807,7 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
         include_by_name = {"plan": {}, "facade": {}, "section": {}}
         scale = _DEFAULT_SCALE
     scale_denom = _scale_denominator(scale)
+    line_width  = _DRAFT_LINE_WIDTH_BY_SCALE.get(scale, _DEFAULT_DRAFT_LINE_WIDTH)
 
     # ── BIM hierarchy: Site > Building > type groups ──────────────────────────
     postal_code, city = _split_postal_city(proj.project_town if proj else "")
@@ -713,6 +930,8 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
                 f"_toprint = _upsert_group({repr(toprint_name)}, {repr(el.name + ' To print')})"
             )
             lines.append("_nest(_level, _toprint)")
+            if el.kind == "plan":
+                lines.extend(_section_marker_lines(el, layout.elements, "_toprint"))
             lines.append(
                 f"_page = _upsert_page({repr(page_name)}, {repr(plan_nr)}, "
                 f"{repr(page_template)}, {editable_texts!r})"
@@ -720,7 +939,7 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
             lines.append("_nest(_layout, _page)")
             lines.append(
                 f"_upsert_draft_view({repr(base + 'DraftView')}, _page, _toprint, "
-                f"{1.0 / scale_denom!r})"
+                f"{1.0 / scale_denom!r}, {line_width!r})"
             )
 
         # File this Level under its type group.

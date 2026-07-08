@@ -977,15 +977,36 @@ source_group` (no brackets); `Source` accepting a Group and rendering its
 children is standard `DrawViewDraft` behavior, also now confirmed via the
 same `.FCStd` inspection.
 
-**`view.X = -30.0` (v0.15.2).** The title block sits on the page's right
-edge (rotated, occupying roughly its own ~6cm width the full height of the
-page), so a view centred on the *full* page reads as visually off-centre —
-shifted right — inside the actual drawable space once the title block is
-accounted for. `-30.0` (mm, half the ~6cm strip) nudges the DraftView left so
-it reads as centred in that remaining space instead. `Y` is left alone — the
-default vertical placement already looked right. This is a fixed constant
-tied to this one specific A3 template's title-block geometry, not derived
-from `proj`/the element.
+**`view.X = -30.0` (v0.15.2) was wrong: `DrawViewDraft.X`/`.Y` are absolute
+page coordinates, not page-centre-relative offsets — fixed to `X=180.0`,
+`Y=150.0` in v0.20.6.** The v0.15.2 reasoning (title block sits on the
+page's right edge, ~6cm wide, so nudge the view left by half that to read
+as centred in the remaining space) was directionally right but assumed
+`X=0`/`Y=0` meant page centre. It doesn't: a `TechDraw::DrawPage`'s
+coordinate origin is its bottom-left corner (A3 landscape = 420x297 mm), so
+`X=-30.0` put the view's centre almost exactly on the page's *left edge*
+(barely off `X=0`) instead of 3 cm left of true centre — reported as every
+"To print" viewport reading as flush against the left edge of the page.
+Fixed to absolute page coordinates: `X=180.0` (page-centre 210, minus the
+intended 3 cm for the title block) and `Y=150.0` (page-centre is 148.5;
+150 is the deliberately-rounded value that looked right) — see
+`_upsert_draft_view`'s own docstring. `Y` was previously left unset
+(defaulting to `0.0`, the page's *bottom* edge) on the same mistaken
+page-centre-relative assumption; it is now set explicitly alongside `X`.
+
+**`view.X`/`view.Y` were still being silently overridden after the v0.20.6
+fix, because they were set *before* `page.addView(view)` (v0.20.7 fix).**
+Reported symptom: with `X=180.0` explicitly set, the view still showed up
+at X=21 cm — exactly `210.0`, the page's true mathematical centre (half of
+420 mm), not the intended 3 cm left of it. Root cause: `page.addView(view)`
+re-centres a freshly-added view on the page as TechDraw's own default
+auto-placement for a view with no prior position, which runs *after* this
+function's `view.X = 180.0` line and overwrites it. `Y` happened to look
+"centred" anyway, since TechDraw's auto-centre Y (148.5) and the intended
+Y=150.0 are only 1.5 mm apart — coincidentally close enough to look right
+even while being silently clobbered the same way X was. Fixed by moving
+both assignments to *after* `page.addView(view)`, so they are the last
+write and can no longer be overridden by it.
 
 ## Pages live in a shared "Layout" group, not inside Levels (v0.15.2)
 
@@ -1349,6 +1370,229 @@ renamed, or no longer exists at all. The path-remap mechanism above only
 matters if you *re-run the macro* against that (possibly relocated) document
 later — which re-resolves every path against the live filesystem again; a
 pure "open for reference" never touches that code path.
+
+## Section-line markers on floor plans (v0.20.0; facades excluded and label
+## anchor-centred v0.20.2; label re-aligned in line with the tick v0.20.3;
+## offset formula data-fit from a real corrected file v0.20.4)
+
+A plan's "To print" group (see "Print pages" above) now also gets, for
+**every section** in the project (facades are deliberately excluded — see
+below), a 1 m tick mark at each end of that element's real-world P1→P2
+pick — not the full line, which would run across the whole plan and clutter
+it. When the element's name ends `"... A - A"` style (`_SECTION_LETTER_RE`
+in `freecad_macro.py`: a single letter, dash, same letter again, trailing
+whitespace ignored — `"Schnitt A - A"` and `"B-B"` both match, `"A - B"` and
+a bare `"AA"` don't), that letter is also tagged as a `Draft::Text` object
+just beyond each tick's outer end, in line with it. A name with no such
+trailing letter still gets its tick marks, just no letter tag —
+`_section_letter(name)` is recomputed fresh from the *current* name every
+macro run (same "never cached" philosophy as the drawing-number scheme
+above), so renaming a section immediately relabels its tag on the next run,
+and removing the trailing letter drops the tag entirely.
+
+**Facades don't get markers at all (v0.20.2)** — `_section_marker_lines`
+filters on `el.kind == "section"` only (was `("facade", "section")` in
+v0.20.0). A facade doesn't "cut through" a plan the way a section does, so
+marking one on every floor plan was noise the user didn't want, distinct
+from the letter-tag gate above (which is about the *name*, not the *kind*).
+
+**Geometry** (`_section_marker_lines`, host-side — everything is
+precomputed to literal mm values, same idiom as every other primitive this
+module emits): for pick `P1 -> P2` with unit vector `u_hat`, the P1 tick
+runs from `P1` toward `P2` by `_SECTION_TICK_LEN_MM` (1000 mm); the P2 tick
+runs from `P2` back toward `P1` by the same length — both stay within the
+pick's own span rather than protruding past it. The letter tag sits near
+each tick's *outer* end (the true pick point `P1`/`P2`, not the tick's inner
+end), offset by two components: `_SECTION_TAG_PERP_MM` (160 mm) toward the
+facing side (`perp_hat = -n_hat = (-u_hat[1], u_hat[0])`, the same `-n`
+convention documented in "Facade vs section: which side is `w_front`?" above
+and drawn by the canvas direction triangle), plus a smaller
+`_SECTION_TAG_INWARD_MM` (110 mm, raised from 80 in v0.20.5 — see below)
+pull back along the tick toward its *other* end (`+u_hat` at `P1`, `-u_hat`
+at `P2`) — so the tag sits a little inside the tick's own span rather than
+beyond its outer tip. When `perp_hat`'s X component is negative,
+`_SECTION_TAG_HALFWIDTH_MM` (70 mm, new in v0.20.5) is subtracted from the
+tag's X too — see the anchor-growth-direction fix below.
+
+**v0.20.0/0.20.2 offset the tag purely perpendicular; v0.20.3 replaced that
+with a purely collinear (in-line) offset after visual feedback; both turned
+out wrong, and v0.20.4 replaced the guesswork with values fit from a real
+example instead.** The user manually corrected an earlier version's
+auto-placed tags to their preferred final position directly in FreeCAD, in
+a real project's `.FCStd`, then shared that file. Since the tick objects
+(named `f"{plan_base}{sec_base}TickP1/P2"`) and the label objects
+(`C2SKey` = `f"{plan_base}{sec_base}LabelP1/P2"`) are this module's own,
+their exact endpoint/placement values could be read directly out of the
+document's `Document.xml` (a `.FCStd` is a zip archive) and diffed: for each
+of 3 sections' 2 ends (6 samples total), decomposing `final_placement -
+tick_endpoint` into the tick's own `(u_hat, perp_hat)` basis gave a fairly
+consistent perpendicular component (~85–305 mm, averaging ~160 mm, same
+axis/sign at every sample) plus a smaller, consistently *inward* along-tick
+component (~50–180 mm, averaging ~80 mm) — matching neither of the two
+previous pure-axis guesses, which is exactly why both looked wrong. This is
+a fit to 6 hand-placed (not measured) points, so treat `_SECTION_TAG_PERP_MM`/
+`_SECTION_TAG_INWARD_MM` as a good starting point rather than an exact
+match — reconstructing the same 3 sections with this formula lands within
+roughly 70–180 mm of the user's actual manual placement (at 1:100 that's
+under ~2 mm on the printed page, but it is not pixel-identical).
+
+**No Justification override, no vertical anchor compensation (v0.20.4,
+reverting a v0.20.2 attempt).** v0.20.2 had tried `obj.Justification =
+"Center"` plus dropping the insertion point's Y by half an assumed text
+height, reasoning that `Draft::Text`'s default bottom-left anchor was the
+root cause of the original misalignment. The real corrected file disproved
+part of that theory: none of its (accepted-correct) label objects have a
+`Justification` property set at all — whatever `Draft.make_text()`'s
+default anchor is on this FreeCAD version, the user's accepted result was
+built with it entirely unmodified. So v0.20.4 removes both the
+`Justification` assignment and the vertical compensation from `_upsert_text`
+— `_SECTION_TAG_PERP_MM`/`_SECTION_TAG_INWARD_MM` above were fit directly
+against that same default anchor, so no separate correction is layered on
+top of them. `_SECTION_TAG_HEIGHT_MM` (200 mm) is kept only for
+`obj.ViewObject.FontSize` (guarded, headless-safe, same pattern as every
+other `ViewObject` property this module sets) — a purely cosmetic 3D-view
+glyph height, independent of the printed size, which is still governed
+entirely by `DrawViewDraft.FontSize` (fixed `8.00`, see below).
+
+**Second round of fitting against visual feedback (v0.20.5): glyph-growth-
+direction clearance + a bigger inward pull.** Regenerating the v0.20.4
+macro and checking it in FreeCAD surfaced two residual, specific problems
+that the 6-point fit above didn't capture (both ends of one section share
+the same `perp_hat`, so this is a *per-section*, not per-point, distinction
+the earlier averaging couldn't see):
+- **A tag whose `perp_hat` points left (negative X) reads as "too close to
+  the line," specifically on that side, while the opposite orientation
+  looks fine.** Root cause: `Draft::Text` grows its glyph left-to-right from
+  the (unmodified, default) insertion point. When `perp_hat` places that
+  point to the *left* of the tick, the glyph then grows back *toward* the
+  tick, eating into the clearance `_SECTION_TAG_PERP_MM` was meant to
+  provide; when `perp_hat` points right, the glyph grows further away and
+  the full clearance holds. Fix: `_SECTION_TAG_HALFWIDTH_MM` (70 mm, roughly
+  half a single capital letter's advance width at `_SECTION_TAG_HEIGHT_MM`)
+  is subtracted from the tag's X *only* when `perp_hat`'s X component is
+  negative (`if fx < 0` in `_section_marker_lines`) — confirmed against the
+  reported cases: it was the same section's tag at *both* its ends that
+  needed this (matching "the same `perp_hat` sign at both ends of one
+  section" exactly), while the other reported sections' tags (different
+  `perp_hat` sign) needed no such correction at either end.
+- **Tags near the top edge of the sheet read as "slightly too high";**
+  bottom-edge tags looked correct already. Since both affected tags
+  belonged to sections approaching that edge from *opposite* `P1`/`P2`
+  ends (one section's `P1` was its top end, another's `P2` was), this isn't
+  a `P1`-vs-`P2` asymmetry — it reads as the existing inward-pull magnitude
+  (fit as an average across very different per-section values, see above)
+  simply under-shooting for these two. `_SECTION_TAG_INWARD_MM` was raised
+  from 80 to 110 mm as a modest, low-risk correction (small enough that the
+  previously-correct opposite ends only move a further ~30 mm, judged
+  unlikely to be perceptible against the ~70-180 mm spread already inherent
+  to this fit).
+
+Both fixes are still approximations tuned against a small number of
+real-but-noisy data points, not a closed-form derivation — a further round
+of visual feedback (or the interactive grid-nudge approach the user
+originally offered as an alternative) may still be needed to close the gap
+completely.
+
+**Third round (v0.20.6): the same two step sizes applied again.** A further
+visual pass named 4 specific remaining nudges, all phrased as "by the same
+amount as before": top A needed to move down more; top C needed to move
+down *and* left more; the right end of B needed to move left; bottom C
+needed to move left more. Both `_SECTION_TAG_INWARD_MM` (110 → 140) and
+`_SECTION_TAG_HALFWIDTH_MM` (70 → 140) were incremented by their own
+previous step size rather than introducing new constants, since each of the
+4 reported nudges maps onto one of the two existing corrections once its
+sign is worked out per section:
+- **Inward-pull step (110 → 140) covers 3 of the 4** — "top A down", "top C
+  down", and "right-B left" all come from the *same* `_SECTION_TAG_INWARD_MM`
+  term, just for different sections/ends: `+u_hat` at a `P1` (AA's top) or
+  `-u_hat` at a `P2` (CC's top, BB's right) — both forms mean "pull toward
+  this end's *other* point", and for these 3 specific ends that pull happens
+  to resolve to "down" (AA, CC — their `u_hat` is vertical) or "left" (BB —
+  horizontal `u_hat`). Their un-mentioned counterparts (bottom A, left B)
+  get the identical-magnitude pull in the opposite sense, same accepted
+  trade-off as the v0.20.5 increase.
+- **Half-width step (70 → 140) covers the 4th** — "top C" and "bottom C"
+  both needing more leftward movement is exactly the "both ends of one
+  section share `_SECTION_TAG_HALFWIDTH_MM`" pattern already established in
+  v0.20.5 (CC is the only section here with `perp_hat`'s X negative), so
+  one constant bump reaches both without touching A or B at all.
+
+**Fourth round (v0.20.7): both step sizes repeated once more.** "Both C
+labels left more" and "top A and C down more" were reported again after
+regenerating with v0.20.6's `X`/`Y` fix (see above) — `_SECTION_TAG_INWARD_MM`
+went 140 → 170 (same +30 step as the v0.20.5 increase) and
+`_SECTION_TAG_HALFWIDTH_MM` went 140 → 210 (same +70 step as its v0.20.5
+introduction). No new mechanism was needed, just another turn of the same
+two knobs identified in the third round.
+
+**Z height**: these objects sit at `_Z_FLAT_MM + _Z_LINE_LIFT_MM`, one notch
+above the plan's own opaque image plane — the same reason the shared Z0
+Level line needs the lift (`_Z_LINE_LIFT_MM` in "FreeCAD macro" above): unlike
+the Band-2 datums/section lines (which live in a totally separate row from
+any image), these markers are drawn directly on top of the plan image itself
+and would otherwise render hidden underneath it.
+
+**Objects**: `_upsert_line` (already existed) for the two ticks per element,
+keyed by internal Name (`f"{plan_base}{sec_base}TickP1/P2"`, unique per
+plan+element pair since the same section crosses every floor). The letter
+tag is a new primitive, `_upsert_text` (`Draft::Text` via `Draft.make_text` —
+`import Draft` was added to the macro header for this), keyed by a new
+`C2SKey`-based lookup, `_find_by_key_any` — `Draft.make_text` can't take a
+controllable internal object Name any more than `Arch.makeSite`/
+`makeBuilding`/`makeBuildingPart` can (see `_find_by_key`'s docstring), so
+identity is tracked the same way. `Draft::Text` specifically (not
+`App::Annotation` or a generic `Part::Feature`) is required here because
+`TechDraw::DrawViewDraft` — the live view already sitting on the "To print"
+page — has dedicated, scale-aware support for rendering Draft Text/Dimension
+objects as real vector text on the page; that support is exactly what the
+new `FontSize` setting below controls.
+
+**`Draft.make_text()`'s placement-point argument name isn't stable across
+FreeCAD versions (v0.20.1 fix)** — v0.20.0 called it as
+`Draft.make_text([text], point=FreeCAD.Vector(x, y, z))`, which raised
+`make_text() got an unexpected keyword argument 'point'` on at least one
+real FreeCAD build (the `point`/`placement` kwarg has changed name/shape
+across `Draft.py` versions; the exception wasn't a headless-vs-GUI thing,
+it fired even in the GUI). Fixed by never passing a placement to
+`Draft.make_text()` at all: create with just `Draft.make_text([text])` (text
+at the object's default origin) and set `.Placement` ourselves immediately
+after — the exact same statement the get-or-create "already exists" branch
+below it was already using, so both paths now share one placement
+mechanism that only depends on `FreeCAD.Placement`/`FreeCAD.Vector`, never
+on `Draft.make_text()`'s own kwarg surface.
+
+All of this is nested straight into that plan's `_toprint` group
+(`_nest(_toprint, _upsert_line(...))` / `_nest(_toprint, _upsert_text(...))`)
+— the same group the DraftView already sources — so the markers show up on
+the printed page automatically, no separate wiring needed. Emitted only
+when `page_template` is set **and** that specific plan has
+`include_layout=True` (same gate as the rest of the "To print" content); the
+section side has no independent gate — a section without its own print page
+still contributes tick marks (and its letter, if any) to every plan, since
+the marks describe where its cut crosses the plan, not whether that cut has
+its own drawing.
+
+## DraftView print formatting: line width by scale, fixed font size (v0.20.0)
+
+`_upsert_draft_view` now also sets two `TechDraw::DrawViewDraft` properties
+that control how its (live) "To print" content is actually rendered on
+paper, independent of how thick/large that content's own FreeCAD view
+properties say it is in the 3D view:
+
+- **`LineWidth`** — `0.05` mm at `"1:100"`, `0.1` mm at `"1:50"`
+  (`_DRAFT_LINE_WIDTH_BY_SCALE` in `freecad_macro.py`, falling back to the
+  `"1:100"` value for anything unrecognised) — coarser at the larger 1:50
+  scale so lines don't read as too thin once actually plotted at that size.
+- **`FontSize`** — a fixed `8.00` regardless of scale — this is what
+  actually renders the new section-letter tags above (and any Draft
+  dimensions the user adds by hand) at a legible, consistent size on the
+  page.
+
+Both are set in their **own** `try/except`, deliberately separate from the
+existing `Source`/`Scale`/`X`/`page.addView()` try block above them — so a
+property glitch here can never again skip that essential wiring, which is
+exactly the failure mode the `Source`-as-a-list bug (documented in this
+function's own docstring, v0.15.0→v0.15.1) already warns about once.
 
 ## `probe` command
 
@@ -1947,7 +2191,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.19.1** (pyproject.toml carries the same version — keep in sync)
+Current: **0.20.7** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin (v0.4.0)
 

@@ -11,8 +11,10 @@ import pytest
 from PIL import Image
 
 import cloud2section.freecad_macro as freecad_macro
-from cloud2section.freecad_macro import generate_macro, render_macro, _split_postal_city
-from cloud2section.layout import load_layout
+from cloud2section.freecad_macro import (
+    generate_macro, render_macro, _split_postal_city, _section_letter,
+)
+from cloud2section.layout import compute_layout, load_layout
 
 DATA = Path(__file__).parent / "data"
 
@@ -172,7 +174,7 @@ def test_proj_with_page_template_emits_page_and_toprint_group(project_dir):
     # list -- passing [_toprint] here previously raised a silently-swallowed
     # TypeError that also skipped Scale and page.addView() (see freecad_macro
     # docstring). Scale comes from proj.scale ("1:100" default -> 1/100 = 0.01).
-    assert "_upsert_draft_view('nordDraftView', _page, _toprint, 0.01)" in text
+    assert "_upsert_draft_view('nordDraftView', _page, _toprint, 0.01, 0.05)" in text
 
     # Editable-text values threaded through correctly for one element.
     # ProjectName/BuildingName come from the dedicated project_title/
@@ -344,14 +346,18 @@ def test_scale_1_50_option(project_dir):
     proj = _fake_proj(page_template="/abs/path/template.svg", scale="1:50")
     text = render_macro(layout, proj=proj)
     assert "'Scale': '1:50'" in text
-    assert "_upsert_draft_view('nordDraftView', _page, _toprint, 0.02)" in text  # 1/50
+    assert "_upsert_draft_view('nordDraftView', _page, _toprint, 0.02, 0.1)" in text  # 1/50
 
 
-def test_draft_view_x_offset_left_of_centre(project_dir):
+def test_draft_view_position_page_centre_minus_title_block(project_dir):
+    """X/Y are absolute page coordinates (bottom-left origin, A3 landscape =
+    420x297 mm) -- X=180 is page-centre (210) minus 3 cm for the title
+    block; Y=150 is (rounded) page-centre vertically."""
     layout = load_layout(project_dir / "sections" / "sections.json")
     proj = _fake_proj(page_template="/abs/path/template.svg")
     text = render_macro(layout, proj=proj)
-    assert "view.X = -30.0" in text
+    assert "view.X = 180.0" in text
+    assert "view.Y = 150.0" in text
 
 
 # ── Site gets the project address via its native fields (v0.15.1) ───────────
@@ -399,3 +405,168 @@ def test_building_no_longer_carries_custom_address_properties(project_dir):
     assert "ProjectStreet" not in building_line
     assert "ProjectTown" not in building_line
     assert "ProjectCode" in building_line   # still a custom Building property
+
+
+# ── Section-line markers on floor plans ─────────────────────────────────────
+# A 1 m tick at each end of every facade/section's real-world P1->P2 pick,
+# added to a plan's "To print" content -- letter-tagged when the element's
+# name ends "... A - A"-style, tick-only (no tag) otherwise.
+
+def test_section_letter_extraction():
+    assert _section_letter("Schnitt A - A") == "A"
+    assert _section_letter("B - B") == "B"
+    assert _section_letter("querschnitt C-C") == "C"          # no spaces ok
+    assert _section_letter("nord") is None                    # facade, no letter
+    assert _section_letter("AA") is None                      # doubled, no dash
+    assert _section_letter("Schnitt A - B") is None            # mismatched letters
+
+
+def _section_marker_meta() -> dict:
+    """Same shape as tests/data/layout_fixture.json, but the section is named
+    "Schnitt A - A" (letter-taggable) alongside a facade "nord" that isn't."""
+    return {
+        "project": "Test House",
+        "images": [
+            {
+                "type": "plan", "name": "EG",
+                "filepath": "/nonexistent/proj/sections/EG.png",
+                "center_mm": [1000.0, 2000.0, 1500.0],
+                "xsize_mm": 8000.0, "ysize_mm": 6000.0, "alpha_deg": 0.0,
+                "cell_size": 0.005, "render_mode": "xray",
+                "z_bottom": 0.0, "z_top": 3.0,
+                "u_min_m": -3.0, "u_max_m": 5.0, "v_min_m": -1.0, "v_max_m": 5.0,
+            },
+            {
+                "type": "section", "name": "Schnitt A - A",
+                "filepath": "/nonexistent/proj/sections/AA.png",
+                "center_mm": [2000.0, 4000.0, 3000.0],
+                "xsize_mm": 11300.0, "ysize_mm": 6400.0, "alpha_deg": 90.0,
+                "cell_size": 0.005, "w_min_m": -2.0, "w_max_m": 0.0,
+                "render_mode": "xray",
+                "u_min_m": -0.8, "u_max_m": 10.5, "v_min_m": -0.2, "v_max_m": 6.2,
+                "p1_xy": [2.0, -1.0], "p2_xy": [2.0, 9.0],
+            },
+            {
+                "type": "facade", "name": "nord",
+                "filepath": "/nonexistent/proj/sections/nord.png",
+                "center_mm": [5000.0, 0.0, 3500.0],
+                "xsize_mm": 12000.0, "ysize_mm": 8000.0, "alpha_deg": 0.0,
+                "cell_size": 0.005, "w_min_m": -20.0, "w_max_m": 1.0,
+                "render_mode": "surface",
+                "u_min_m": -1.0, "u_max_m": 11.0, "v_min_m": -0.5, "v_max_m": 7.5,
+                "p1_xy": [0.0, 0.0], "p2_xy": [10.0, 0.0],
+            },
+        ],
+    }
+
+
+def test_plan_gets_tick_marks_for_sections_only():
+    layout = compute_layout(_section_marker_meta())
+    proj = _fake_proj(
+        page_template="/abs/path/template.svg",
+        facades=[_elem("nord")], sections=[_elem("Schnitt A - A")], plans=[_elem("EG")],
+    )
+    text = render_macro(layout, proj=proj)
+    # Real-world P1 of "Schnitt A - A" is (2.0, -1.0) m == (2000.0, -1000.0) mm.
+    assert (
+        "_nest(_toprint, _upsert_line('EGSchnittAATickP1', "
+        "'Schnitt A - A Section Tick P1', 2000.000, -1000.000, "
+    ) in text
+    assert "'EGSchnittAATickP2'" in text
+    # Facades are excluded entirely -- no tick marks (or anything else) for "nord".
+    assert "'EGnordTickP1'" not in text
+    assert "'EGnordTickP2'" not in text
+
+
+def test_plan_gets_letter_tag_only_when_name_matches():
+    layout = compute_layout(_section_marker_meta())
+    proj = _fake_proj(
+        page_template="/abs/path/template.svg",
+        facades=[_elem("nord")], sections=[_elem("Schnitt A - A")], plans=[_elem("EG")],
+    )
+    text = render_macro(layout, proj=proj)
+    assert (
+        "_nest(_toprint, _upsert_text('EGSchnittAALabelP1', "
+        "'Schnitt A - A Label P1', 'A', "
+    ) in text
+    assert "'EGSchnittAALabelP2'" in text
+    # "nord" has no trailing "<letter> - <letter>" -> no label objects at all.
+    assert "'EGnordLabelP1'" not in text
+    assert "'EGnordLabelP2'" not in text
+
+
+def test_letter_tag_perp_and_inward_offset():
+    """Tag position = tick endpoint + perpendicular offset (toward the facing
+    side) + a small pull back in along the tick toward its other end -- the
+    formula fit from a real user-corrected .FCStd (see the constants'
+    comments in freecad_macro.py)."""
+    layout = compute_layout(_section_marker_meta())
+    proj = _fake_proj(
+        page_template="/abs/path/template.svg",
+        facades=[_elem("nord")], sections=[_elem("Schnitt A - A")], plans=[_elem("EG")],
+    )
+    text = render_macro(layout, proj=proj)
+    # P1=(2.0, -1.0) m, P2=(2.0, 9.0) m -> a vertical pick (u_hat = (0, 1)),
+    # perp_hat = (-1, 0) -- points left, so the half-width clearance applies.
+    # P1: (2000 + 0*170 - 160 - 210, -1000 + 1*170 + 0) = (1630, -830).
+    # P2: (2000 - 0*170 - 160 - 210, 9000 - 1*170 + 0) = (1630, 8830).
+    assert (
+        "_nest(_toprint, _upsert_text('EGSchnittAALabelP1', "
+        "'Schnitt A - A Label P1', 'A', 1630.000, -830.000, "
+    ) in text
+    assert (
+        "_nest(_toprint, _upsert_text('EGSchnittAALabelP2', "
+        "'Schnitt A - A Label P2', 'A', 1630.000, 8830.000, "
+    ) in text
+
+
+def test_letter_tag_halfwidth_only_when_perp_hat_points_left():
+    """The extra half-width clearance only kicks in when perp_hat's X is
+    negative (glyph growth would otherwise eat back into the gap) -- a
+    section picked the other way (u_hat flipped -> perp_hat points right)
+    gets no such correction."""
+    meta = _section_marker_meta()
+    # Flip "Schnitt A - A"'s pick direction: p1=(2,9), p2=(2,-1) -> u_hat=(0,-1),
+    # perp_hat=(1,0) (points right) instead of the fixture's (-1, 0).
+    for img in meta["images"]:
+        if img["name"] == "Schnitt A - A":
+            img["p1_xy"], img["p2_xy"] = [2.0, 9.0], [2.0, -1.0]
+    layout = compute_layout(meta)
+    proj = _fake_proj(
+        page_template="/abs/path/template.svg",
+        facades=[_elem("nord")], sections=[_elem("Schnitt A - A")], plans=[_elem("EG")],
+    )
+    text = render_macro(layout, proj=proj)
+    # P1=(2000,9000): l1x = 2000 + 0*110 + 1*160 = 2160 (no halfwidth subtracted).
+    # P2=(2000,-1000): l2x = 2000 - 0*110 + 1*160 = 2160 too.
+    assert (
+        "_nest(_toprint, _upsert_text('EGSchnittAALabelP1', "
+        "'Schnitt A - A Label P1', 'A', 2160.000, "
+    ) in text
+    assert (
+        "_nest(_toprint, _upsert_text('EGSchnittAALabelP2', "
+        "'Schnitt A - A Label P2', 'A', 2160.000, "
+    ) in text
+
+
+def test_plan_section_markers_omitted_without_include_layout():
+    """No "To print" group at all for a plan with include_layout=False -- the
+    marker lines are nested inside it, so they must be absent along with it."""
+    layout = compute_layout(_section_marker_meta())
+    proj = _fake_proj(
+        page_template="/abs/path/template.svg",
+        facades=[_elem("nord")], sections=[_elem("Schnitt A - A")],
+        plans=[_elem("EG", include_layout=False)],
+    )
+    text = render_macro(layout, proj=proj)
+    assert "_nest(_toprint, _upsert_text(" not in text
+    assert "TickP1" not in text
+
+
+def test_plan_section_markers_omitted_without_page_template():
+    layout = compute_layout(_section_marker_meta())
+    proj = _fake_proj(facades=[_elem("nord")], sections=[_elem("Schnitt A - A")],
+                       plans=[_elem("EG")])   # page_template=None (default)
+    text = render_macro(layout, proj=proj)
+    assert "_nest(_toprint, _upsert_text(" not in text
+    assert "TickP1" not in text
