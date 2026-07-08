@@ -39,7 +39,7 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── projection.py    vectorised voxel X-ray + surface render (numpy only)
 │   ├── project.py       TOML loader + dataclasses (Project, SectionDef, PlanDef)
 │   ├── layout.py        sections.json → flat-layout primitives shared by every exporter
-│   ├── freecad_macro.py .FCMacro emitter (consumes layout.py's Layout)
+│   ├── freecad_macro.py .FCMacro emitter (consumes layout.py's Layout; optional TechDraw print pages)
 │   ├── dxf_export.py    DXF emitter (ezdxf; combined sheet + per-element split)
 │   ├── ifc_export.py    IFC4 emitter (ifcopenshell; storey per element)
 │   ├── gui.py           PyQt6 main window, TOML I/O, cloud loader thread
@@ -49,6 +49,7 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   └── data/           ← layout fixtures + golden .FCMacro files (see test_layout.py)
 ├── example/
 │   └── example_project.toml
+├── SVG Page Template/   ← ScanArc A3-landscape TechDraw template (see "Print pages" below)
 └── TestProject/        ← live test project (not committed)
 ```
 
@@ -102,6 +103,15 @@ output_dir     = "sections"
 cell_size      = 0.005
 slab_depth     = 0.30
 n_voxel_layers = 64
+
+# Optional: TechDraw print page per element (see "Print pages" below).
+# Omitting page_template entirely skips page generation (default).
+# page_template   = "template.svg"
+# project_street  = "Bahnhofstrasse 1"
+# project_town    = "8000 Zürich"
+# owner_name      = "Jane Doe"
+# owner_address1  = "Seestrasse 2"
+# owner_address2  = "8001 Zürich"
 
 # One or more aligned clouds. Every render uses ALL clouds merged unless it names
 # a subset with `clouds = [...]`. Legacy single `las_file = "cloud/scan.e57"` under
@@ -721,6 +731,129 @@ only use the status bar (no modal progress dialog — that was FCStd-only,
 removed with it). Unlike the idempotent macro, DXF/IFC are one-shot
 snapshots — re-export after changes.
 
+## Print pages (TechDraw, v0.14.0; title-block dialog split out in v0.14.1)
+
+Every element (plan, facade, section) can additionally get its own
+**TechDraw page** in the generated macro, bound to an A3-landscape SVG
+title-block template with its editable text fields filled in — the
+company's own `SVG Page Template/ScanArc Template-Layout_A3.svg` is the
+reference template. This is opt-in and fully backward compatible: a project
+that doesn't set `page_template` gets byte-identical per-element macro
+output to before this feature existed (only the shared `_MACRO_HEADER` text
+— new helper function definitions — changed, which is why the golden
+`.FCMacro` tests needed a deliberate regeneration alongside this change).
+
+**TOML fields** (all optional, all under `[project]`; see the schema
+above): `page_template` (path to the SVG template, relative to the TOML —
+its presence is what turns page generation on at all), `project_title`,
+`building_name`, `project_street`, `project_town`, `owner_name`,
+`owner_address1`, `owner_address2`, `plan_type` (one of `project.PLAN_TYPES`),
+`drawn_by`, `drawn_date` (a `"DD/MM/YYYY"` display string). Threaded through
+`project.Project` → `cli.py`'s two `generate_macro(...)` call sites (`run`,
+`export macro`) → `freecad_macro.generate_macro`/`render_macro`'s optional
+`proj` parameter.
+
+**`project_title`/`building_name` are deliberately independent of
+`proj.name`** (v0.14.1; they reused `proj.name` in the initial v0.14.0 cut).
+`proj.name`/`state["project"]["name"]` is the file-facing identifier (TOML
+base name, macro filename, Arch Building label — labelled **"File name:"** in
+`ProjectInfoDialog`, renamed from "Project name:" for exactly this reason);
+`project_title`/`building_name` are what actually gets printed on the title
+block and can differ freely from the file name.
+
+**GUI (split in v0.14.1)**: `ProjectInfoDialog` (**Window → Project
+Information**) is read-only again — file name, TOML path, output folder,
+cell size, render mode, counts, clouds. All title-block/print-template
+fields moved to their own **`TitleBlockDialog`**, opened via **File → Title
+block info…** (`gui.py`, action added directly below "Add Cloud…" in the
+File menu; `MainWindow._titleblock_dlg` / `_show_title_block_info`, same
+non-modal refresh-then-show pattern as `_show_project_info`). Its `QLineEdit`
+fields (project title, building name, project street/town, owner name/
+address×2, drawn by) commit on `editingFinished`; the `QComboBox` (type of
+plan) commits on `currentTextChanged`; the `QDateEdit` (`dd/MM/yyyy` display
+format, calendar popup) commits on `dateChanged` — all writing straight into
+`self.parent()._state["project"][key]` + `_mark_dirty()` (the dialog's Qt
+parent is the `MainWindow`, so `self.parent()` reaches it directly). The
+template path uses a "Browse…" button mirroring `_relink_cloud`'s
+`QFileDialog.getOpenFileName` shape, stored relative to the TOML via the
+existing `_store_cloud_path`. `_default_state()`/`_load_state_from_toml`
+default `drawn_date` to today (`_today_ddmmyyyy()`) and `plan_type` to
+`PLAN_TYPES[0]` ("Gebäudeaufnahme") when unset, so a brand-new or
+never-touched project still shows sensible values in the dialog — but
+nothing is written to the TOML until the user actually interacts with a
+field (or saves after opening the dialog, at which point the shown defaults
+become explicit).
+
+**What ends up on the SVG template.** `freecad:editable="FieldName"`
+attributes were added to eleven of the template's `<text>` elements (plus an
+`xmlns:freecad` declaration on the root `<svg>`), matched against the
+FreeCAD TechDraw scripting API (`TechDraw::DrawSVGTemplate.EditableTexts`,
+an `App::PropertyMap`; verified directly against FreeCAD's own
+`ISO/A3_Landscape_ISO5457_advanced.svg` production template, not just the
+wiki):
+
+| Template text (original)      | `freecad:editable` name | Source                                       |
+|--------------------------------|--------------------------|-----------------------------------------------|
+| "Project name"                 | `ProjectName`            | `proj.project_title`                          |
+| "Project Street"                | `ProjectStreet`          | `proj.project_street`                         |
+| "Project Town"                  | `ProjectTown`            | `proj.project_town`                           |
+| "Bauherr name"                  | `OwnerName`              | `proj.owner_name`                             |
+| "Bauherr adress" (1st)          | `OwnerAddress1`          | `proj.owner_address1`                         |
+| "Bauherr adress" (2nd)          | `OwnerAddress2`          | `proj.owner_address2`                         |
+| "Building name"                 | `BuildingName`           | `proj.building_name`                          |
+| "Plan name" (big text)          | `PlanName`               | the element's own name (e.g. `"AA"`)          |
+| "Gebäudeaufnahme" caption       | `PlanType`               | `proj.plan_type` (one of `PLAN_TYPES`)        |
+| "Gezeichnet von LC 01.09.2019"  | `DrawnInfo`              | `f"Gezeichnet von {drawn_by} {drawn_date}"`   |
+| "Masstab 1:50"                  | `Scale`                  | `_suggest_scale(img.xsize, img.ysize)`        |
+
+`DrawnInfo` combines two distinct GUI fields (drawn-by, date) into the one
+existing composite template text node rather than splitting that node's SVG
+geometry into two independently-positioned `<text>` elements — safer than
+guessing new x/y offsets inside a `rotate(-90)` block without visual
+feedback in the actual template. Left untouched (no `freecad:editable`,
+static): the "Bauherr" caption, the whole ScanArc company block, "Plan Nr.
+XXX…", "Grösse ISO A3" — fixed company identity or boilerplate outside this
+feature's scope. `freecad:autofill` (FreeCAD's own interactive Extras ▸
+Autofill command) is deliberately **not** used anywhere — we set
+`EditableTexts` directly and deterministically at generation time instead,
+since the macro runs unattended.
+
+`_suggest_scale(width_mm, height_mm, usable_w_mm=350.0, usable_h_mm=250.0)`
+(`freecad_macro.py`) picks the largest ratio from a standard architectural
+list `(10,20,25,50,75,100,125,150,200,250,500,750,1000)` that fits the
+element's real-world size into a nominal usable print area, formatted
+`"1 : N"` — a starting suggestion only (no view exists yet to measure
+against the template's actual drawing area; the page has no content until
+the user adds it, see below).
+
+**Per-element macro objects** (only emitted when `page_template` is set),
+nested inside that element's existing Level alongside its image/datums/
+line: a `<name> To print` `App::DocumentObjectGroup` (`_upsert_group`,
+unchanged helper) that starts **empty** — this is deliberately *not*
+auto-populated from the render. The user drafts/traces the drawing by hand
+over the rendered PNG (the same manual workflow as "FreeCAD drawing
+workflow" above) and files their own Draft/Sketch content into this group,
+then assembles the actual TechDraw view themselves; the macro's job is only
+to get a filled-in title-block page ready and waiting. A `<name> Trace bbox`
+red rectangle the size of the rendered image (`_upsert_rect`) is seeded into
+the group **once** — the first time that element's Level is created
+(`_upsert_level` now returns `(obj, created)`; the bbox line in
+`render_macro`'s per-element loop is guarded by `if _level_created:`) — as
+an optional tracing guide, meant to be deleted once tracing is done. Because
+it's only ever created on that one-time `created` branch, re-running the
+macro **never resurrects it** after the user deletes it, unlike every other
+object in the macro (which are all fully re-upserted on every run).
+
+A `<name> Page` `TechDraw::DrawPage` + `<name> Page Template`
+`TechDraw::DrawSVGTemplate` (`_upsert_page`) round out the Level: get-or-
+create by internal name (same idiom as `_upsert_plane`), `Template.Template`
+set to the resolved absolute template path, and `EditableTexts` refreshed
+every run by merging the computed field values into whatever FreeCAD itself
+already populated from the template on load (so any field we don't set —
+none currently — would keep FreeCAD's own default). The page starts with no
+`Views` — there is nothing to project until the user has drafted the "To
+print" content and inserted a view themselves in FreeCAD.
+
 ## Background render queue (v0.10.0)
 
 A few seconds after a facade/section/plan is drawn or edited, its PNG is
@@ -926,10 +1059,12 @@ sidebar is on the left — and was reverted in v0.9.6.
 ### Menus
 
 - **File**: New project / Open project / Save / Save As / Close Project / Open Cloud
-  (Ctrl+Shift+O) / Quit. Close Project (`_close_project`) prompts to save unsaved
-  changes (`_prompt_save_if_dirty`), then resets to the empty default state and
-  clears both canvas preview images (`_CloudCanvas.clear_image`) — same reset path
-  as opening a different project, just with no project loaded afterward.
+  (Ctrl+Shift+O) / **Title block info…** (v0.14.1) / Quit. Close Project
+  (`_close_project`) prompts to save unsaved changes (`_prompt_save_if_dirty`),
+  then resets to the empty default state and clears both canvas preview images
+  (`_CloudCanvas.clear_image`) — same reset path as opening a different
+  project, just with no project loaded afterward. Title block info opens
+  `TitleBlockDialog` — see "Print pages" above.
 - **Edit**: Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z)
 - **Process**: Process all (Ctrl+R) / Process selected (Ctrl+Shift+R) / Regenerate
   Preview (`_regen_act`, enabled when a cloud is linked). "Process …" runs the CLI
@@ -943,11 +1078,13 @@ sidebar is on the left — and was reverted in v0.9.6.
   `_export_proc`).
 - **Window**: Show Log (Ctrl+L) / Project Information / About cloud2section.
   Project Information (`ProjectInfoDialog`, v0.13.10) is a small, non-modal,
-  read-only summary — project name, TOML path, output folder, project-default
-  cell size and render mode, facade/section/plan counts, and the cloud list
-  (name + stored path) — refreshed from current state every time it's opened
-  (`_show_project_info`), so it can be left open while editing. Added because
-  the title bar (below) no longer shows the project path at all.
+  read-only summary — **file name** (relabeled from "Project name" in
+  v0.14.1, since the print-facing title now lives in its own field — see
+  below), TOML path, output folder, project-default cell size and render
+  mode, facade/section/plan counts, and the cloud list (name + stored path)
+  — refreshed from current state every time it's opened (`_show_project_info`),
+  so it can be left open while editing. Added because the title bar (below)
+  no longer shows the project path at all.
 
 ### Window title (v0.13.10)
 
@@ -1308,7 +1445,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.13.10** (pyproject.toml carries the same version — keep in sync)
+Current: **0.14.1** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin (v0.4.0)
 

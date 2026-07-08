@@ -72,8 +72,12 @@ def _upsert_building(label):
 
 
 def _upsert_level(label, storey=False):
-    """Arch BuildingPart used as a grouping/drawing container (a BIM Level)."""
+    """Arch BuildingPart used as a grouping/drawing container (a BIM Level).
+    Returns (obj, created) -- created is True only the first time this Level's
+    Label is seen, so callers can seed once-only content (e.g. a tracing
+    placeholder) without resurrecting it after the user deletes it."""
     obj = _find_arch(label)
+    created = obj is None
     if obj is None and Arch is not None:
         obj = Arch.makeBuildingPart()
     if obj is not None:
@@ -83,7 +87,7 @@ def _upsert_level(label, storey=False):
                 obj.IfcType = "Building Storey"
             except Exception:
                 pass
-    return obj
+    return obj, created
 
 
 def _upsert_group(name, label):
@@ -161,6 +165,57 @@ def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, arm_mm=800.0):
     return obj
 
 
+def _upsert_rect(name, label, cx_mm, cy_mm, cz_mm, xsize_mm, ysize_mm):
+    """Thin rectangle the size of the rendered image -- an optional tracing
+    guide inside a "To print" group. Only ever invoked once per element (by
+    the caller's created-guard); never touched again, so deleting it sticks."""
+    hx, hy = xsize_mm / 2.0, ysize_mm / 2.0
+    c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
+    pts = [
+        c + FreeCAD.Vector(-hx, -hy, 0),
+        c + FreeCAD.Vector(hx, -hy, 0),
+        c + FreeCAD.Vector(hx, hy, 0),
+        c + FreeCAD.Vector(-hx, hy, 0),
+    ]
+    obj = doc.getObject(name)
+    if obj is None:
+        obj = doc.addObject("Part::Feature", name)
+    obj.Shape = Part.makePolygon(pts + [pts[0]])
+    obj.Label = label
+    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
+        try:
+            obj.ViewObject.LineColor = (1.0, 0.0, 0.0)
+            obj.ViewObject.LineWidth = 1.0
+        except Exception:
+            pass
+    return obj
+
+
+def _upsert_page(name, label, template_path, editable_texts):
+    """Get-or-create a TechDraw page bound to an SVG title-block template,
+    refreshing its editable text fields (see freecad:editable in the SVG).
+    Starts with no Views -- the user assembles the actual drawing by hand."""
+    tmpl_name = name + "Template"
+    tmpl = doc.getObject(tmpl_name)
+    if tmpl is None:
+        tmpl = doc.addObject("TechDraw::DrawSVGTemplate", tmpl_name)
+    tmpl.Template = template_path
+    tmpl.Label = label + " Template"
+    page = doc.getObject(name)
+    if page is None:
+        page = doc.addObject("TechDraw::DrawPage", name)
+    page.Template = tmpl
+    page.Label = label
+    try:
+        current = dict(tmpl.EditableTexts)
+        current.update(editable_texts)
+        tmpl.EditableTexts = current
+    except Exception as exc:
+        FreeCAD.Console.PrintError(
+            f"[cloud2section] Could not set template fields on {label}: {exc}\n")
+    return page
+
+
 def _nest(parent, *children):
     """File children into a group-like parent (Site / Building / group / Level)."""
     if parent is None:
@@ -192,7 +247,7 @@ _folder_sections = _upsert_group('FolderSections', 'Sections')
 _nest(_building, _folder_sections)
 
 # ── nord
-_level = _upsert_level('nord', storey=False)
+_level, _level_created = _upsert_level('nord', storey=False)
 _img = _upsert_plane('nordImage', 'nord Image', '/nonexistent/proj/sections/nord.png', 6120.000, 22760.000, -100.0, 12000.000, 8000.000)
 _da = _upsert_datum('nordDatumA', 'nord Datum A', -2200.000, 10120.000, -100.0)
 _db = _upsert_datum('nordDatumB', 'nord Datum B', 6440.000, 16760.000, -100.0)
@@ -201,7 +256,7 @@ _nest(_level, _img, _da, _db, _sl)
 _nest(_folder_facades, _level)
 
 # ── AA
-_level = _upsert_level('AA', storey=False)
+_level, _level_created = _upsert_level('AA', storey=False)
 _img = _upsert_plane('AAImage', 'AA Image', '/nonexistent/proj/sections/AA.png', 18490.000, 22260.000, -100.0, 11300.000, 6400.000)
 _da = _upsert_datum('AADatumA', 'AA Datum A', 13320.000, 16760.000, -100.0)
 _db = _upsert_datum('AADatumB', 'AA Datum B', 19960.000, 8120.000, -100.0)
@@ -210,7 +265,7 @@ _nest(_level, _img, _da, _db, _sl)
 _nest(_folder_sections, _level)
 
 # ── EG
-_level = _upsert_level('EG', storey=True)
+_level, _level_created = _upsert_level('EG', storey=True)
 _img = _upsert_plane('EGImage', 'EG Image', '/nonexistent/proj/sections/EG.png', 1000.000, 2000.000, -100.0, 8000.000, 6000.000)
 _da = _upsert_datum('EGDatumA', 'EG Datum A', -3320.000, -1320.000, -100.0)
 _db = _upsert_datum('EGDatumB', 'EG Datum B', 5320.000, 5320.000, -100.0)
@@ -218,7 +273,7 @@ _nest(_level, _img, _da, _db)
 _nest(_folder_plans, _level)
 
 # ── 1. OG
-_level = _upsert_level('1. OG', storey=True)
+_level, _level_created = _upsert_level('1. OG', storey=True)
 _img = _upsert_plane('1OGImage', '1. OG Image', '/nonexistent/proj/sections/1. OG.png', 1200.000, 2100.000, -100.0, 7000.000, 5500.000)
 _da = _upsert_datum('1OGDatumA', '1. OG Datum A', -3320.000, -1320.000, -100.0)
 _db = _upsert_datum('1OGDatumB', '1. OG Datum B', 5320.000, 5320.000, -100.0)

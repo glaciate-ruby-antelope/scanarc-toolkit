@@ -78,6 +78,10 @@ Image.MAX_IMAGE_PIXELS = None
 # this budget in the first place. Stay safely under it.
 _CAD_DECODE_BUDGET = 96 * 1024 * 1024
 
+# Standard architectural scale ratios (1:N) used to suggest a starting print
+# scale for a newly-generated TechDraw page (see `_suggest_scale`).
+_STANDARD_SCALES = (10, 20, 25, 50, 75, 100, 125, 150, 200, 250, 500, 750, 1000)
+
 
 def _decoded_bytes(size: tuple[int, int], mode: str) -> int:
     """Estimate the decoded in-memory size FreeCAD's image loader will allocate."""
@@ -116,6 +120,17 @@ def _prepare_image(filepath: str, warnings: list[str], owner: str) -> str:
         "full-resolution PNG is unchanged."
     )
     return str(sidecar)
+
+
+def _suggest_scale(width_mm: float, height_mm: float,
+                    usable_w_mm: float = 350.0, usable_h_mm: float = 250.0) -> str:
+    """Largest standard scale ("1 : N") that fits width/height into a nominal
+    usable print area. A starting suggestion only -- no view exists on the
+    page yet to measure against the real template's actual drawing area."""
+    for n in _STANDARD_SCALES:
+        if width_mm / n <= usable_w_mm and height_mm / n <= usable_h_mm:
+            return f"1 : {n}"
+    return f"1 : {_STANDARD_SCALES[-1]}"
 
 
 _MACRO_HEADER = '''\
@@ -193,8 +208,12 @@ def _upsert_building(label):
 
 
 def _upsert_level(label, storey=False):
-    """Arch BuildingPart used as a grouping/drawing container (a BIM Level)."""
+    """Arch BuildingPart used as a grouping/drawing container (a BIM Level).
+    Returns (obj, created) -- created is True only the first time this Level's
+    Label is seen, so callers can seed once-only content (e.g. a tracing
+    placeholder) without resurrecting it after the user deletes it."""
     obj = _find_arch(label)
+    created = obj is None
     if obj is None and Arch is not None:
         obj = Arch.makeBuildingPart()
     if obj is not None:
@@ -204,7 +223,7 @@ def _upsert_level(label, storey=False):
                 obj.IfcType = "Building Storey"
             except Exception:
                 pass
-    return obj
+    return obj, created
 
 
 def _upsert_group(name, label):
@@ -282,6 +301,57 @@ def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, arm_mm={datum_r}):
     return obj
 
 
+def _upsert_rect(name, label, cx_mm, cy_mm, cz_mm, xsize_mm, ysize_mm):
+    """Thin rectangle the size of the rendered image -- an optional tracing
+    guide inside a "To print" group. Only ever invoked once per element (by
+    the caller's created-guard); never touched again, so deleting it sticks."""
+    hx, hy = xsize_mm / 2.0, ysize_mm / 2.0
+    c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
+    pts = [
+        c + FreeCAD.Vector(-hx, -hy, 0),
+        c + FreeCAD.Vector(hx, -hy, 0),
+        c + FreeCAD.Vector(hx, hy, 0),
+        c + FreeCAD.Vector(-hx, hy, 0),
+    ]
+    obj = doc.getObject(name)
+    if obj is None:
+        obj = doc.addObject("Part::Feature", name)
+    obj.Shape = Part.makePolygon(pts + [pts[0]])
+    obj.Label = label
+    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
+        try:
+            obj.ViewObject.LineColor = (1.0, 0.0, 0.0)
+            obj.ViewObject.LineWidth = 1.0
+        except Exception:
+            pass
+    return obj
+
+
+def _upsert_page(name, label, template_path, editable_texts):
+    """Get-or-create a TechDraw page bound to an SVG title-block template,
+    refreshing its editable text fields (see freecad:editable in the SVG).
+    Starts with no Views -- the user assembles the actual drawing by hand."""
+    tmpl_name = name + "Template"
+    tmpl = doc.getObject(tmpl_name)
+    if tmpl is None:
+        tmpl = doc.addObject("TechDraw::DrawSVGTemplate", tmpl_name)
+    tmpl.Template = template_path
+    tmpl.Label = label + " Template"
+    page = doc.getObject(name)
+    if page is None:
+        page = doc.addObject("TechDraw::DrawPage", name)
+    page.Template = tmpl
+    page.Label = label
+    try:
+        current = dict(tmpl.EditableTexts)
+        current.update(editable_texts)
+        tmpl.EditableTexts = current
+    except Exception as exc:
+        FreeCAD.Console.PrintError(
+            f"[cloud2section] Could not set template fields on {label}: {exc}\\n")
+    return page
+
+
 def _nest(parent, *children):
     """File children into a group-like parent (Site / Building / group / Level)."""
     if parent is None:
@@ -319,26 +389,36 @@ FreeCAD.Console.PrintMessage(
 '''
 
 
-def generate_macro(metadata_path: Path, macro_path: Path) -> list[str]:
+def generate_macro(metadata_path: Path, macro_path: Path, proj=None) -> list[str]:
     """Read sections.json and write a FreeCAD BIM macro to macro_path.
 
     Returns any oversized-image sidecar warnings (see `_prepare_image`).
+    `proj` (a `project.Project`), if given and has `page_template` set, adds a
+    TechDraw print page + an empty "To print" group per element.
     """
     layout = load_layout(metadata_path)
     warnings: list[str] = []
-    macro_path.write_text(render_macro(layout, warnings), encoding="utf-8")
+    macro_path.write_text(render_macro(layout, warnings, proj), encoding="utf-8")
     return warnings
 
 
-def render_macro(layout: Layout, warnings: list[str] | None = None) -> str:
+def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -> str:
     """Emit the macro text for a computed Layout (pure string builder).
 
     Appends any oversized-image sidecar notices to `warnings` if given (see
     `_prepare_image`) -- the macro then references the downsampled sidecar
     instead of the full-resolution PNG for that element.
+
+    `proj`, if given and has a truthy `page_template`, additionally emits (per
+    element) a TechDraw page bound to that SVG template with its title-block
+    fields filled from `proj` + the element's own name, plus an empty "To
+    print" group (optionally seeded once with a tracing-guide rectangle) for
+    the user's own hand-drafted content. `proj=None` (the default) leaves the
+    per-element output byte-identical to before this feature existed.
     """
     if warnings is None:
         warnings = []
+    page_template = str(proj.page_template) if proj and proj.page_template else None
     header = _MACRO_HEADER.replace("{datum_r}", f"{layout.arm:.1f}")
     lines  = [header]
 
@@ -371,7 +451,8 @@ def render_macro(layout: Layout, warnings: list[str] | None = None) -> str:
         lines.append(f"# ── {el.name}")
         # The Level (BuildingPart) is the per-element container the user draws into.
         lines.append(
-            f"_level = _upsert_level({repr(el.name)}, storey={el.kind == 'plan'})"
+            f"_level, _level_created = _upsert_level({repr(el.name)}, "
+            f"storey={el.kind == 'plan'})"
         )
         macro_filepath = _prepare_image(img.filepath, warnings, el.name)
         lines.append(
@@ -397,6 +478,40 @@ def render_macro(layout: Layout, warnings: list[str] | None = None) -> str:
                 f"{sl.z:.1f}, {sl.color!r}, {sl.width})"
             )
             lines.append(f"_nest(_level, _img, _da, _db, _sl)")
+
+        if page_template:
+            base = _ident(el.name)
+            toprint_name = base + "ToPrint"
+            bbox_name = base + "Bbox"
+            page_name = base + "Page"
+            editable_texts = {
+                "ProjectName":    proj.project_title,
+                "ProjectStreet":  proj.project_street,
+                "ProjectTown":    proj.project_town,
+                "OwnerName":      proj.owner_name,
+                "OwnerAddress1":  proj.owner_address1,
+                "OwnerAddress2":  proj.owner_address2,
+                "BuildingName":   proj.building_name,
+                "PlanName":       el.name,
+                "PlanType":       proj.plan_type,
+                "DrawnInfo":      f"Gezeichnet von {proj.drawn_by} {proj.drawn_date}".strip(),
+                "Scale":          _suggest_scale(img.xsize, img.ysize),
+            }
+            lines.append(
+                f"_toprint = _upsert_group({repr(toprint_name)}, {repr(el.name + ' To print')})"
+            )
+            lines.append("_nest(_level, _toprint)")
+            lines.append("if _level_created:")
+            lines.append(
+                f"    _upsert_rect({repr(bbox_name)}, {repr(el.name + ' Trace bbox')}, "
+                f"{img.cx:.3f}, {img.cy:.3f}, {img.cz:.1f}, {img.xsize:.3f}, {img.ysize:.3f})"
+            )
+            lines.append(f"    _nest(_toprint, doc.getObject({repr(bbox_name)}))")
+            lines.append(
+                f"_page = _upsert_page({repr(page_name)}, {repr(el.name + ' Page')}, "
+                f"{repr(page_template)}, {editable_texts!r})"
+            )
+            lines.append("_nest(_level, _page)")
 
         # File this Level under its type group.
         _parent_var = _FOLDERS[el.kind][2]

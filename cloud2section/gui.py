@@ -7,7 +7,7 @@ Layout:
   Bottom      : progress bar + log.
 
 Menus:
-  File    → New project / Open project / Save / Add Cloud / Quit
+  File    → New project / Open project / Save / Add Cloud / Title block info / Quit
   Process → Process all (Ctrl+R) / Process selected (Ctrl+Shift+R) / Regenerate Preview
 """
 
@@ -20,10 +20,10 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QLocale, QProcess, QSettings, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QDate, QLocale, QProcess, QSettings, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame,
     QAbstractSpinBox, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
+from .project import PLAN_TYPES
 
 
 # ── settings / path helpers ─────────────────────────────────────────────────
@@ -121,6 +122,30 @@ def _write_toml(state: dict, path: Path) -> None:
     # padding has no GUI control; preserve a hand-edited value across saves.
     if p.get("padding"):
         lines.append(f"padding        = {_fmt_float(p['padding'], 4)}")
+    # Print-page template + title-block fields: only emitted when set
+    # (File > Title block info), so untouched projects gain no new keys.
+    if p.get("page_template"):
+        lines.append(f'page_template  = {repr(p["page_template"])}')
+    if p.get("project_title"):
+        lines.append(f'project_title  = {repr(p["project_title"])}')
+    if p.get("building_name"):
+        lines.append(f'building_name  = {repr(p["building_name"])}')
+    if p.get("project_street"):
+        lines.append(f'project_street = {repr(p["project_street"])}')
+    if p.get("project_town"):
+        lines.append(f'project_town   = {repr(p["project_town"])}')
+    if p.get("owner_name"):
+        lines.append(f'owner_name     = {repr(p["owner_name"])}')
+    if p.get("owner_address1"):
+        lines.append(f'owner_address1 = {repr(p["owner_address1"])}')
+    if p.get("owner_address2"):
+        lines.append(f'owner_address2 = {repr(p["owner_address2"])}')
+    if p.get("plan_type"):
+        lines.append(f'plan_type      = {repr(p["plan_type"])}')
+    if p.get("drawn_by"):
+        lines.append(f'drawn_by       = {repr(p["drawn_by"])}')
+    if p.get("drawn_date"):
+        lines.append(f'drawn_date     = {repr(p["drawn_date"])}')
     lines.append("")
     for cloud in state.get("clouds", []):
         lines.append("[[clouds]]")
@@ -250,6 +275,17 @@ def _load_state_from_toml(path: Path) -> dict:
             "render_mode":    proj.get("render_mode", "xray"),
             "point_size":     int(proj.get("point_size", 1)),
             "padding":        float(proj.get("padding", 0.0)),
+            "page_template":  proj.get("page_template", ""),
+            "project_street": proj.get("project_street", ""),
+            "project_town":   proj.get("project_town", ""),
+            "owner_name":     proj.get("owner_name", ""),
+            "owner_address1": proj.get("owner_address1", ""),
+            "owner_address2": proj.get("owner_address2", ""),
+            "project_title":  proj.get("project_title", ""),
+            "building_name":  proj.get("building_name", ""),
+            "plan_type":      proj.get("plan_type", PLAN_TYPES[0]),
+            "drawn_by":       proj.get("drawn_by", ""),
+            "drawn_date":     proj.get("drawn_date") or _today_ddmmyyyy(),
         },
         "clouds":   clouds,
         "facades":  [_sec(s, strip_w_back=True) for s in data.get("facades", [])],
@@ -258,12 +294,20 @@ def _load_state_from_toml(path: Path) -> dict:
     }
 
 
+def _today_ddmmyyyy() -> str:
+    return QDate.currentDate().toString("dd/MM/yyyy")
+
+
 def _default_state() -> dict:
     return {
         "project": {
             "name": "", "output_dir": "sections",
             "cell_size": 0.005, "slab_depth": 0.30, "n_voxel_layers": 64,
             "render_mode": "xray", "point_size": 1, "padding": 0.0,
+            "page_template": "", "project_street": "", "project_town": "",
+            "owner_name": "", "owner_address1": "", "owner_address2": "",
+            "project_title": "", "building_name": "", "plan_type": PLAN_TYPES[0],
+            "drawn_by": "", "drawn_date": _today_ddmmyyyy(),
         },
         "clouds": [],
         "facades": [], "sections": [], "plans": [],
@@ -627,10 +671,14 @@ class AboutDialog(QDialog):
 # ── Project Information dialog ──────────────────────────────────────────────
 
 class ProjectInfoDialog(QDialog):
-    """Read-only summary of the current project: name, file paths, render
-    defaults, clouds and element counts. Non-modal (like the Log window) so
-    it can stay open for reference while editing; call `refresh()` before
-    showing to pick up the latest state."""
+    """Read-only summary of the current project: file name, file paths,
+    render defaults, clouds and element counts. Non-modal (like the Log
+    window) so it can stay open for reference while editing; call
+    `refresh()` before showing to pick up the latest state.
+
+    Title-block / print-template fields (v0.14.0) moved out to their own
+    `TitleBlockDialog` (File > Title block info) in v0.14.1 -- this dialog
+    is purely informational again."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -644,7 +692,7 @@ class ProjectInfoDialog(QDialog):
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self._fields: dict[str, QLineEdit] = {}
         for key, label in (
-            ("name",        "Project name:"),
+            ("name",        "File name:"),
             ("toml",        "Project file:"),
             ("output",      "Output folder:"),
             ("cell_size",   "Cell size:"),
@@ -689,6 +737,129 @@ class ProjectInfoDialog(QDialog):
         else:
             text = "(none)"
         self._clouds_view.setPlainText(text)
+
+
+# ── Title block info dialog (v0.14.1) ───────────────────────────────────────
+
+class TitleBlockDialog(QDialog):
+    """Editable title-block / print-template fields used by the generated
+    TechDraw print pages (see "Print pages" in CLAUDE.md / freecad_macro.py):
+    project title, building name, project/owner address, date, drawn-by,
+    type of plan, and the SVG template path itself. Non-modal, like the
+    other reference dialogs; call `refresh()` before showing."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Title Block Info")
+        self.setMinimumSize(420, 360)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 12)
+        layout.setSpacing(8)
+
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self._fields: dict[str, QLineEdit] = {}
+        for key, label in (
+            ("project_title",  "Project title:"),
+            ("building_name",  "Building name:"),
+            ("project_street", "Project street:"),
+            ("project_town",   "Project town:"),
+            ("owner_name",     "Owner name:"),
+            ("owner_address1", "Owner address 1:"),
+            ("owner_address2", "Owner address 2:"),
+            ("drawn_by",       "Drawn by:"),
+        ):
+            edit = QLineEdit()
+            edit.editingFinished.connect(lambda k=key, e=edit: self._on_field_changed(k, e))
+            form.addRow(label, edit)
+            self._fields[key] = edit
+
+        self._date_edit = QDateEdit()
+        self._date_edit.setDisplayFormat("dd/MM/yyyy")
+        self._date_edit.setCalendarPopup(True)
+        self._date_edit.dateChanged.connect(self._on_date_changed)
+        form.addRow("Date:", self._date_edit)
+
+        self._plan_type_combo = QComboBox()
+        self._plan_type_combo.addItems(PLAN_TYPES)
+        self._plan_type_combo.currentTextChanged.connect(self._on_plan_type_changed)
+        form.addRow("Type of plan:", self._plan_type_combo)
+
+        layout.addLayout(form)
+
+        tmpl_row = QHBoxLayout()
+        self._template_edit = QLineEdit()
+        self._template_edit.setReadOnly(True)
+        tmpl_browse_btn = QPushButton("Browse…")
+        tmpl_browse_btn.clicked.connect(self._on_browse_template)
+        tmpl_row.addWidget(self._template_edit)
+        tmpl_row.addWidget(tmpl_browse_btn)
+        form.addRow("Template SVG:", tmpl_row)
+
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.close)
+        layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignRight)
+
+    def _on_field_changed(self, key: str, edit: QLineEdit):
+        main = self.parent()
+        if main is None:
+            return
+        main._state.setdefault("project", {})[key] = edit.text().strip()
+        main._mark_dirty()
+
+    def _on_date_changed(self, date: QDate):
+        main = self.parent()
+        if main is None:
+            return
+        main._state.setdefault("project", {})["drawn_date"] = date.toString("dd/MM/yyyy")
+        main._mark_dirty()
+
+    def _on_plan_type_changed(self, text: str):
+        main = self.parent()
+        if main is None:
+            return
+        main._state.setdefault("project", {})["plan_type"] = text
+        main._mark_dirty()
+
+    def _on_browse_template(self):
+        main = self.parent()
+        if main is None:
+            return
+        start_dir = (str(main._toml_path.parent) if main._toml_path else _last_dir())
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select print template (SVG)", start_dir,
+            "SVG files (*.svg);;All files (*)",
+        )
+        if not path:
+            return
+        new_path = Path(path)
+        _remember_dir(new_path)
+        stored = main._store_cloud_path(new_path)
+        main._state.setdefault("project", {})["page_template"] = stored
+        main._mark_dirty()
+        self._template_edit.setText(stored)
+        self._template_edit.setCursorPosition(0)
+
+    def refresh(self, state: dict):
+        proj = state.get("project", {})
+        for key, edit in self._fields.items():
+            edit.setText(proj.get(key, ""))
+            edit.setCursorPosition(0)
+
+        date_str = proj.get("drawn_date") or _today_ddmmyyyy()
+        date = QDate.fromString(date_str, "dd/MM/yyyy")
+        self._date_edit.blockSignals(True)
+        self._date_edit.setDate(date if date.isValid() else QDate.currentDate())
+        self._date_edit.blockSignals(False)
+
+        self._plan_type_combo.blockSignals(True)
+        plan_type = proj.get("plan_type") or PLAN_TYPES[0]
+        idx = self._plan_type_combo.findText(plan_type)
+        self._plan_type_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._plan_type_combo.blockSignals(False)
+
+        self._template_edit.setText(proj.get("page_template", ""))
+        self._template_edit.setCursorPosition(0)
 
 
 # ── Properties widgets (no Delete button — handled by toolbar "-") ─────────────
@@ -1175,6 +1346,7 @@ class MainWindow(QMainWindow):
         self._progress_dlg = ProgressDialog(self)
         self._about_dlg    = AboutDialog(self)
         self._info_dlg     = ProjectInfoDialog(self)
+        self._titleblock_dlg = TitleBlockDialog(self)
         self.setWindowTitle("cloud2section")
         self.resize(1400, 860)
         self.setAcceptDrops(True)  # drop a .toml file anywhere to open it
@@ -1211,6 +1383,9 @@ class MainWindow(QMainWindow):
         cloud_act.setShortcut(QKeySequence("Ctrl+Shift+O"))
         cloud_act.triggered.connect(self._open_cloud_file)
         fm.addAction(cloud_act)
+        titleblock_act = QAction("Title block info…", self)
+        titleblock_act.triggered.connect(self._show_title_block_info)
+        fm.addAction(titleblock_act)
         fm.addSeparator()
         self._export_menu = fm.addMenu("Export")
         fm.addSeparator()
@@ -1501,6 +1676,12 @@ class MainWindow(QMainWindow):
         self._info_dlg.show()
         self._info_dlg.raise_()
         self._info_dlg.activateWindow()
+
+    def _show_title_block_info(self):
+        self._titleblock_dlg.refresh(self._state)
+        self._titleblock_dlg.show()
+        self._titleblock_dlg.raise_()
+        self._titleblock_dlg.activateWindow()
 
     # ── tree ──────────────────────────────────────────────────────────────────
 

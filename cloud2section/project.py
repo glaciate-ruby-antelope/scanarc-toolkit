@@ -11,6 +11,21 @@ cell_size   = 0.005               # metres per pixel, default 5 mm
 slab_depth  = 0.30                # metres, default 30 cm (facades/sections only)
 n_voxel_layers = 64               # accumulation depth resolution
 
+# Optional: TechDraw print page per element (see freecad_macro.py). Omit
+# page_template entirely to skip page generation (default, fully backward compatible).
+# All fields below are edited via the GUI's File > Title block info dialog.
+page_template   = "template.svg"  # relative to this TOML; A3-landscape SVG w/ freecad:editable fields
+project_title   = "My House"      # title-block "Project name" field (independent of `name` above)
+building_name   = "My House"      # title-block "Building name" field
+project_street  = "Bahnhofstrasse 1"
+project_town    = "8000 Zürich"
+owner_name      = "Jane Doe"
+owner_address1  = "Seestrasse 2"
+owner_address2  = "8001 Zürich"
+plan_type       = "Gebäudeaufnahme"  # one of PLAN_TYPES
+drawn_by        = "LC"
+drawn_date      = "07/07/2026"      # DD/MM/YYYY, freeform display string
+
 # One or more aligned point clouds. Every render uses ALL clouds merged unless it
 # names a subset via `clouds = [...]`. The legacy single `las_file = "cloud.laz"`
 # under [project] is still accepted and becomes one cloud named after its stem.
@@ -44,6 +59,13 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+
+# Title-block "type of plan" choices (SIA-style project phases), in dropdown
+# order. First entry is the default -- this app's primary use case.
+PLAN_TYPES = (
+    "Gebäudeaufnahme", "Vorstudien", "Projektierung",
+    "Ausschreibung", "Realisierung", "Bewirtschaftung",
+)
 
 
 @dataclass
@@ -102,6 +124,17 @@ class Project:
     render_mode:    str = "xray"   # project-level default: "xray" or "surface"
     point_size:     int = 1        # project-level default pixels per point
     padding:        float = 0.0    # extra absolute margin (m); on top of the 10% proportional margin
+    page_template:   Optional[Path] = None   # SVG TechDraw title-block template, resolved absolute
+    project_street:  str = ""
+    project_town:    str = ""
+    owner_name:      str = ""
+    owner_address1:  str = ""
+    owner_address2:  str = ""
+    project_title:   str = ""              # title-block "Project name" field (independent of `name`)
+    building_name:   str = ""              # title-block "Building name" field
+    plan_type:       str = PLAN_TYPES[0]   # one of PLAN_TYPES; default "Gebäudeaufnahme"
+    drawn_by:        str = ""
+    drawn_date:      str = ""              # "DD/MM/YYYY", freeform display string
 
     @property
     def cloud_names(self) -> list[str]:
@@ -254,4 +287,15 @@ def load_project(toml_path: Path) -> Project:
         render_mode=proj.get("render_mode", "xray"),
         point_size=int(proj.get("point_size", 1)),
         padding=float(proj.get("padding", 0.0)),
+        page_template=(base / proj["page_template"]).resolve() if proj.get("page_template") else None,
+        project_street=proj.get("project_street", ""),
+        project_town=proj.get("project_town", ""),
+        owner_name=proj.get("owner_name", ""),
+        owner_address1=proj.get("owner_address1", ""),
+        owner_address2=proj.get("owner_address2", ""),
+        project_title=proj.get("project_title", ""),
+        building_name=proj.get("building_name", ""),
+        plan_type=proj.get("plan_type", PLAN_TYPES[0]),
+        drawn_by=proj.get("drawn_by", ""),
+        drawn_date=proj.get("drawn_date", ""),
     )

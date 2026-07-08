@@ -1,0 +1,220 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   width="420mm"
+   height="297mm"
+   viewBox="0 0 420 297"
+   version="1.1"
+   id="svg1"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg"
+   xmlns:freecad="https://www.freecad.org/wiki/index.php?title=Svg_Namespace">
+  <defs
+     id="defs1" />
+  <path
+     style="fill:none;fill-opacity:1;stroke:#999999;stroke-width:0.2;stroke-dasharray:none;stroke-opacity:1"
+     d="M 359.13377,20 V 280"
+     id="path1" />
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-279.06937"
+     y="367.84668"
+     id="text1"
+     freecad:editable="ProjectName"
+     transform="rotate(-90)"><tspan
+       id="tspan1"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-279.06937"
+       y="367.84668">Project name</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-279.06937"
+     y="372.67975"
+     id="text1-7"
+     freecad:editable="ProjectStreet"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-279.06937"
+       y="372.67975">Project Street</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-279.06937"
+     y="377.51282"
+     id="text1-7-3"
+     freecad:editable="ProjectTown"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9-7"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-279.06937"
+       y="377.51282">Project Town</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-204.75266"
+     y="367.84668"
+     id="text1-0"
+     transform="rotate(-90)"><tspan
+       id="tspan1-6"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-204.75266"
+       y="367.84668">Bauherr</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-204.75266"
+     y="372.67975"
+     id="text1-7-32"
+     freecad:editable="OwnerName"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9-0"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-204.75266"
+       y="372.67975">Bauherr name</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-204.75266"
+     y="377.51282"
+     id="text1-7-3-61"
+     freecad:editable="OwnerAddress1"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9-7-5"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-204.75266"
+       y="377.51282">Bauherr adress</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-204.75266"
+     y="382.27539"
+     id="text1-7-3-61-6"
+     freecad:editable="OwnerAddress2"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9-7-5-5"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-204.75266"
+       y="382.27539">Bauherr adress</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-144.17215"
+     y="367.84668"
+     id="text1-0-7"
+     transform="rotate(-90)"><tspan
+       id="tspan1-6-4"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-144.17215"
+       y="367.84668">ScanArc GmbH</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-144.17215"
+     y="372.67975"
+     id="text1-7-32-5"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9-0-2"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-144.17215"
+       y="372.67975">Gäuggelistrasse 37</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-144.17215"
+     y="377.51282"
+     id="text1-7-3-61-5"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9-7-5-4"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-144.17215"
+       y="377.51282">CH - 7000 Chur</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-144.17215"
+     y="382.27539"
+     id="text1-7-3-61-6-7"
+     transform="rotate(-90)"><tspan
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-144.17215"
+       y="382.27539"
+       id="tspan2">+41 81 508 14 01</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-75.548218"
+     y="382.27539"
+     id="text1-0-7-7"
+     transform="rotate(-90)"><tspan
+       id="tspan1-6-4-8"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-75.548218"
+       y="382.27539">Plan Nr. XXX 3 100 EG S A3 1:50</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-75.548218"
+     y="372.67975"
+     id="text1-7-32-5-6"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9-0-2-8"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-75.548218"
+       y="372.67975">Grösse ISO A3</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-75.548218"
+     y="377.51282"
+     id="text1-7-3-61-5-8"
+     freecad:editable="DrawnInfo"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9-7-5-4-4"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-75.548218"
+       y="377.51282">Gezeichnet von LC 01.09.2019</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-279.06937"
+     y="403.8396"
+     id="text1-7-3-6"
+     freecad:editable="PlanType"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9-7-1"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-279.06937"
+       y="403.8396">Gebäudeaufnahme</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-279.06937"
+     y="389.39679"
+     id="text1-7-3-6-5"
+     freecad:editable="BuildingName"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9-7-1-0"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-279.06937"
+       y="389.39679">Building name</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-75.548218"
+     y="367.84668"
+     id="text1-7-3-6-1"
+     freecad:editable="Scale"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9-7-1-9"
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-75.548218"
+       y="367.84668">Masstab 1:50</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:7.05556px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, Normal ';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal"
+     x="-279.06937"
+     y="398.43149"
+     id="text1-7-3-2"
+     freecad:editable="PlanName"
+     transform="rotate(-90)"><tspan
+       id="tspan1-9-7-8"
+       style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:7.05555556px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, Normal ';stroke-width:0.359;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal"
+       x="-279.06937"
+       y="398.43149">Plan name</tspan></text>
+  <text
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.52777778px;font-family:'Cera Pro';-inkscape-font-specification:'Cera Pro, @opsz=32';writing-mode:lr-tb;direction:ltr;fill:#000000;stroke-width:0.359;stroke-linecap:round;stroke-linejoin:round;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+     x="-144.15099"
+     y="386.58636"
+     id="text3"
+     transform="rotate(-90)"><tspan
+       style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
+       x="-144.15099"
+       y="386.58636"
+       id="tspan3">office@scan-arc.ch</tspan></text>
+</svg>

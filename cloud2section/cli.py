@@ -724,7 +724,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
         json.dump(metadata, f, indent=2, ensure_ascii=False)
 
     if not no_macro:
-        macro_warnings = generate_macro(meta_path, macro_path)
+        macro_warnings = generate_macro(meta_path, macro_path, proj=proj)
         for w in macro_warnings:
             click.echo(f"  [WARNING] {w}", err=True)
 
@@ -849,7 +849,7 @@ def export_macro(project_file: Path, output: Path | None):
     """Regenerate the .FCMacro from existing images (no rendering)."""
     proj, meta_path, base_name = _export_paths(project_file)
     macro_path = output or project_file.parent / f"{base_name}.FCMacro"
-    warnings = generate_macro(meta_path, macro_path)
+    warnings = generate_macro(meta_path, macro_path, proj=proj)
     for w in warnings:
         click.echo(f"  [WARNING] {w}", err=True)
     click.echo(f"✓  FreeCAD macro → {macro_path}")

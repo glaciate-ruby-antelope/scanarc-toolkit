@@ -72,8 +72,12 @@ def _upsert_building(label):
 
 
 def _upsert_level(label, storey=False):
-    """Arch BuildingPart used as a grouping/drawing container (a BIM Level)."""
+    """Arch BuildingPart used as a grouping/drawing container (a BIM Level).
+    Returns (obj, created) -- created is True only the first time this Level's
+    Label is seen, so callers can seed once-only content (e.g. a tracing
+    placeholder) without resurrecting it after the user deletes it."""
     obj = _find_arch(label)
+    created = obj is None
     if obj is None and Arch is not None:
         obj = Arch.makeBuildingPart()
     if obj is not None:
@@ -83,7 +87,7 @@ def _upsert_level(label, storey=False):
                 obj.IfcType = "Building Storey"
             except Exception:
                 pass
-    return obj
+    return obj, created
 
 
 def _upsert_group(name, label):
@@ -161,6 +165,57 @@ def _upsert_datum(name, label, cx_mm, cy_mm, cz_mm, arm_mm=546.7):
     return obj
 
 
+def _upsert_rect(name, label, cx_mm, cy_mm, cz_mm, xsize_mm, ysize_mm):
+    """Thin rectangle the size of the rendered image -- an optional tracing
+    guide inside a "To print" group. Only ever invoked once per element (by
+    the caller's created-guard); never touched again, so deleting it sticks."""
+    hx, hy = xsize_mm / 2.0, ysize_mm / 2.0
+    c = FreeCAD.Vector(cx_mm, cy_mm, cz_mm)
+    pts = [
+        c + FreeCAD.Vector(-hx, -hy, 0),
+        c + FreeCAD.Vector(hx, -hy, 0),
+        c + FreeCAD.Vector(hx, hy, 0),
+        c + FreeCAD.Vector(-hx, hy, 0),
+    ]
+    obj = doc.getObject(name)
+    if obj is None:
+        obj = doc.addObject("Part::Feature", name)
+    obj.Shape = Part.makePolygon(pts + [pts[0]])
+    obj.Label = label
+    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
+        try:
+            obj.ViewObject.LineColor = (1.0, 0.0, 0.0)
+            obj.ViewObject.LineWidth = 1.0
+        except Exception:
+            pass
+    return obj
+
+
+def _upsert_page(name, label, template_path, editable_texts):
+    """Get-or-create a TechDraw page bound to an SVG title-block template,
+    refreshing its editable text fields (see freecad:editable in the SVG).
+    Starts with no Views -- the user assembles the actual drawing by hand."""
+    tmpl_name = name + "Template"
+    tmpl = doc.getObject(tmpl_name)
+    if tmpl is None:
+        tmpl = doc.addObject("TechDraw::DrawSVGTemplate", tmpl_name)
+    tmpl.Template = template_path
+    tmpl.Label = label + " Template"
+    page = doc.getObject(name)
+    if page is None:
+        page = doc.addObject("TechDraw::DrawPage", name)
+    page.Template = tmpl
+    page.Label = label
+    try:
+        current = dict(tmpl.EditableTexts)
+        current.update(editable_texts)
+        tmpl.EditableTexts = current
+    except Exception as exc:
+        FreeCAD.Console.PrintError(
+            f"[cloud2section] Could not set template fields on {label}: {exc}\n")
+    return page
+
+
 def _nest(parent, *children):
     """File children into a group-like parent (Site / Building / group / Level)."""
     if parent is None:
@@ -190,7 +245,7 @@ _folder_sections = _upsert_group('FolderSections', 'Sections')
 _nest(_building, _folder_sections)
 
 # ── sud
-_level = _upsert_level('sud', storey=False)
+_level, _level_created = _upsert_level('sud', storey=False)
 _img = _upsert_plane('sudImage', 'sud Image', '/nonexistent/proj/sections/sud.png', 3500.000, 7570.667, -100.0, 7000.000, 5000.000)
 _da = _upsert_datum('sudDatumA', 'sud Datum A', 3718.667, 2569.333, -100.0)
 _db = _upsert_datum('sudDatumB', 'sud Datum B', 3281.333, 2132.000, -100.0)
@@ -199,7 +254,7 @@ _nest(_level, _img, _da, _db, _sl)
 _nest(_folder_facades, _level)
 
 # ── BB
-_level = _upsert_level('BB', storey=False)
+_level, _level_created = _upsert_level('BB', storey=False)
 _img = _upsert_plane('BBImage', 'BB Image', '/nonexistent/proj/sections/BB.png', 11373.333, 7320.667, -100.0, 8200.000, 4300.000)
 _da = _upsert_datum('BBDatumA', 'BB Datum A', 9685.412, 3643.560, -100.0)
 _db = _upsert_datum('BBDatumB', 'BB Datum B', 10303.895, 3643.560, -100.0)
