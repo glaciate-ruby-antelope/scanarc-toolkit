@@ -123,3 +123,26 @@ las_file = "cloud/scan.e57"
 """, encoding="utf-8")
     out = _load_state_from_toml(p)
     assert out["clouds"] == [{"name": "scan.e57", "path": "cloud/scan.e57"}]
+
+
+def test_cell_size_change_survives_the_full_write_and_cli_load_path(tmp_path):
+    """The Cell size combo (gui.py) only ever edits state["project"]["cell_size"]
+    in memory -- this asserts that value actually reaches disk via _write_toml
+    and is read back correctly by cli.py's own loader (project.load_project),
+    which is what `cloud2section run` uses at render time. Without this, a
+    laptop-side resolution change could silently re-render at the old size."""
+    from cloud2section.project import load_project
+    state = _default_state()
+    state["project"].update(name="X")
+    state["clouds"] = [{"name": "lidar", "path": "cloud/scan.laz"}]
+    (tmp_path / "cloud").mkdir()
+    (tmp_path / "cloud" / "scan.laz").touch()
+
+    state["project"]["cell_size"] = 0.002   # simulates picking "2 mm"
+    toml_path = tmp_path / "t.toml"
+    _write_toml(state, toml_path)
+
+    # GUI's own reader
+    assert _load_state_from_toml(toml_path)["project"]["cell_size"] == 0.002
+    # cli.py's reader -- what `cloud2section run` actually uses
+    assert load_project(toml_path).cell_size == 0.002

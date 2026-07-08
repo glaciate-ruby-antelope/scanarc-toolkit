@@ -33,7 +33,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
-from .project import PLAN_TYPES, SCALE_OPTIONS
+from .project import CELL_SIZE_OPTIONS_MM, PLAN_TYPES, SCALE_OPTIONS
 from .projection import _DEFAULT_SURFACE_POINT_SIZE
 
 
@@ -84,22 +84,27 @@ def _same_cloud_files(cached: list[str], current: list[str],
     return [_norm(r) for r in cached] == [_norm(r) for r in current]
 
 
-def _effective_slab(sec: dict, sec_type: str, proj_slab: float) -> tuple[float, float]:
+def _effective_slab(sec: dict, sec_type: str) -> tuple[float, float]:
     """Effective (w_front, w_back) for drawing a facade/section on the canvas.
 
-    Defaults match the CLI: facade = 1 m front / full depth behind; section =
-    2 m front / 0 m behind.  Explicit values (including 0.0) are honoured.
+    Facades: fixed display-only values matching the new (w=0 .. -inf) render
+    model (v0.18.0) -- w_front/w_back/slab_depth on a facade are inert for
+    rendering (see cli._vertical_bounds) and this function no longer reads
+    them. Canvas.py's FacadeItem never actually draws a depth rectangle for
+    sec_type=="facade" (only sections get one), so this return value has no
+    visible effect today either way.
+    Sections: unchanged -- 2 m front / 0 m behind by default, explicit
+    values (including 0.0) honoured.
     """
+    if sec_type == "facade":
+        return 0.0, 0.0
     w_front = sec.get("w_front")
     if w_front is None:
-        w_front = 1.0 if sec_type == "facade" else 2.0
+        w_front = 2.0
     w_back = sec.get("w_back")
     if w_back is None:
-        if sec_type == "facade":
-            w_back = sec.get("slab_depth") or proj_slab
-        else:
-            w_back = sec.get("slab_depth")
-            w_back = w_back if w_back is not None else 0.0
+        w_back = sec.get("slab_depth")
+        w_back = w_back if w_back is not None else 0.0
     return float(w_front), float(w_back)
 
 
@@ -1632,6 +1637,27 @@ class MainWindow(QMainWindow):
         self._add_cloud_btn.clicked.connect(self._open_cloud_file)
         add_hl.addWidget(self._add_cloud_btn)
         clouds_lay.addWidget(add_row)
+
+        # Project-wide pixel size (resolution/speed/PNG-weight trade-off).
+        cell_row = QWidget()
+        cell_hl = QHBoxLayout(cell_row)
+        cell_hl.setContentsMargins(0, 4, 0, 0)
+        cell_hl.setSpacing(4)
+        cell_hl.addWidget(QLabel("Cell size:"))
+        self._cell_size_combo = QComboBox()
+        self._cell_size_combo.addItems([f"{mm} mm" for mm in CELL_SIZE_OPTIONS_MM])
+        self._cell_size_combo.setCurrentText("5 mm")
+        self._cell_size_combo.setToolTip(
+            "Project-wide pixel size for every rendered image. Smaller = "
+            "sharper but slower to render and heavier PNGs/FreeCAD documents; "
+            "larger = coarser, faster, and lighter. Changing this marks every "
+            "facade/section/plan for re-render -- run Process all, then "
+            "re-export the macro to sync an already-open FreeCAD document."
+        )
+        self._cell_size_combo.currentTextChanged.connect(self._on_cell_size_changed)
+        cell_hl.addWidget(self._cell_size_combo, 1)
+        clouds_lay.addWidget(cell_row)
+
         clouds_lay.addStretch(1)   # keep rows pinned to the top if given extra height
         side_split.addWidget(clouds_box)
 
@@ -2008,8 +2034,7 @@ class MainWindow(QMainWindow):
             self._add_plan_canvas_item(i, plan)
 
     def _add_facade_canvas_item(self, sec_type: str, index: int, sec: dict):
-        proj_slab = self._state.get("project", {}).get("slab_depth", 0.30)
-        w_front, w_back = _effective_slab(sec, sec_type, proj_slab)
+        w_front, w_back = _effective_slab(sec, sec_type)
         key = (sec_type, index)
         item = self._top_canvas.add_facade_item(
             p1=sec["p1"], p2=sec["p2"],
@@ -2110,9 +2135,10 @@ class MainWindow(QMainWindow):
         items[index]["p1"] = list(p1)
         items[index]["p2"] = list(p2)
         if sec_type != "facade":
-            # Facades have no depth handles; canvas drag only changes p1/p2.
-            # Updating w_front/w_back here would overwrite None (=infinite depth)
-            # with the canvas item's slab_depth fallback value.
+            # Facades have no depth handles (fixed depth model, v0.18.0);
+            # canvas drag only changes p1/p2. Writing w_front/w_back here for
+            # a facade would store _effective_slab's display-only placeholder
+            # (0.0, 0.0) as if it were a real override.
             items[index]["w_front"] = w_front
             items[index]["w_back"]  = w_back
         if self._selected_key == key:
@@ -2150,8 +2176,7 @@ class MainWindow(QMainWindow):
             items[index].update(d)
             ci = self._canvas_items.get((sec_type, index))
             if ci:
-                proj_slab = self._state.get("project", {}).get("slab_depth", 0.30)
-                wf, wb = _effective_slab(d, sec_type, proj_slab)
+                wf, wb = _effective_slab(d, sec_type)
                 ci.set_geometry(d["p1"], d["p2"], wf, wb)
                 ci.set_name(d["name"])
                 self._update_tree_label(sec_type, index, d["name"])
@@ -2485,6 +2510,37 @@ class MainWindow(QMainWindow):
         # with no clouds there is nothing above it to separate from.
         self._cloud_sep.setVisible(bool(self._state.get("clouds")))
         self._refresh_props_clouds()
+        self._refresh_cell_size_combo()
+
+    def _refresh_cell_size_combo(self):
+        """Sync the Cell size combo's displayed value to state, without firing
+        _on_cell_size_changed (would otherwise re-mark/re-enqueue everything
+        just from loading a project)."""
+        cur_mm = float(self._state.get("project", {}).get("cell_size", 0.005)) * 1000.0
+        closest = min(CELL_SIZE_OPTIONS_MM, key=lambda mm: abs(mm - cur_mm))
+        self._cell_size_combo.blockSignals(True)
+        idx = self._cell_size_combo.findText(f"{closest} mm")
+        self._cell_size_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._cell_size_combo.blockSignals(False)
+
+    def _on_cell_size_changed(self, text: str):
+        """User picked a new project-wide pixel size. Every already-rendered
+        image was produced at the old resolution, so enqueue the whole
+        project -- same treatment as any other project-wide geometry change
+        (see _bg_enqueue call sites) -- so both the background queue and an
+        explicit Process all converge every image to the new cell size."""
+        try:
+            mm = float(text.replace("mm", "").strip())
+        except ValueError:
+            return
+        new_cell = mm / 1000.0
+        proj = self._state.setdefault("project", {})
+        if abs(new_cell - float(proj.get("cell_size", 0.005))) < 1e-9:
+            return
+        proj["cell_size"] = new_cell
+        self._mark_dirty()
+        for name in self._element_names():
+            self._bg_enqueue(name)
 
     def _refresh_props_clouds(self):
         """Sync each props widget's 'Render from' checkboxes to the cloud list."""

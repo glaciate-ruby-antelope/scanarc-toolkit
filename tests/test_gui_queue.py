@@ -437,3 +437,46 @@ def test_load_file_geometry_change_detected(app, tmp_path):
         w._bg_shutdown()
         w._dirty = False
         w.close()
+
+
+# ── Cell size dropdown (Clouds panel, v0.17.0) ──────────────────────────────
+
+def test_cell_size_combo_defaults_to_5mm(win):
+    win._rebuild_cloud_panel()
+    assert win._cell_size_combo.currentText() == "5 mm"
+
+
+def test_cell_size_combo_snaps_to_closest_preset(win):
+    win._state["project"]["cell_size"] = 0.0031   # not one of the presets
+    win._rebuild_cloud_panel()
+    assert win._cell_size_combo.currentText() == "3 mm"
+    # Display-only: the stored value is untouched until the user picks something.
+    assert win._state["project"]["cell_size"] == 0.0031
+
+
+def test_selecting_cell_size_updates_state_and_enqueues_everything(win):
+    win._rebuild_cloud_panel()
+    win._bg_dirty.clear()
+    win._cell_size_combo.setCurrentText("2 mm")
+    assert win._state["project"]["cell_size"] == pytest.approx(0.002)
+    assert win._bg_dirty == {"nord", "sud"}
+    assert win._dirty is True
+
+
+def test_reselecting_same_value_is_a_noop(win):
+    win._rebuild_cloud_panel()
+    win._bg_dirty.clear()
+    win._dirty = False
+    win._cell_size_combo.setCurrentText("5 mm")   # already the default
+    assert win._bg_dirty == set()
+    assert win._dirty is False
+
+
+def test_refresh_never_fires_the_change_handler(win):
+    """Loading/rebuilding the panel must only ever *display* the stored value,
+    never enqueue a re-render just from opening a project."""
+    win._state["project"]["cell_size"] = 0.004
+    win._bg_dirty.clear()
+    win._rebuild_cloud_panel()
+    assert win._cell_size_combo.currentText() == "4 mm"
+    assert win._bg_dirty == set()

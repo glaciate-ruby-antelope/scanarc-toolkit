@@ -74,6 +74,13 @@ PLAN_TYPES = (
 # title-block "Scale" text and the DraftView's numeric Scale (1/N).
 SCALE_OPTIONS = ("1:100", "1:50")
 
+# GUI dropdown presets (mm) for the project-wide `cell_size` (pixel size).
+# `cell_size` itself stays a free float in the TOML/dataclass -- these are
+# just the convenience choices offered in the Clouds panel; a hand-edited or
+# legacy value that isn't one of these still loads and renders normally, the
+# GUI just shows the closest preset for it (see gui.py's cell-size combo).
+CELL_SIZE_OPTIONS_MM = (2, 3, 4, 5)
+
 
 @dataclass
 class CloudDef:
@@ -95,10 +102,12 @@ class SectionDef:
     cut_point_size: Optional[int] = None  # pixel width of the bold cut line (cut sections); None = 3
     # Explicit slab bounds in the plane-normal (w) direction.
     # Positive w = outward (toward camera/scanner side of the plane).
-    # Facade defaults: w_front=1.0m, w_back=∞  (camera-side cap + full depth behind)
+    # Facades: inert (v0.18.0) -- always rendered from the plane (w=0) to
+    #   full depth behind (-inf), unconditionally; see cli._vertical_bounds.
+    #   Kept as fields only because sections (below) still use them.
     # Section defaults: w_front=2.0m, w_back=0.0m  (2 m slab in front of the cut)
-    w_front:     Optional[float] = None   # metres in front of plane (toward camera)
-    w_back:      Optional[float] = None   # metres behind plane (into building/wall)
+    w_front:     Optional[float] = None   # metres in front of plane (toward camera); sections only
+    w_back:      Optional[float] = None   # metres behind plane (into building/wall); sections only
     clouds:      Optional[list[str]] = None  # render from these cloud names; None = all
     cloud_point_sizes: Optional[dict[str, int]] = None  # {cloud_name: pixels}; absent cloud = auto
     # Opt-in: give this element its own TechDraw print page + a plan number

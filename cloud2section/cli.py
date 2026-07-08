@@ -33,49 +33,74 @@ _INF_DEPTH = 10_000.0  # practical "infinity" — further than any real building
 
 # Rough per-worker RAM budget used to size the default `--jobs 0` (auto)
 # worker pool -- see _default_auto_jobs(). Deliberately conservative: a
-# worker's actual peak scales with the project's cell_size and cloud size
-# (observed ~4.5 GB/worker on a real 2mm-cell_size, ~1 GB-LAZ project), which
-# isn't known before rendering starts. `--jobs N` remains the explicit
-# override for a user who knows their specific project needs more or fewer.
-_RAM_GB_PER_JOB = 4.0
+# worker's actual peak scales with the project's cell_size and cloud size,
+# which isn't known before rendering starts -- but render_mode IS known (the
+# full job list is built before worker count is picked), and surface mode is
+# far more memory-hungry than xray (v0.18.0's sort-based rasterize retains
+# the whole in-slab point set at once; a single real 222M-point facade at
+# 2mm/px measured ~21.5 GB peak RSS run sequentially -- see CLAUDE.md's
+# "RAM-bounded chunked projection" addendum). Xray's voxel accumulation is
+# bounded by n_voxel_layers and stays much cheaper. `--jobs N` remains the
+# explicit override for a user who knows their specific project needs more
+# or fewer than this picks.
+_RAM_GB_PER_JOB_XRAY = 3.0
+_RAM_GB_PER_JOB_SURFACE = 10.0
 # Reserved for the OS, the GUI process itself, and everything else running,
-# before any of the remaining RAM is offered to worker processes.
+# on top of _available_ram_gb() already excluding memory actively in use.
 _RAM_GB_RESERVED = 4.0
-# Absolute ceiling regardless of cores/RAM -- guards against a pathological
-# case (huge core count + huge RAM + tiny job list) spawning an excessive
-# number of processes for no real benefit (shared-cloud fork overhead, memory
-# bandwidth contention) rather than any specific measured limit.
-_AUTO_JOBS_CEILING = 16
+# Absolute ceiling regardless of cores/RAM -- a real crash (OOM-killed by the
+# kernel) was observed at 15 workers on a 20-core/64 GB machine rendering a
+# project with several large surface-mode facades (v0.16.0's flat MemTotal-
+# based sizing let RAM "budget" scale up unboundedly with machine size,
+# ignoring that a single worker's actual cost is highly variable and
+# genuinely can spike into double-digit GB -- see the incident note in
+# CLAUDE.md). This ceiling is a hard backstop independent of the RAM/core
+# math above, not a specific measured safe number.
+_AUTO_JOBS_CEILING = 8
 
 
-def _total_ram_gb() -> float | None:
-    """Total system RAM in GiB, or None if it can't be determined (non-Linux,
-    or /proc/meminfo unreadable). Mirrors projection._chunk_pts()'s
-    MemAvailable reading, but reads MemTotal -- a fixed machine property,
-    not a snapshot of what's free right now -- since this sizes the default
-    worker pool once at startup, not a hot per-chunk allocation."""
+def _available_ram_gb() -> float | None:
+    """Currently available system RAM in GiB (not total installed), or None
+    if it can't be determined (non-Linux, or /proc/meminfo unreadable).
+    Mirrors projection._chunk_pts()'s MemAvailable reading -- deliberately
+    NOT MemTotal (a fixed machine property): sizing the worker pool off total
+    capacity ignores whatever else is already using RAM (browser, IDE, other
+    apps), which is exactly what contributed to a real OOM crash -- MemTotal
+    said 64 GB was free to use, but a meaningful chunk was already spoken
+    for. `MemAvailable` is a live snapshot at pool-sizing time; it doesn't
+    account for memory the *render itself* will additionally need later
+    (that's what `_RAM_GB_RESERVED` and the per-job budgets are for), or for
+    other apps launched after the pool starts."""
     try:
         with open("/proc/meminfo") as f:
             for line in f:
-                if line.startswith("MemTotal:"):
+                if line.startswith("MemAvailable:"):
                     return int(line.split()[1]) / (1024 * 1024)
     except (OSError, ValueError, IndexError):
         pass
     return None
 
 
-def _default_auto_jobs() -> int:
+def _default_auto_jobs(has_surface: bool = False) -> int:
     """Worker count for `--jobs 0` (auto): the largest of (cores, a rough RAM
     budget) that still respects both, so the same default scales sensibly
     between e.g. a 32 GB laptop and a 64 GB desktop instead of a flat cap
     that ignores machine size entirely. Falls back to the old flat cap of 4
-    when total RAM can't be determined (matches pre-v0.16 behavior)."""
+    when available RAM can't be determined (matches pre-v0.16 behavior).
+
+    `has_surface`: True if any job in the batch is render_mode="surface" --
+    when so, every worker is budgeted at the higher `_RAM_GB_PER_JOB_SURFACE`
+    rate, since the pool's scheduler doesn't know in advance which worker
+    will pull which job (any of them could land a large surface render), so
+    sizing off the cheaper xray rate while surface jobs are in the mix would
+    silently reintroduce the OOM risk this function exists to prevent."""
     cpu_n = os.cpu_count() or 1
-    ram_gb = _total_ram_gb()
+    ram_gb = _available_ram_gb()
     if ram_gb is None:
         return min(cpu_n, 4)
     budget = max(0.0, ram_gb - _RAM_GB_RESERVED)
-    ram_jobs = max(1, int(budget // _RAM_GB_PER_JOB))
+    per_job = _RAM_GB_PER_JOB_SURFACE if has_surface else _RAM_GB_PER_JOB_XRAY
+    ram_jobs = max(1, int(budget // per_job))
     return max(1, min(cpu_n, ram_jobs, _AUTO_JOBS_CEILING))
 
 # Worker-process globals.  On Linux the pool uses the "fork" start method, so
@@ -145,10 +170,11 @@ def _vertical_bounds(sec: SectionDef, proj: Project, sec_type: str) -> tuple[flo
     direction triangle points the other way, at -w (see canvas.py) -- it
     points into the cut/view direction, not out toward the camera.
 
-    Facades: thin cap in front (w_front, default 1 m) sits on the +w/camera
-             side; everything behind (w_back, default ∞) extends into -w, the
-             direction the triangle points.
-             Camera → [w_front cap] → plane → [full depth behind, -w].
+    Facades: fixed, non-configurable (v0.18.0) -- always the section-line
+             plane (w=0) to full depth behind (-w, unbounded). `w_front`/
+             `w_back`/`slab_depth` on a SectionDef are read nowhere in this
+             branch; they're kept as dataclass fields only because sections
+             (below) still use them -- inert for facades.
     Sections: unlike facades, the "front" slab (w_front, default 2 m) is what
              you're looking AT when following the direction triangle, so it
              sits on the -w side; "behind" (w_back, default 0 m) is behind
@@ -157,14 +183,7 @@ def _vertical_bounds(sec: SectionDef, proj: Project, sec_type: str) -> tuple[flo
              the triangle].
     """
     if sec_type == "facade":
-        w_front = sec.w_front if sec.w_front is not None else 1.0
-        if sec.w_back is not None:
-            w_back = sec.w_back
-        elif sec.slab_depth is not None:
-            w_back = sec.slab_depth   # legacy: explicit slab_depth on facade → back bound
-        else:
-            w_back = _INF_DEPTH
-        return (-w_back, +w_front)
+        return (-_INF_DEPTH, 0.0)
     else:  # cut section
         # Default: show 2 m in the direction of the cut (the -w/triangle
         # side), 0 m behind the viewer (+w). Legacy explicit slab_depth still
@@ -424,14 +443,13 @@ def _process_vertical(
         click.echo(f"    {name}: no RGB data — using xray")
         render_mode = "xray"
 
-    auto_sizes: dict[int, int] = {}
     if render_mode == "surface":
         overrides = None
         if cloud_point_sizes and name_to_idx:
             overrides = {
                 name_to_idx[n]: v for n, v in cloud_point_sizes.items() if n in name_to_idx
             }
-        img, u_min_m, u_max_m, v_min_m, v_max_m, cell_size, auto_sizes = generate_surface(
+        img, u_min_m, u_max_m, v_min_m, v_max_m, cell_size = generate_surface(
             cloud, colors,
             origin, u_hat, v_hat, n_hat,
             cell_size=cell_size,
@@ -502,11 +520,6 @@ def _process_vertical(
         "p1_xy":       points_xy[0],
         "p2_xy":       points_xy[1],
     }
-    if auto_sizes and name_to_idx:
-        idx_to_name = {v: k for k, v in name_to_idx.items()}
-        meta["cloud_point_sizes_auto"] = {
-            idx_to_name[i]: s for i, s in auto_sizes.items() if i in idx_to_name
-        }
     return meta
 
 
@@ -538,7 +551,6 @@ def _process_plan(
     v_hat  = np.array([0.0, 1.0, 0.0])   # world Y (Northing)
     n_hat  = np.array([0.0, 0.0, 1.0])   # world Z (vertical)
 
-    auto_sizes: dict[int, int] = {}
     if render_mode == "surface":
         overrides = None
         if plan.cloud_point_sizes and name_to_idx:
@@ -546,7 +558,7 @@ def _process_plan(
                 name_to_idx[n]: v for n, v in plan.cloud_point_sizes.items()
                 if n in name_to_idx
             }
-        img, u_min, u_max, v_min, v_max, cell_size, auto_sizes = generate_surface(
+        img, u_min, u_max, v_min, v_max, cell_size = generate_surface(
             cloud, colors,
             origin, u_hat, v_hat, n_hat,
             cell_size=cell_size,
@@ -602,11 +614,6 @@ def _process_plan(
         "v_min_m":     v_min,
         "v_max_m":     v_max,
     }
-    if auto_sizes and name_to_idx:
-        idx_to_name = {v: k for k, v in name_to_idx.items()}
-        meta["cloud_point_sizes_auto"] = {
-            idx_to_name[i]: s for i, s in auto_sizes.items() if i in idx_to_name
-        }
     return meta
 
 
@@ -629,11 +636,12 @@ def main():
     type=int, default=1,
     help="Parallel worker processes for image generation "
          "(1 = sequential, the default; 0 = auto, sized from CPU cores and "
-         "total RAM -- see _default_auto_jobs(); N = N workers). "
+         "available RAM -- see _default_auto_jobs(); N = N workers). "
          "Each worker holds its own multi-GB intermediate arrays, so parallel "
          "generation multiplies peak memory — the auto default is a rough "
-         "estimate, not a guarantee; pass an explicit N if you know your "
-         "project needs more or fewer workers than it picks.",
+         "estimate, not a guarantee (surface-mode renders in particular can "
+         "spike into double-digit GB per worker); pass an explicit N if you "
+         "know your project needs more or fewer workers than it picks.",
 )
 @click.option(
     "--no-macro", is_flag=True, default=False,
@@ -751,7 +759,8 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
 
     # ── Resolve worker count ──────────────────────────────────────────────────
     if jobs <= 0:
-        n_jobs = _default_auto_jobs()
+        has_surface = any(kw.get("render_mode") == "surface" for _, kw, _ in jobs_list)
+        n_jobs = _default_auto_jobs(has_surface=has_surface)
     else:
         n_jobs = jobs
     n_jobs = max(1, min(n_jobs, len(jobs_list)))

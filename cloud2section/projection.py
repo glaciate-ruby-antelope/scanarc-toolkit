@@ -187,7 +187,7 @@ def _auto_cell_size(
 
     Sizes each pixel to hold ~``target_pts_per_cell`` points on average
     (``cell ≈ sqrt(target · area / N)``), so a sparse photogrammetry roof gets
-    coarse pixels that the splat + hole-fill can connect into a solid surface,
+    coarse pixels that the dilation step can connect into a solid surface,
     while a dense facade stays fine.  Clamped to ``[base_cell, max_cell]`` — it
     only ever *coarsens* relative to the configured ``base_cell``, so dense
     surfaces are never blurred below the project default.
@@ -367,18 +367,6 @@ def render_side_view(
     return img, u_min, u_max, v_min, v_max
 
 
-def _shift2d(a: np.ndarray, dr: int, dc: int, fill) -> np.ndarray:
-    """Return ``a`` shifted by (dr, dc) rows/cols; cells shifted in = ``fill``."""
-    out = np.full_like(a, fill)
-    n_rows, n_cols = a.shape[0], a.shape[1]
-    tr0, tr1 = max(0, dr), n_rows + min(0, dr)
-    tc0, tc1 = max(0, dc), n_cols + min(0, dc)
-    sr0, sr1 = max(0, -dr), n_rows + min(0, -dr)
-    sc0, sc1 = max(0, -dc), n_cols + min(0, -dc)
-    out[tr0:tr1, tc0:tc1] = a[sr0:sr1, sc0:sc1]
-    return out
-
-
 def _rasterize_depth_rgb(
     u_f: np.ndarray,
     v_f: np.ndarray,
@@ -390,78 +378,110 @@ def _rasterize_depth_rgb(
     n_cols: int,
     n_rows: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Chunked depth-buffer rasterization: per pixel, keep the max-w point and
-    its colour (mid-grey if ``c_f`` is None). Returns (depth, rgb) 2D buffers,
-    empty pixels at depth -inf. Shared by generate_surface's single-buffer and
-    per-cloud paths.
-    """
-    chunk = _chunk_pts()
-    depth = np.full(n_rows * n_cols, -np.inf, dtype=np.float32)
-    for s in range(0, len(u_f), chunk):
-        col_idx, row_idx = _project_to_pixels(
-            u_f[s:s + chunk], v_f[s:s + chunk],
-            u_min, v_min, cell_size, n_cols, n_rows,
-        )
-        flat_idx = row_idx.astype(np.int64) * n_cols + col_idx
-        np.maximum.at(depth, flat_idx, w_f[s:s + chunk])
+    """Single-pass depth-buffer rasterization: per pixel, keep the max-w point
+    and its colour (mid-grey if ``c_f`` is None). Returns (depth, rgb) 2D
+    buffers, empty pixels at depth -inf. Shared by generate_surface's
+    single-buffer and per-cloud paths.
 
-    pix_rgb = np.zeros((n_rows * n_cols, 3), dtype=np.uint8)
-    for s in range(0, len(u_f), chunk):
-        col_idx, row_idx = _project_to_pixels(
-            u_f[s:s + chunk], v_f[s:s + chunk],
-            u_min, v_min, cell_size, n_cols, n_rows,
-        )
-        flat_idx = row_idx.astype(np.int64) * n_cols + col_idx
-        winner = w_f[s:s + chunk] == depth[flat_idx]
-        if c_f is not None:
-            pix_rgb[flat_idx[winner]] = c_f[s:s + chunk][winner]
-        else:
-            pix_rgb[flat_idx[winner]] = 128   # mid-grey when the cloud has no RGB
+    Replaces a prior two-pass implementation (an `np.maximum.at` scatter for
+    the depth buffer, then a second full re-scan to find the winner mask and
+    copy colour) with one vectorised sort: group points by pixel (`flat_idx`
+    ascending) with the frontmost (highest w) point first in each group
+    (`-w_f` ascending, i.e. w_f descending -- `np.lexsort`'s LAST key is
+    primary), then take each group's first entry via an adjacent-diff. This
+    avoids `np.maximum.at`, a slow unbuffered scatter-reduce, entirely.
+    `u_f`/`v_f`/`w_f`/`c_f` are the already RAM-bounded-chunked, in-slab
+    *retained* points from `_project_filter` (chunking there bounds only the
+    transient projection step, not this final array) -- sorting them here in
+    one shot, not per-chunk-then-merge, is what keeps this chunk-size
+    invariant (see test_chunked_pipeline_matches_single_pass).
+
+    Tie-break note: on an exact-w tie between two points landing in the same
+    pixel, this keeps whichever sorts first in `order` (stable sort, so the
+    lower-index point of the tied pair) -- the old two-pass version kept
+    whichever appeared *last* in `w_f`. No caller relies on tie-break
+    direction; noted here so it doesn't read as a bug later.
+    """
+    n_pix = n_rows * n_cols
+    depth = np.full(n_pix, -np.inf, dtype=np.float32)
+    pix_rgb = np.zeros((n_pix, 3), dtype=np.uint8)
+    if len(u_f) == 0:
+        return depth.reshape(n_rows, n_cols), pix_rgb.reshape(n_rows, n_cols, 3)
+
+    col_idx, row_idx = _project_to_pixels(
+        u_f, v_f, u_min, v_min, cell_size, n_cols, n_rows,
+    )
+    flat_idx = row_idx.astype(np.int64) * n_cols + col_idx
+
+    order = np.lexsort((-w_f, flat_idx))
+    sorted_flat = flat_idx[order]
+    first = np.empty(len(sorted_flat), dtype=bool)
+    first[0] = True
+    first[1:] = sorted_flat[1:] != sorted_flat[:-1]
+
+    winners = order[first]
+    win_flat = sorted_flat[first]
+
+    depth[win_flat] = w_f[winners]
+    if c_f is not None:
+        pix_rgb[win_flat] = c_f[winners]
+    else:
+        pix_rgb[win_flat] = 128   # mid-grey when the cloud has no RGB
 
     return depth.reshape(n_rows, n_cols), pix_rgb.reshape(n_rows, n_cols, 3)
 
 
-# Default splat footprint (pixels) for a surface-mode cloud with no explicit
+# Default enlarge footprint (pixels) for a surface-mode cloud with no explicit
 # override -- used both for the per-cloud table's "unmentioned cloud" fallback
 # and the whole-render "no overrides at all" fast path in generate_surface.
 # Raised from 1 (true native single-pixel) to 2 in v0.16.0: native size read
-# as faintly see-through too often in practice (grazing angles, sensor noise)
-# even with the resolution-aware interior hole-fill closing small gaps; 2px is
-# still a small, square (not disk) footprint -- well under _CIRCLE_THRESHOLD
-# below -- just enough to read as solid by default. An explicit non-default
-# `point_size` (the legacy uniform-override scalar) or a `cloud_point_sizes`
-# entry for a specific cloud both still override this per usual.
+# as faintly see-through too often in practice (grazing angles, sensor noise).
+# An explicit non-default `point_size` (the legacy uniform-override scalar) or
+# a `cloud_point_sizes` entry for a specific cloud both still override this.
 _DEFAULT_SURFACE_POINT_SIZE = 2
 
 _CIRCLE_THRESHOLD = 2  # half-widths above this use a disk kernel instead of a
-                        # square one -- softens the blocky/"mushy" look of large
-                        # auto-derived splats (a sparse secondary cloud sharing a
-                        # grid with a much denser one) without shrinking their
-                        # effective coverage radius, so solidity is unaffected.
-                        # Small/common splats (explicit point_size=2/3
-                        # overrides) stay square, unchanged.
+                        # square one -- softens the blocky/"mushy" look of
+                        # large dilations without shrinking their effective
+                        # coverage radius. Small/common sizes stay square.
 
 
-def _depth_aware_splat(
+def _dilate_points(
     pix_depth: np.ndarray, pix_rgb: np.ndarray, point_size: int
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Stamp each filled pixel over a (2*point_size-1)² footprint, depth-arbitrated.
+    """Grow each rendered point's footprint by (point_size - 1) pixels per
+    side (a `(2*point_size-1)²` square, or a disk above `_CIRCLE_THRESHOLD`),
+    depth-arbitrated: a target pixel is overwritten only when the growing
+    point's w (depth) is greater than whatever already occupies it, so a far
+    point can never smear over a nearer surface.
 
-    `point_size=1` is a no-op (the point's own native pixel, `half=0`); each
-    increment beyond that grows the footprint by one ring per side
-    (`half = point_size - 1`) -- every whole-pixel step visibly changes the
-    render (a previous `half = point_size // 2` mapping wasted every other
-    integer, e.g. 2 and 3 produced an identical footprint, which read as
-    "big jumps" when nudging a per-cloud override).
+    **Depth-awareness is load-bearing, not a nice-to-have (restored v0.18.2
+    after a real regression)**: v0.18.0 briefly made this a simple,
+    order-based "last write wins" growth (no depth check), reasoning that it
+    was an acceptable simplification now that interior hole-fill was also
+    removed. That was wrong. A facade's *exterior* wall commonly has
+    coverage gaps (grazing angles, occlusion, normal scan incompleteness);
+    the *interior* of the same building is usually scanned more completely.
+    Without a depth check, growing points near a gap let whichever point's
+    growth was processed last in the loop win that gap pixel regardless of
+    which side of the wall it was on -- so interior points frequently won
+    gap pixels over the (correct, nearer) exterior ones, and increasing
+    `point_size` only spread the wrong colour further, since it grows every
+    point uniformly with no way to prefer the nearer one. Symptoms reported:
+    a facade reading as see-through straight through to interior rooms even
+    at `point_size=6`, plus large blocky colour bleed at cloud silhouette
+    edges (many adjacent order-dependent pixels compounding along a dense
+    edge). This is exactly the failure mode `_depth_aware_splat` (this
+    function's pre-v0.18.0 name/behaviour) was originally built to prevent,
+    and is also why CloudCompare's own "increase point size until solid"
+    trick works: its point-sprite rendering is GPU depth-tested, so an
+    enlarged near point still correctly occludes a far one at the same
+    screen pixel -- the same property this function restores.
 
-    A target pixel is overwritten only when the splatting point's w (depth) is
-    greater than whatever already occupies it, so a far point can never smear
-    over a nearer surface — the failure mode of the old last-write square kernel,
-    which produced horizontal streaks on sparse clouds.  The result is
-    order-independent: each target keeps the colour of the frontmost source point
-    in its footprint.  Above `_CIRCLE_THRESHOLD`, the footprint is a disk rather
-    than a square (same radius, ~21% less area at the corners) to soften the
-    blocky look of large splats.  Returns (depth, rgb) 2D buffers.
+    `point_size=1` is a no-op. Still writes the depth buffer: it remains
+    load-bearing for `generate_surface`'s cross-cloud merge
+    (`take = depth_i > pix_depth`) and the final white-vs-filled compose
+    mask, in addition to this function's own intra-cloud depth arbitration.
     """
     out_d = pix_depth.copy()
     out_c = pix_rgb.copy()
@@ -489,129 +509,6 @@ def _depth_aware_splat(
     return out_d, out_c
 
 
-_CLOSE_RADIUS_MM = 10.0  # target real-world gap width (mm) the closing pass
-                          # should still classify as an interior hole rather than
-                          # exterior background -- converted to a pixel radius
-                          # per render (_close_radius_px) so it stays constant in
-                          # real terms as cell_size changes, instead of silently
-                          # shrinking on finer grids (see _close_radius_px).
-
-
-def _close_radius_px(cell_size: float) -> int:
-    """Closing radius in pixels, sized so 2*radius*cell_size stays close to
-    `_CLOSE_RADIUS_MM` regardless of resolution.
-
-    A real-world gap (grazing-angle coverage drop, sensor noise) has a fixed
-    physical width in mm. A *fixed pixel* closing radius (the pre-v0.13.8
-    behaviour, always 1 px) bridges a shrinking real-world distance as
-    cell_size gets finer -- e.g. 1 px bridged 10 mm at the old 5 mm default
-    but only 4 mm at 2 mm/px, so gaps that used to close (and render solid)
-    started reading as exterior/see-through purely because the grid got
-    finer, with no change to the actual scan coverage. Floored at 1 px, so
-    already-coarse renders (e.g. a sparse photogrammetry roof auto-coarsened
-    to ~18 mm/px) are completely unaffected -- this only ever grows the
-    radius for finer-than-`_CLOSE_RADIUS_MM`-implied grids, never shrinks it
-    below the old constant behaviour.
-    """
-    return max(1, round(_CLOSE_RADIUS_MM / 1000.0 / (2.0 * cell_size)))
-
-
-def _dilate_bool(mask: np.ndarray, radius: int) -> np.ndarray:
-    """OR of ``mask`` shifted by every offset within a ``radius`` square kernel."""
-    out = mask.copy()
-    for dr in range(-radius, radius + 1):
-        for dc in range(-radius, radius + 1):
-            if dr == 0 and dc == 0:
-                continue
-            out |= _shift2d(mask, dr, dc, False)
-    return out
-
-
-def _erode_bool(mask: np.ndarray, radius: int) -> np.ndarray:
-    """AND of ``mask`` shifted by every offset within a ``radius`` square kernel."""
-    out = mask.copy()
-    for dr in range(-radius, radius + 1):
-        for dc in range(-radius, radius + 1):
-            if dr == 0 and dc == 0:
-                continue
-            out &= _shift2d(mask, dr, dc, True)
-    return out
-
-
-def _fill_interior_holes(out_d: np.ndarray, out_c: np.ndarray, close_radius: int = 1) -> None:
-    """Fill enclosed empty pixels from the nearest filled pixel, in place.
-
-    Empty pixels reachable from the image border are treated as exterior
-    background and left white; only interior holes (pinholes inside the rendered
-    surface) are filled.  Each hole pixel takes the colour of its nearest filled
-    neighbour, preferring the one in front (highest w) on ties — a depth-aware
-    grassfire.  Operates in place on out_d / out_c.
-    """
-    NEG = -np.inf
-    n_rows, n_cols = out_d.shape
-    empty = out_d == NEG
-    if not empty.any():
-        return
-
-    # Morphological closing on the filled mask (dilate then erode by
-    # close_radius, see _close_radius_px): points are rendered at their true,
-    # un-inflated size (no splat floor -- see generate_surface's docstring),
-    # so narrow, few-pixel gaps between them -- from grazing angles, sensor
-    # noise, or simply normal point spacing -- are common and would otherwise
-    # chain into a path reaching the image border and get misclassified as
-    # exterior background instead of an interior hole, leaving the surface
-    # see-through there. This is what keeps the render solid WITHOUT
-    # enlarging any point: closing only affects which pixels the flood fill
-    # below is allowed to travel through; it doesn't change which pixels
-    # actually get filled (still the true `empty` mask), so a filled pixel
-    # still shows the real frontmost point's colour, not a synthetically
-    # dilated blob around it.
-    filled_closed = _erode_bool(_dilate_bool(~empty, close_radius), close_radius)
-    empty_for_flood = empty & ~filled_closed
-
-    # Flood the exterior: empty pixels connected to the border (4-connectivity).
-    exterior = np.zeros((n_rows, n_cols), dtype=bool)
-    exterior[0, :] = exterior[-1, :] = True
-    exterior[:, 0] = exterior[:, -1] = True
-    exterior &= empty_for_flood
-    max_iters = n_rows + n_cols
-    for _ in range(max_iters):
-        grown = exterior.copy()
-        grown[1:, :]  |= exterior[:-1, :]
-        grown[:-1, :] |= exterior[1:, :]
-        grown[:, 1:]  |= exterior[:, :-1]
-        grown[:, :-1] |= exterior[:, 1:]
-        grown &= empty_for_flood
-        if np.array_equal(grown, exterior):
-            break
-        exterior = grown
-
-    work = empty & ~exterior        # interior holes only (the true empty mask)
-    if not work.any():
-        return
-
-    offsets = [(-1, 0), (1, 0), (0, -1), (0, 1),
-               (-1, -1), (-1, 1), (1, -1), (1, 1)]
-    for _ in range(max_iters):
-        if not work.any():
-            break
-        best_d = np.full((n_rows, n_cols), NEG)
-        best_c = np.zeros((n_rows, n_cols, 3), dtype=np.uint8)
-        for dr, dc in offsets:
-            nd = _shift2d(out_d, dr, dc, NEG)
-            cand = work & (nd > best_d)
-            if cand.any():
-                nc = _shift2d(out_c, dr, dc, 0)
-                best_d[cand] = nd[cand]
-                best_c[cand] = nc[cand]
-        fill_now = work & (best_d > NEG)
-        if not fill_now.any():
-            break                   # remaining holes have no filled neighbour
-        out_d[fill_now] = best_d[fill_now]
-        out_c[fill_now] = best_c[fill_now]
-        work &= ~fill_now
-
-
 def generate_surface(
     points: np.ndarray,
     colors: np.ndarray | None,
@@ -628,10 +525,16 @@ def generate_surface(
     auto_cell: bool = False,
     source: np.ndarray | None = None,
     point_size_overrides: dict[int, int] | None = None,
-) -> tuple[Image.Image, float, float, float, float, float, dict[int, int]]:
+) -> tuple[Image.Image, float, float, float, float, float]:
     """
     Depth-buffer surface render: per pixel, keep the point with the highest w
     (outward normal = closest to the scanner / camera side).
+
+    No interior hole-fill (removed v0.18.0): a coverage gap (grazing angle,
+    sparse cloud) now renders as a visible white pinhole rather than being
+    automatically closed. `cell_size` (coarser grid, fewer/larger pixels) and
+    `point_size`/`point_size_overrides` (bigger per-point footprint, see
+    below) are the two levers to compensate manually.
 
     Args:
         points     : (N, 3) float64 point cloud
@@ -679,22 +582,13 @@ def generate_surface(
                      (unmentioned) cloud keeps rendering at that default. Only
                      consulted when `point_size` is left at its sentinel
                      default of `1`; an explicit non-`1` `point_size` bypasses
-                     this entirely. `_depth_aware_splat` switches to a
-                     disk-shaped footprint above `_CIRCLE_THRESHOLD` (see
-                     there) for a large override, to soften the blocky look
-                     without shrinking its coverage radius.
+                     this entirely. The per-point footprint growth itself
+                     (`_dilate_points`) is depth-aware -- see its docstring.
 
     Returns:
         img        : PIL Image, mode='RGB', white background
         u_min, u_max, v_min, v_max : image extents in metres
         cell_size  : the effective pixel size used (may be coarser if auto_cell)
-        auto_sizes : {cloud_id: _DEFAULT_SURFACE_POINT_SIZE} for every distinct
-                     cloud present, when `point_size == 1` and `source` was
-                     given -- i.e. what each cloud renders at absent an
-                     override, for callers that want to show that as a hint.
-                     Empty when `source` is None or `point_size != 1` (an
-                     explicit uniform override bypassed per-cloud handling
-                     entirely).
     """
     # Chunked project + slab filter (RAM-bounded, see _project_filter)
     u_f, v_f, w_f, c_f, src_f = _project_filter(
@@ -717,16 +611,12 @@ def generate_surface(
     distinct = np.unique(src_f) if src_f is not None else np.empty(0)
 
     if point_size == 1:
-        auto_sizes: dict[int, int] = {}
-        if src_f is not None:
-            for cid in distinct:
-                auto_sizes[int(cid)] = _DEFAULT_SURFACE_POINT_SIZE
         if point_size_overrides and src_f is not None:
-            # At least one cloud has a manual override: rasterize + splat
+            # At least one cloud has a manual override: rasterize + dilate
             # each source cloud independently at its own size (the default
-            # splat size, unless overridden), then merge depth-aware (same
-            # rule as _depth_aware_splat: whichever is frontmost per pixel
-            # wins).
+            # size, unless overridden), then merge -- this cross-cloud merge
+            # stays depth-aware (whichever cloud is frontmost per pixel
+            # wins), even though the intra-cloud dilation itself is not.
             pix_depth = np.full((n_rows, n_cols), -np.inf, dtype=np.float32)
             pix_rgb = np.zeros((n_rows, n_cols, 3), dtype=np.uint8)
             for cid in distinct:
@@ -737,43 +627,33 @@ def generate_surface(
                 depth_i, rgb_i = _rasterize_depth_rgb(
                     u_i, v_i, w_i, c_i, u_min, v_min, cell_size, n_cols, n_rows
                 )
-                depth_i, rgb_i = _depth_aware_splat(depth_i, rgb_i, size_i)
+                depth_i, rgb_i = _dilate_points(depth_i, rgb_i, size_i)
                 take = depth_i > pix_depth
                 pix_depth[take] = depth_i[take]
                 pix_rgb[take] = rgb_i[take]
         else:
             # No overrides: every point renders uniformly at the default
-            # splat size, in one pass -- no per-cloud masking/looping needed.
+            # size, in one pass -- no per-cloud masking/looping needed.
             pix_depth, pix_rgb = _rasterize_depth_rgb(
                 u_f, v_f, w_f, c_f, u_min, v_min, cell_size, n_cols, n_rows
             )
-            pix_depth, pix_rgb = _depth_aware_splat(
+            pix_depth, pix_rgb = _dilate_points(
                 pix_depth, pix_rgb, _DEFAULT_SURFACE_POINT_SIZE
             )
     else:
-        auto_sizes = {}
         pix_depth, pix_rgb = _rasterize_depth_rgb(
             u_f, v_f, w_f, c_f, u_min, v_min, cell_size, n_cols, n_rows
         )
-        # Depth-aware splat: give each point a (point_size)² footprint, but a
-        # far point can never overwrite a nearer one (fixes the streaking
-        # from the old last-write square kernel).
-        pix_depth, pix_rgb = _depth_aware_splat(pix_depth, pix_rgb, point_size)
+        pix_depth, pix_rgb = _dilate_points(pix_depth, pix_rgb, point_size)
 
-    # Close interior pinholes from the nearest filled pixel (depth-aware); the
-    # exterior background stays white.  Lets sparse photogrammetry roofs read as
-    # a solid surface once the splat has connected the points into a mass.
-    # Radius scales with cell_size so the real-world gap width this bridges
-    # doesn't shrink on finer grids (see _close_radius_px).
-    _fill_interior_holes(pix_depth, pix_rgb, _close_radius_px(cell_size))
-
-    # Compose: white where still empty (exterior + holes with no filled neighbour).
+    # Compose: white where still empty (no interior hole-fill, v0.18.0 --
+    # a coverage gap now stays a visible pinhole; see the docstring above).
     buf = np.where((pix_depth > -np.inf)[:, :, None], pix_rgb, np.uint8(255))
 
     # Flip vertically: row 0 = top of image = max v
     img_data = np.flipud(buf)
     img = Image.fromarray(img_data.astype(np.uint8), mode="RGB")
-    return img, u_min, u_max, v_min, v_max, cell_size, auto_sizes
+    return img, u_min, u_max, v_min, v_max, cell_size
 
 
 def overlay_section_cut(

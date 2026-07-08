@@ -198,18 +198,17 @@ name           = "My House"
 las_file       = "cloud/scan.e57"  # relative to this TOML; .laz also works
 output_dir     = "sections"
 cell_size      = 0.005             # metres per pixel (5 mm = 1:50 detail)
-slab_depth     = 0.30              # slab thickness for facades/sections
+slab_depth     = 0.30              # legacy default slab thickness (sections only; facades ignore it)
 n_voxel_layers = 64                # depth voxel resolution
 render_mode    = "xray"            # "xray" (default) or "surface"
 point_size     = 1                 # pixels per point for surface mode
 
 # Facades — pick left-to-right when standing outside facing the facade.
-# Slab: w_front (toward camera, default 1 m) + w_back (into building, default all).
+# Depth is fixed and non-configurable: always the section-line plane to full
+# depth behind it. w_front/w_back/slab_depth have no effect on a facade.
 [[facades]]
 name        = "nord"
 points      = [[x1, y1], [x2, y2]]
-# w_front   = 1.0    # default: 1 m cap toward camera
-# w_back    = 20.0   # default: all — explicit value to exclude distant noise
 cell_size   = 0.005  # optional override
 render_mode = "surface" # optional: show outermost surface in RGB instead of X-ray
 
@@ -244,7 +243,10 @@ n_voxel_layers = 128
 | `"surface"` | RGB colour, outermost point only | Thick slabs (pitched roofs) where interior bleed is a problem |
 
 Surface mode falls back to mid-grey if the point cloud has no RGB colour channels.
-Use `point_size = 2` or `3` to fill pixel gaps in sparse scans.
+Use `point_size = 2` or `3` to grow sparse points and fill pixel gaps -- this is a
+simple, non-depth-aware enlarge (no automatic gap-filling safety net), so a
+coverage gap still shows through unless `point_size` or a coarser `cell_size`
+compensates for it.
 
 ### Cell size guide
 
@@ -257,13 +259,8 @@ Use `point_size = 2` or `3` to fill pixel gaps in sparse scans.
 
 ### Slab depth guide
 
-**Facades** use `w_front` / `w_back`:
-
-| Use case               | w_front | w_back |
-|------------------------|---------|--------|
-| Standard exterior view | 1.0 m (default) | omit (all) |
-| Limit to building only | 1.0 m   | building depth (e.g. 15 m) |
-| Surface only (thin)    | 0.05 m  | 0.05 m |
+**Facades** have a fixed, non-configurable depth: always the section-line
+plane to full depth behind it. `w_front`/`w_back`/`slab_depth` have no effect.
 
 **Sections** default to `w_front = 2.0` m (in front of the cut) and `w_back = 0.0`:
 

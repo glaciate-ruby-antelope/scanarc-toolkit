@@ -184,24 +184,29 @@ Explicit `[[clouds]]` names a user chose are preserved verbatim.
 
 ### Facade slab model
 
-The section **plane** is placed at the wall surface (at the picks). The rendered
-volume is asymmetric, and — this is the one place facades and sections use
-*opposite* conventions for which side of the plane `w_front` extends into (see
-"Facade vs section: which side is `w_front`?" below for why):
+The section **plane** is placed at the wall surface (at the picks). **Facades
+are fixed and non-configurable (v0.18.0)**: always the section-line plane
+(`w=0`) to full depth behind it (`w=-∞`), unconditionally —
 
 ```
-camera  →  [w_front cap]  →  facade plane  →  [w_back depth]  →  ...
-                1.0 m (default)                   ∞ (default)
+facade plane  →  [full depth behind, unbounded]  →  ...
 ```
 
-- `w_front` (default `1.0` m): thin slice toward the camera — captures scanner
-  noise and any elements in front of the wall. Keeps the image clean.
-- `w_back` (default: all): everything behind the plane — the full wall, floors,
-  roof structure. Set an explicit value to exclude distant noise.
+`w_front`/`w_back`/`slab_depth` on a `[[facades]]` entry are accepted (kept
+for schema/round-trip compatibility, e.g. a hand-edited or older-version
+TOML) but **completely inert** — `cli._vertical_bounds`' facade branch reads
+none of them. This replaced the old asymmetric model (`w_front` default 1 m
+camera-side cap, `w_back` default ∞) — simplified because the whole point of
+the old front cap (keeping scanner noise/near-wall clutter out of the frame)
+turned out not to matter in practice, and removing the configurability
+removed a source of legacy `w_front`/`w_back`/`slab_depth` terminology
+confusion for no real loss of capability (surface mode's other levers —
+`cell_size`, `point_size`/`cloud_point_sizes` — are what actually matter for
+image quality; see "render_mode and point_size" below).
 
-For **cut sections** the slab sits on the *opposite* side from a facade's
-`w_front` — in the direction of the cut (the GUI's direction triangle points
-this way), not toward the camera:
+For **cut sections**, the slab model is **unchanged**: it sits on the
+opposite side from where a facade's old front cap sat — in the direction of
+the cut (the GUI's direction triangle points this way):
 
 ```
 [w_back depth]  →  cut plane  →  [w_front slab]  →  (the direction you're looking)
@@ -209,23 +214,21 @@ this way), not toward the camera:
 ```
 
 Set `w_back` (or legacy `slab_depth`) to also render some depth behind the
-viewer, on the camera side of the cut.
-
-Legacy: setting `slab_depth` on a `[[facades]]` entry is still accepted and
-maps to `w_back` (old symmetric behaviour no longer applies).
+viewer, on the camera side of the cut. Sections still fully honour
+`w_front`/`w_back`/`slab_depth` — only facades became inert to these fields.
 
 #### Facade vs section: which side is `w_front`?
 
 `cli._vertical_bounds` returns `(w_min, w_max)` in the plane's `w` (normal)
 coordinate, where **positive `w` is always the camera/scanner side** (outward
 from the wall) — this part never changes and is asserted by
-`geometry.define_vertical_plane` / `test_geometry.py`. What differs is which of
-`w_front`/`w_back` maps to positive vs negative `w`:
+`geometry.define_vertical_plane` / `test_geometry.py`.
 
-- **Facades**: `w_front` → `+w` (camera side), `w_back` → `-w` (into the
-  building). Unchanged since introduction.
+- **Facades**: fixed (v0.18.0) — always `(w_min, w_max) = (-_INF_DEPTH, 0.0)`,
+  no `w_front`/`w_back` concept for rendering at all (see "Facade slab model"
+  above).
 - **Sections**: `w_front` → `-w` (the direction of the cut), `w_back` → `+w`
-  (behind the viewer, camera side). **Flipped from facades on purpose.**
+  (behind the viewer, camera side) — unchanged.
 
 Why the split: the GUI's direction triangle (`canvas.py`, `FacadeItem._uvn`)
 points at `-w` for both types — "into the cut/view direction", not outward —
@@ -264,13 +267,24 @@ Three effective modes in practice:
 2. **Surface RGB** — facades with colour scan (shows real wall colours)
 3. **Xray + cut overlay** — sections: xray base + black thick points at the cut plane
 
-`point_size` (default `1`, TOML-only — see below) sets the square footprint in pixels
-per point for surface mode. The splat is **depth-aware** (a far point never overwrites
-a nearer one) and a follow-up **interior hole-fill** closes enclosed gaps from the
-nearest surface pixel, so the result is a clean solid surface instead of horizontal
-streaks. The exterior background stays white. Because surface mode also **auto-sizes
-the pixel** to the point density (see `auto_cell` / `_auto_cell_size`), a sparse
-photogrammetry roof already renders solid at `point_size = 1` *when rendered alone*.
+`point_size` (default `1`, TOML-only — see below) sets the square (or disk, see
+`_CIRCLE_THRESHOLD`) footprint in pixels per point for surface mode. **There is
+no interior hole-fill (removed v0.18.0)** — a coverage gap not reached by any
+point's grown footprint now renders as a visible white pinhole; `cell_size`
+(coarser grid) and `point_size`/`cloud_point_sizes` (bigger footprint) are the
+two manual levers to compensate. **The footprint growth itself IS depth-aware**
+(`_dilate_points`; briefly made order-based/non-depth-aware in v0.18.0, which
+caused a real regression — facades reading as see-through into interior
+rooms — and was reverted in v0.18.2, see "Why surface-mode facades render
+slower" below): a target pixel is grown into only when the growing point is
+nearer the camera than whatever already occupies it, so within reach of
+`point_size`, the correct (nearer) side of a wall always wins a shared gap
+pixel over whatever's behind it — this is the same property that makes
+CloudCompare's own "increase point size until solid" trick work (GPU
+depth-tested point sprites). Because surface mode also **auto-sizes the
+pixel** to the point density (see `auto_cell` / `_auto_cell_size`), a sparse
+photogrammetry roof still renders more solidly at a coarser resolution *when
+rendered alone*, independent of point_size.
 
 #### Point size: 2px default, manual per-cloud override (v0.13.5; default raised in v0.16.0)
 
@@ -292,83 +306,52 @@ tried and reverted, and a numeric cap that was tried and reverted). Whether a
 specific cloud needs a bigger footprint than the default in a given facade is
 now entirely a manual, visible decision (below), not a heuristic guess.
 
-**The default splat size was raised from 1px (true native) to 2px in
+**The default footprint was raised from 1px (true native) to 2px in
 v0.16.0** — `_DEFAULT_SURFACE_POINT_SIZE` in `projection.py`, consulted at two
 spots inside `generate_surface`: the `point_size_overrides.get(cid,
 _DEFAULT_SURFACE_POINT_SIZE)` fallback for an unmentioned cloud, and the
-"no overrides at all" fast path, which now also calls `_depth_aware_splat`
-(it used to skip splatting entirely there, since true 1px native needed no
-splat step). Reasoning: true native size still read as faintly see-through
-too often in practice — even with the resolution-aware interior hole-fill
-(below) closing small gaps — and a 2px footprint is a small enough square
-splat (well under `_CIRCLE_THRESHOLD`, so it doesn't become a disk) to read
-as solid by default without the blocky look of a larger override. This only
-moves the **sentinel's** target value; the sentinel mechanism itself (`1` =
-"use the default, consult the per-cloud table"; anything else = "explicit
-legacy uniform override, bypass the per-cloud table entirely") is unchanged,
-so `cloud_point_sizes` overrides keep working exactly as before.
+"no overrides at all" fast path, which also calls `_dilate_points` (was
+`_depth_aware_splat` before v0.18.0; it used to skip the step entirely at
+true 1px native, since native needed no growth). Reasoning: true native size
+read as faintly see-through too often in practice, and 2px is a small enough
+footprint to read as solid by default without an obviously blocky look. This
+only moves the **sentinel's** target value; the sentinel mechanism itself
+(`1` = "use the default, consult the per-cloud table"; anything else =
+"explicit legacy uniform override, bypass the per-cloud table entirely") is
+unchanged, so `cloud_point_sizes` overrides keep working exactly as before.
 
-Real-world coverage gaps in a native-size render (grazing angles, occlusion,
-sensor noise) do not read as see-through pinholes: `_fill_interior_holes` runs
-a small morphological **closing** pass (dilate the filled mask by a radius,
-then erode back) before flood-filling the exterior from the image border —
-this only changes which pixels the border flood is *allowed to travel
-through*, not which pixels actually get filled or how large they render. A
-narrow (few-pixel) gap between native-size points would otherwise chain a
-true interior region to the border and get misclassified as exterior
-background; closing corrects that classification so the gap fills from its
-nearest real point's colour instead of staying white, without any point
-growing larger than its true size.
+**Interior hole-fill was removed in v0.18.0; depth-aware point growth was
+briefly removed too, then restored in v0.18.2 after a real regression** —
+surface mode was too slow on real projects (confirmed empirically: the same
+facade on a real 222M-point project went from 57s at 5mm/px cell_size to
+7m12s at 2mm/px, worse than the pixel-count ratio alone predicts, because
+CPU utilization collapsed under memory pressure from the flood-fill/splat
+buffers). The morphological closing + border-flood-fill pinhole filler
+(`_fill_interior_holes`, `_close_radius_px`, `_CLOSE_RADIUS_MM`,
+`_dilate_bool`/`_erode_bool`) is gone entirely, with no replacement — see
+"Why surface-mode facades render slower" below for the full history. A
+coverage gap not reached by any point's grown footprint stays a visible
+pinhole; `cell_size` and `point_size`/`cloud_point_sizes` are the
+compensating manual levers (both already user-controllable).
 
-**The closing radius is resolution-aware, not a fixed pixel count
-(v0.13.8).** `_close_radius_px(cell_size)` returns
-`max(1, round(_CLOSE_RADIUS_MM / 1000 / (2·cell_size)))` — before this, the
-radius was a hardcoded `1` px, which bridges a real-world gap of
-`2·1·cell_size`: 10 mm at the old 5 mm/px default, but only **4 mm** once a
-project's `cell_size` is lowered to 2 mm. Grazing-angle real-world coverage
-gaps (window reveals, returns, any surface steeply angled to the *actual
-scanner's* incidence, not the render axis) have a roughly fixed physical
-width regardless of output resolution — so a facade that rendered perfectly
-solid at 5 mm/px could start showing those same gaps as see-through exterior
-background purely because the grid got finer, with no change to the actual
-scan coverage. `_close_radius_px` keeps the bridged real-world distance close
-to `_CLOSE_RADIUS_MM` (10 mm) as `cell_size` changes, and is floored at 1 px
-so already-coarse auto-cell-sized renders (e.g. a sparse photogrammetry roof
-at ~18 mm/px) are unaffected — it only ever grows the radius for finer grids,
-never shrinks below the old fixed-`1`-px behaviour. `generate_surface` computes
-it from the *effective* `cell_size` (after `_auto_cell_size` coarsening) and
-passes it into `_fill_interior_holes(pix_depth, pix_rgb, close_radius)`.
-
-This only affects the interior/exterior *classification* of empty pixels —
-same as before, it changes nothing about which pixels actually get filled or
-how large any point renders, so raising resolution keeps its real detail gain
-(sharper edges, no bigger splats) while not silently reintroducing pinholes
-that used to be masked by a coarser grid's wider effective bridging.
-
-**This does not fix everything a coarser grid used to paper over.** A
-surface region whose true point spacing exceeds twice `_CLOSE_RADIUS_MM`
-(any grazing angle severe enough) still shows through regardless of
-`cell_size`; the remaining manual lever there is a per-cloud
-`cloud_point_sizes` override (splat footprint) on that specific
-facade/section/plan, or denser source data — see "Per-cloud manual
-point-size override" above.
-
-**Every whole-pixel `point_size` step visibly changes the render (v0.13.4)** —
-`_depth_aware_splat` maps a splat size to a pixel radius via
-`half = point_size - 1` (was `point_size // 2`), so every increment beyond `1`
-grows the footprint by one ring, with no wasted step (the old `// 2` mapping
-paired up consecutive integers — `2` and `3` gave an identical 3×3 footprint,
-`4` and `5` an identical 5×5 — so nudging a size up by one visibly did nothing
-about half the time). **This changed what an existing numeric `point_size`/
-`cloud_point_sizes` value of 3 or more looks like** (bigger footprint than
-before `v0.13.4`; `1` and `2` are unaffected).
-
-**Large manual overrides use a disk, not a square, above `_CIRCLE_THRESHOLD`**
-— once `half` exceeds the threshold, `_depth_aware_splat` switches from a
-filled square to a filled disk of the same radius, softening the blocky
-"mushy" look of a large splat by ~21% (the corner area of a square vs its
-inscribed circle) without reducing the coverage radius. Small splats (at or
-below the threshold) stay square, unchanged.
+`_depth_aware_splat` (the point-growth step) was *also* simplified to a
+non-depth-aware "last write wins" operation in the same v0.18.0 change, on
+the reasoning that it was an acceptable simplification once hole-fill was
+gone too. **That was wrong and was reverted in v0.18.2**: a facade's
+exterior commonly has coverage gaps while the building's interior is
+usually scanned more completely, and without a depth check, growing points
+near a gap let whichever point's growth ran last in the loop win — usually
+the (denser) interior — regardless of which side of the wall it was
+actually on. Reported symptom: a facade rendering as see-through straight
+through to interior rooms even at `point_size=6`, since growing the
+footprint uniformly grows the wrong colour just as readily as the right
+one. Renamed to `_dilate_points` but restored to full depth-aware behaviour
+(a target pixel is grown into only when the growing point is nearer the
+camera, `_CIRCLE_THRESHOLD` disk-vs-square switch included) — this is also
+why CloudCompare's own "increase point size until solid" trick works: its
+point-sprite rendering is GPU depth-tested, so an enlarged near point still
+correctly occludes a far one at the same screen pixel. This property is
+load-bearing for surface mode's basic usability, not a nice-to-have.
 
 **An explicit non-default `point_size` (anything other than `1`) is a
 deliberate legacy/manual override and always wins uniformly**, bypassing the
@@ -388,7 +371,6 @@ render_mode = "xray"   # project default
 
 [[facades]]
 name        = "sud_roof"
-slab_depth  = 50.00
 render_mode = "surface"   # override for this facade
 # point_size not set: every cloud renders at native size by default
 ```
@@ -397,18 +379,12 @@ render_mode = "surface"   # override for this facade
 
 A specific facade can still be genuinely too sparse for one of its clouds
 (e.g. a LiDAR scan that's thinner than usual over that particular wall) —
-reading as faintly see-through at native size. Rather than the blunt,
-bypass-everything `point_size` scalar above, `[[facades]]`/`[[sections]]`/
-`[[plans]]` can carry `cloud_point_sizes = { cloud_name = pixels, ... }`: a
-per-cloud manual nudge that substitutes just that cloud's splat size, leaving
-every other (unmentioned) cloud at native size. `generate_surface`'s 7th
-return value, `auto_sizes`, reports `{cloud_id: 1}` for every distinct cloud
-present regardless of whether it's overridden — always `1` now, since there's
-no more per-cloud auto-derivation to report — which `cli.py` translates to
-`{cloud_name: 1}` and stores in `sections.json` as `cloud_point_sizes_auto`.
-**Since v0.13.6 nothing reads that field any more** (it existed for the GUI's
-grey ghost hint, removed below); it's vestigial metadata, kept only because
-stripping it would touch the render pipeline for no behavioural gain.
+reading as faintly see-through at native size, and no longer automatically
+closed by hole-fill (removed v0.18.0). Rather than the blunt, bypass-everything
+`point_size` scalar above, `[[facades]]`/`[[sections]]`/`[[plans]]` can carry
+`cloud_point_sizes = { cloud_name = pixels, ... }`: a per-cloud manual nudge
+that substitutes just that cloud's footprint size, leaving every other
+(unmentioned) cloud at native size.
 
 ```toml
 [[facades]]
@@ -1341,23 +1317,67 @@ Depth-buffer render — shows only the outermost surface, not the interior.
     pixel holds ~2 points, clamped to `[project cell_size, 0.10 m]`. Returned to
     the caller as a 6th value so the cut overlay + metadata use the same grid.
 3. Compute pixel indices `(row, col)` (same grid as xray)
-4. `np.maximum.at(depth, flat_idx, w_f)` — per-pixel maximum w
-5. Winner mask: `w_f == depth[flat_idx]` — one winner per pixel (frontmost point)
-6. Build per-pixel `pix_depth` (max w) + `pix_rgb` (winner colour, or mid-grey
-   if cloud has no RGB)
-7. **Depth-aware splat** (`_depth_aware_splat`): give each point a `point_size`²
-   footprint, but a target pixel is overwritten only when the splatting point's w
-   is greater than what already occupies it — so a far point can never smear over
-   a nearer surface. Order-independent (each target keeps the frontmost source in
-   its footprint). Replaces the old last-write square kernel, which produced
-   horizontal streaks on sparse clouds.
-8. **Interior hole-fill** (`_fill_interior_holes`): flood the exterior (empty
-   pixels reachable from the image border) and leave it white; fill only enclosed
-   interior holes from the nearest filled pixel via a depth-aware grassfire
-   (prefers the front/highest-w neighbour on ties). Closes pinholes so sparse
-   photogrammetry roofs read as a solid surface once the splat has connected the
-   points into a mass.
-9. Compose white where still empty, `np.flipud`, return 24-bit RGB (`mode="RGB"`)
+4. **Single-pass sort-based rasterize** (`_rasterize_depth_rgb`, rewritten
+   v0.18.0): `flat_idx = row*n_cols + col`, then
+   `order = np.lexsort((-w_f, flat_idx))` groups points by pixel with the
+   frontmost (highest w) point first in each group, and a boolean
+   adjacent-diff picks out each group's first entry in one vectorised pass —
+   giving both `pix_depth` (max w) and `pix_rgb` (frontmost colour, or
+   mid-grey if the cloud has no RGB) without the old two-pass
+   `np.maximum.at` + winner-mask re-scan (see "Why surface-mode facades used
+   to render slower" below for why this was worth doing).
+5. **Dilation** (`_dilate_points`, called `_depth_aware_splat` before
+   v0.18.0): give each filled pixel a `point_size`² (or disk, above
+   `_CIRCLE_THRESHOLD`) footprint, **depth-aware** — a target pixel is
+   overwritten only when the growing point's w is greater than what already
+   occupies it, so a far point can never smear over a nearer surface (this
+   was briefly removed in v0.18.0 and restored in v0.18.2 after a real
+   regression — see "Why surface-mode facades render slower" below). The
+   cross-cloud merge in the per-cloud-override path is separately
+   depth-aware too (whichever *cloud* is frontmost per pixel wins).
+6. Compose white where still empty (no interior hole-fill, removed v0.18.0 —
+   a coverage gap now stays a visible pinhole), `np.flipud`, return 24-bit
+   RGB (`mode="RGB"`)
+
+**Why surface-mode facades used to render slower than xray plans (resolved
+v0.18.0).** Investigated in v0.17.0 first: there was never a distance-from-
+camera estimate or first-chunk/first-slice heuristic to strip out — the old
+depth buffer already evaluated *every* in-slab point to find each pixel's
+frontmost winner, and even before facades became fully unbounded (v0.18.0,
+see "Facade slab model" above) a facade's slab already spanned nearly the
+whole building depth by default, so surface mode was never looking at a
+"first slice" to begin with. The real cost was structural, confirmed
+empirically on a real 222M-point project facade: 57s at 5mm/px cell_size vs.
+7m12s at 2mm/px — worse than the 6.25x pixel-count ratio alone predicts,
+because CPU utilization collapsed from 304% to 119% under memory pressure
+from the flood-fill/splat buffers (211M minor page faults vs 22M at 5mm).
+Two structural costs were identified and removed in v0.18.0:
+- The old `_rasterize_depth_rgb` made **two** chunked passes over every
+  point (one `np.maximum.at` pass for the depth buffer, one more to
+  re-derive the winner mask and copy colour) where `generate_xray`'s voxel
+  accumulation made one; `np.maximum.at` is also an unbuffered
+  scatter-reduce, markedly slower per element than a vectorised sort.
+  **Fixed**: replaced with the single-pass sort-based rasterize (step 4
+  above).
+- The old `_fill_interior_holes`'s exterior flood-fill was an iterative
+  border-BFS over the **whole pixel grid**, up to `n_rows + n_cols`
+  Python-level iterations each doing several full-array shift+OR passes
+  (and allocating full-grid temporaries every iteration) — cost scaled with
+  total pixel count (`1/cell_size²`), not point count, and xray had no
+  equivalent step at all. **Fixed**: removed entirely, no replacement (step
+  6 above) — the accepted product tradeoff is that a coverage gap now
+  renders as a visible pinhole instead of being automatically closed.
+The Cell size dropdown (GUI Clouds panel, v0.17.0) remains a direct,
+independent lever for pixel-count-bound costs (coarser `cell_size` → fewer
+pixels) on top of these structural fixes.
+
+**v0.18.0 also (mistakenly) dropped depth-awareness from step 5's point
+growth, reverted in v0.18.2** — see "Point size" above and `_dilate_points`'s
+own docstring for the full incident; unlike the two structural fixes above,
+this was a genuine regression (facades reading as see-through into interior
+rooms), not an accepted tradeoff, and the fix is a pure revert of that one
+piece with no new cost — the sort-based rasterize and hole-fill removal
+both stayed.
 
 RGB loading: LAZ/LAS `las.red/green/blue` (16-bit → /256 → uint8);
 E57 `colorRed/Green/Blue` (float 0-1 or 0-255 → normalised to uint8).
@@ -1598,6 +1618,42 @@ button (or the Process ▸ Regenerate Preview action). There is no longer a stat
 label under the title; loading/preview/error status goes to the status bar. The old
 `_set_cloud_label` / `_cloud_lbl` and the `_CLOUD_*_STYLE` constants are gone.
 
+**Cell size dropdown (v0.17.0).** Below the cloud rows, a "Cell size:" combo
+(`self._cell_size_combo`, `CELL_SIZE_OPTIONS_MM = (2, 3, 4, 5)` in `project.py`)
+edits the project-wide `cell_size` (pixel size in metres) that used to be
+TOML-only — the same field every render's `_compute_grid_bounds` uses, and
+the base/minimum a surface render's `_auto_cell_size` coarsens from. This is
+a resolution/speed/weight trade-off control: a coarser cell size means fewer
+pixels per image, which speeds up every render (xray's voxel accumulation and
+surface's `_dilate_points` both do per-pixel work that scales with grid size)
+and produces smaller PNGs and lighter FreeCAD image-plane decode footprints
+(see the CAD decode-budget notes under "Exports" — a coarser render is less
+likely to ever need the `_fcview.png`/`_dxfview.png` downsampled sidecar in
+the first place). Surface mode's *point*-bound costs (`_project_filter`,
+`_rasterize_depth_rgb`'s sort) don't shrink with cell_size — see "Why
+surface-mode facades used to render slower" above.
+
+`_refresh_cell_size_combo()` (called at the end of `_rebuild_cloud_panel`,
+so it covers every load/new/undo-restore path that already refreshes the
+cloud list) displays the **closest** of the 4 presets to the stored value
+under a `blockSignals` guard, so merely opening a project with a legacy or
+hand-edited non-preset `cell_size` never silently rewrites it — only an
+actual user selection does. `_on_cell_size_changed` writes the new value (a
+no-op if it's unchanged from the current one) and — because a resolution
+change invalidates literally every already-rendered PNG, not just the
+elements a normal edit would touch — calls `_bg_enqueue` for every name from
+`_element_names()`, the same "enqueue everything" treatment used nowhere
+else in the codebase (every other `_bg_enqueue` call site enqueues just the
+one element that changed). This makes the workflow "change cell size →
+Process all → re-export the macro" converge every image to the new
+resolution; the background queue picks the same names up on its own if the
+user doesn't run Process all explicitly. Re-running the macro afterward
+syncs an already-open FreeCAD document for free: `_upsert_plane` (the
+macro's per-Level image upsert) already updates `ImageFile`/`XSize`/`YSize`
+on the **existing** `Image::ImagePlane` object rather than creating a new
+one, so a smaller/coarser PNG swaps in place — no manual FreeCAD-side
+cleanup needed for a resolution downgrade (e.g. desktop → laptop mid-project).
+
 **Re-linking a missing cloud.** Paths are resolved by `_resolve_cloud_path`
 (TOML-relative → absolute); `_missing_clouds()` returns the cloud entries whose
 file is absent. A missing cloud's row is shown in red ("missing" instead of a
@@ -1813,7 +1869,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.16.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.18.2** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin (v0.4.0)
 
@@ -1853,24 +1909,59 @@ globals (`_WORKER_CLOUD` / `_WORKER_COLORS`) — no pickling of the multi-GB
 arrays. Each worker writes its own PNG and returns a metadata dict; results
 are reassembled in definition order.
 
-**`--jobs 0` sizes itself from both CPU cores and total RAM, not a flat
+**`--jobs 0` sizes itself from both CPU cores and available RAM, not a flat
 cap (v0.16.0).** `_default_auto_jobs()` (`cli.py`) replaces the old flat
-`min(cpu_count, 4)`: it reads `MemTotal` from `/proc/meminfo`
-(`_total_ram_gb()`), reserves `_RAM_GB_RESERVED = 4` GB for the OS/other
-processes, and budgets `_RAM_GB_PER_JOB = 4` GB per worker — a deliberately
-rough per-job estimate (CLAUDE.md's own "Generation concurrency & memory"
-section above documents actual per-section memory as highly variable, from
-well under 1 GB to double digits depending on cloud size/density and
-`cell_size`) picked to keep a 32 GB machine (the documented minimum spec) at
-a sensible ~6-7 workers rather than the old flat 4, while scaling up
-further on a 64 GB "standard" spec machine. The result is
-`min(cpu_count, ram_jobs, _AUTO_JOBS_CEILING=16)`, floored at 1. When
-`/proc/meminfo` can't be read (non-Linux, or the file's unexpectedly
-missing/malformed), `_default_auto_jobs()` falls back to the old flat
-`min(cpu_count, 4)` — same behavior as before this existed. This is a rough
-sizing heuristic, not a memory guarantee: a project with unusually fine
-`cell_size` or very dense/large clouds can still exceed the per-job budget
-and should pass an explicit `--jobs N` instead of relying on `0`.
+`min(cpu_count, 4)`: it reads `MemAvailable` from `/proc/meminfo`
+(`_available_ram_gb()`), reserves `_RAM_GB_RESERVED = 4` GB on top of that,
+and budgets a per-worker GB figure — floored at 1, capped at
+`_AUTO_JOBS_CEILING`. When `/proc/meminfo` can't be read (non-Linux, or the
+file's unexpectedly missing/malformed), `_default_auto_jobs()` falls back to
+the old flat `min(cpu_count, 4)` — same behavior as before this existed.
+
+**Incident (v0.18.0 → v0.18.1 fix): a real OOM crash on a 20-core/64 GB
+desktop.** Confirmed via `journalctl -k` (`oom-kill` entries, `Out of
+memory: Killed process ... (python)`) during a "Process all" run on a
+~200M-point project: the kernel OOM-killer fired with **15 concurrent
+`python` worker processes** alive simultaneously (matching
+`_default_auto_jobs()`'s v0.16.0-era output exactly for that machine: 20
+cores / 64 GB → `budget = 64 - 4 = 60`, `60 // 4 = 15`, `min(20, 15, 16) =
+15`), summing to tens of GB of resident memory on top of whatever else was
+already running (browser, IDE, terminal — a real desktop is never "just"
+cloud2section). Two compounding root causes, both fixed:
+1. **`MemTotal` instead of `MemAvailable`.** Sizing off total *installed*
+   RAM (a fixed machine property) ignores memory already in active use by
+   every other running program at launch time — `_chunk_pts()` in
+   `projection.py` already got this right (reads `MemAvailable`);
+   `_default_auto_jobs()` didn't. **Fixed**: renamed to `_available_ram_gb()`,
+   reads `MemAvailable`.
+2. **A flat `_RAM_GB_PER_JOB = 4` GB regardless of what's being rendered.**
+   `render_mode="surface"` jobs are far more memory-hungry than `"xray"` —
+   especially after v0.18.0's sort-based rasterize, which retains the whole
+   in-slab point set for a single `np.lexsort` (a real 222M-point facade at
+   2mm/px measured ~21.5 GB peak RSS run sequentially — see the "RAM-bounded
+   chunked projection" addendum below). Budgeting every worker at a uniform
+   4 GB was already documented as "a rough estimate, not a guarantee," but
+   proved unsafe in practice once a project's batch included several large
+   surface facades. **Fixed**: `_default_auto_jobs(has_surface: bool)` — the
+   full job list is already built before worker count is picked (`run()` in
+   `cli.py`), so `has_surface = any(kw["render_mode"] == "surface" for job in
+   jobs_list)` is known in advance; when `True`, every worker is budgeted at
+   `_RAM_GB_PER_JOB_SURFACE = 10` GB instead of `_RAM_GB_PER_JOB_XRAY = 3`
+   GB. This is conservative by design (the scheduler doesn't know in advance
+   *which* worker will pull the expensive job, so it assumes any of them
+   could) — plain xray-only projects still get a generous worker count.
+`_AUTO_JOBS_CEILING` was also lowered from `16` to `8` — a hard backstop
+independent of the RAM/core math, since the math alone (even RAM-corrected)
+can still scale unboundedly with machine size in a way per-job cost doesn't
+reliably track. Recomputing the incident scenario with the fix: 20 cores /
+64 GB, surface present → `budget = 60`, `60 // 10 = 6`, `min(20, 6, 8) = 6`
+workers — well under the 15 that crashed.
+
+This is still a rough sizing heuristic, not a memory guarantee: a project
+with unusually fine `cell_size`, very dense/large clouds, or several huge
+surface-mode facades landing on workers simultaneously can still exceed the
+per-job budget and should pass an explicit, lower `--jobs N` instead of
+relying on `0`.
 
 `geometry.project_to_plane` computes `points @ axis - (origin @ axis)` directly
 instead of materialising a `points - origin` (N, 3) copy, saving several GB of
@@ -1892,8 +1983,10 @@ Every render in `projection.py` now projects + slab-filters the cloud in
   `geometry.project_to_plane`; probe still uses it).
 - `generate_xray` builds voxel ids and runs `np.unique` **per chunk**, merging
   the per-chunk unique sets at the end, so no full-cloud int64 array ever exists.
-- `generate_surface` fills the depth buffer with chunked `np.maximum.at`
-  passes (buffer is float32; winner test is exact float32 equality).
+- `generate_surface`'s rasterize step (v0.18.0: a single sort over the
+  already RAM-bounded-chunked *retained* set, see the addendum below) is the
+  one place that deliberately does **not** loop in `_chunk_pts()`-sized
+  pieces — see why below.
 - `render_side_view` passes its Z-outlier clip as `generate_xray(v_clip=…)`
   instead of copying the whole cloud through a boolean mask.
 - `_load_all_clouds` short-circuits the single-cloud case (no concat buffer);
@@ -1905,6 +1998,35 @@ cloud, which OOM-killed 32 GB machines) to ~12 B/point retained float32 plus
 one chunk of transients. The remaining peak is the resident cloud + laspy's own
 load-time buffers. `tests/test_projection.py` asserts the chunked pipeline is
 bit-identical to a single-pass run.
+
+**Surface mode's sort-based rasterize adds a measured, accepted memory cost
+(v0.18.0).** `_rasterize_depth_rgb`'s single global `np.lexsort` over the
+retained (already slab-filtered) points is a deliberate exception to the
+"always chunk" rule above — sorting per-chunk-then-merging would need its own
+merge-of-partial-sorts logic for little benefit, since the retained set is
+already RAM-bounded by `_project_filter`'s own chunking. Measured before/after
+on the real ANO project's Westfassade facade (222M-point LiDAR cloud,
+`--jobs 1`, `/usr/bin/time -v`):
+
+| cell_size | metric | before (two-pass `np.maximum.at` + hole-fill) | after (sort + no hole-fill) |
+|---|---|---|---|
+| 5 mm/px | wall clock | 56.6 s | 71.5 s (+26%) |
+| 5 mm/px | peak RSS | 17.2 GB | 20.2 GB (+18%) |
+| 2 mm/px | wall clock | 431.5 s (7 m 11 s) | **91.4 s (1 m 31 s) — 4.7× faster** |
+| 2 mm/px | peak RSS | 17.2 GB | 21.5 GB (+25%) |
+| 2 mm/px | minor page faults | 211 M | **23.3 M — 9× fewer** |
+| 2 mm/px | CPU utilization | 119% (thrashing) | 216% (healthy, close to the 5mm run's 251%) |
+
+This confirms the hypothesis that motivated the whole v0.18.0 change: the old
+2mm/px slowdown was dominated by `_fill_interior_holes`'s allocation churn
+(visible in the page-fault collapse, not just a memory ceiling), not by raw
+point count — removing it collapsed the resolution-dependent blowup almost
+entirely. The sort itself does cost something (5mm/px got ~20% slower and
+~18% heavier, a real, accepted tradeoff of trading `np.maximum.at`'s
+low-memory-but-slow scatter for a faster-but-heavier sort), but 21.5 GB peak
+at the worst-measured case still leaves comfortable headroom under the
+documented 32 GB minimum spec. No fallback (chunked partial-sort-and-merge)
+was needed.
 
 ## Reordering elements (v0.4.0)
 
