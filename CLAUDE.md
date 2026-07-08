@@ -1272,6 +1272,84 @@ re-rendered in the background so images are (mostly) ready at export time.
   it?" before the usual unsaved-changes prompt, so closing the window mid-batch
   is a deliberate choice rather than a silently killed render.
 
+## Per-machine path remap (v0.19.0; extended to the print-page template v0.19.1)
+
+The `.FCMacro` embeds **absolute** paths for element images and (when
+`page_template` is set) the print-page title-block SVG, resolved at
+generation time (see "Recommended project folder layout" and "Print pages"
+above — this is deliberate, the `__file__`-relative approach was tried and
+abandoned for Flatpak reasons). That's a problem whenever the baked-in root
+no longer matches reality on the machine actually running the macro — the
+same project folder reached under a *different* root on a different machine
+(e.g. a server share mounted at `/mnt/server/Projects/…` in the office vs.
+a Syncthing copy at `/home/user/Projects/…` at home, or an
+external-drive copy elsewhere), **or the project folder simply renamed/moved
+on the same machine**. Either way the macro fails to find its files
+(`[cloud2section] Image not found: …`, or a broken/empty title-block page),
+and the only fix used to be re-running `cloud2section run`/`export macro`.
+
+**Fix**: `_upsert_plane` (element images) and `_upsert_page` (the title-block
+template) in the generated macro (`freecad_macro.py`) both call
+`_resolve_path(path)` before touching disk. If the embedded path exists,
+nothing changes. If it doesn't, `_load_path_remap()` reads
+`~/.config/cloud2section/path_remap.json` — a **machine-local** file, never
+part of the project/TOML/macro — a JSON list of `{"from": "<old prefix>",
+"to": "<new prefix>"}` objects, tried **in order**; the first prefix
+substitution whose result exists on disk is used. No match (missing file, or
+no rule's substitution exists on disk) falls back to the original path
+unchanged, so both functions' existing missing-file handling is
+byte-identical to before this existed. Rules are cached per macro run
+(`_path_remap_rules` global).
+
+```json
+[
+  {"from": "/mnt/server/Projects", "to": "/home/user/Projects"}
+]
+```
+
+Because rules are plain prefix substitutions (not just a mount-root swap),
+one rule can cover an entire root that's structurally identical on both
+machines, while a project whose folder differs by more than the root (e.g. a
+locally-tuned copy with a different `cell_size` suffix in its folder name, or
+a one-off rename) needs its own longer, more specific `"from"` prefix — put
+such overrides **before** the general rule in the list, since the first
+substitution that resolves to an existing file wins. A rename/move rule can
+be left in `path_remap.json` permanently even after the macro is eventually
+regenerated for that project: the freshly baked-in path then already matches
+reality, so `_resolve_path`'s first `os.path.isfile` check succeeds and the
+rule's substitution branch is never reached — it's inert, not wrong. A
+machine that's never had a remap need (e.g. the office server itself, where
+the baked-in path is already correct) needs no config file at all — this is
+why the file lives outside the project rather than in the TOML: it's a
+property of *where a machine's copies of projects live*, not of any one
+project, and setting it up once covers every current and future macro on
+that machine without ever needing to regenerate one just to fix a path.
+
+Note `_upsert_plane` still returns `None` (skipping that element's image
+entirely, leaving whatever object already exists in the document untouched)
+when a path is genuinely unresolvable even after remap — a re-run against a
+source that's gone missing can't blank out a previously-good `ImagePlane`.
+
+This is otherwise a macro-only concern — the DXF exporter already references
+images by a path relative to the DXF file (or by basename for the
+per-element split), and the IFC exporter's texture URL is likewise relative;
+neither embeds an absolute path, so neither needed this.
+
+### Archiving a saved `.FCStd` (images are embedded, not just referenced)
+
+Once the macro has run and you `Save As` a real `.FCStd` (see "Recommended
+project folder layout" above), that document's `Image::ImagePlane.ImageFile`
+is a FreeCAD **included/embedded file property** — the referenced PNG's bytes
+are copied *into* the `.FCStd` zip container on save, not merely linked by
+path. So moving or archiving that `.FCStd` file on its own — without
+re-running the macro against it — is safe: reopening it later from an
+archive folder still shows every image, even if the original project folder
+(clouds, `sections/` PNGs, the `.FCMacro` itself) has since moved, been
+renamed, or no longer exists at all. The path-remap mechanism above only
+matters if you *re-run the macro* against that (possibly relocated) document
+later — which re-resolves every path against the live filesystem again; a
+pure "open for reference" never touches that code path.
+
 ## `probe` command
 
 Used to diagnose "No points found in slab" warnings:
@@ -1869,7 +1947,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`); the old
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.18.2** (pyproject.toml carries the same version — keep in sync)
+Current: **0.19.1** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin (v0.4.0)
 

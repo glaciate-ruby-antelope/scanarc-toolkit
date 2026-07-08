@@ -163,6 +163,7 @@ _MACRO_HEADER = '''\
 #   1. Duplicate the plan Level.  2. Draft Move: snap its Datum A -> section Datum A.
 #   3. Draft Rotate around A: align Datum B -> section Datum B.
 
+import json
 import os
 import Part
 import FreeCAD
@@ -300,8 +301,63 @@ def _upsert_group(name, label):
     return obj
 
 
+_PATH_REMAP_FILE = os.path.join(
+    os.path.expanduser("~"), ".config", "cloud2section", "path_remap.json")
+
+_path_remap_rules = None   # cached on first use, per macro run
+
+
+def _load_path_remap():
+    """Machine-local file-path substitution rules, read once per macro run
+    from ~/.config/cloud2section/path_remap.json -- NOT part of the project,
+    so the same generated macro can resolve its embedded absolute paths
+    (element images, and the print-page title-block template SVG -- see
+    _resolve_path's callers) correctly on a machine where the project folder
+    is reached under a different root than the one baked in at generation
+    time (e.g. a server share at the office vs. a Syncthing copy or an
+    external drive elsewhere -- or the same machine after the project folder
+    was renamed/moved). Missing/unreadable/malformed file -> no rules, same
+    behaviour as before this existed. Format: a JSON list of {"from": "<old
+    prefix>", "to": "<new prefix>"} objects, tried in order -- put more
+    specific rules (e.g. one project whose folder name differs beyond the
+    mount root) before more general ones."""
+    global _path_remap_rules
+    if _path_remap_rules is None:
+        rules = []
+        try:
+            with open(_PATH_REMAP_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            for rule in data:
+                frm, to = rule.get("from"), rule.get("to")
+                if frm and to:
+                    rules.append((frm, to))
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+        _path_remap_rules = rules
+    return _path_remap_rules
+
+
+def _resolve_path(filepath):
+    """`filepath` unchanged if it already exists; otherwise the first
+    path_remap prefix substitution (see _load_path_remap) whose result exists
+    on disk. Falls back to the original (still-missing) path when no rule
+    applies, so callers' existing missing-file handling is unaffected when
+    path_remap.json is absent or none of its rules match. Used for both
+    element image paths (_upsert_plane) and the print-page title-block
+    template path (_upsert_page)."""
+    if os.path.isfile(filepath):
+        return filepath
+    for frm, to in _load_path_remap():
+        if filepath.startswith(frm):
+            candidate = to + filepath[len(frm):]
+            if os.path.isfile(candidate):
+                return candidate
+    return filepath
+
+
 def _upsert_plane(name, label, filepath, cx_mm, cy_mm, cz_mm,
                   xsize_mm, ysize_mm, alpha_deg=0.0):
+    filepath = _resolve_path(filepath)
     if not os.path.isfile(filepath):
         FreeCAD.Console.PrintError(f"[cloud2section] Image not found: {filepath}\\n")
         return None
@@ -377,6 +433,7 @@ def _upsert_page(name, label, template_path, editable_texts):
     """Get-or-create a TechDraw page bound to an SVG title-block template,
     refreshing its editable text fields (see freecad:editable in the SVG).
     Starts with no Views -- the user assembles the actual drawing by hand."""
+    template_path = _resolve_path(template_path)
     tmpl_name = name + "Template"
     tmpl = doc.getObject(tmpl_name)
     if tmpl is None:
