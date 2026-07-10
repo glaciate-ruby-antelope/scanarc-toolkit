@@ -338,6 +338,52 @@ def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm=64
     return obj
 
 
+def _draft_type(obj):
+    """Every Draft workbench scripted object (Layer, Text...) has
+    TypeId == "App::FeaturePython" -- the real Draft-level type only exists
+    as obj.Proxy.Type, set in the object's own __init__ and restored on
+    reload -- there is no other way to tell a Layer apart from any other
+    scripted object by TypeId alone."""
+    return getattr(getattr(obj, "Proxy", None), "Type", None)
+
+
+def _find_layer(label):
+    for o in doc.Objects:
+        if _draft_type(o) == "Layer" and o.Label == label:
+            return o
+    return None
+
+
+def _upsert_layer(label, line_color=(0.0, 0.0, 0.0), line_width=2.0, draw_style="Solid"):
+    """Get-or-create a Draft::Layer by Label. Draft.make_layer has no
+    controllable internal object Name (same limitation _upsert_site/
+    _upsert_building/_upsert_level work around with C2SKey) -- but layer
+    Labels here are fixed constants, never renumbered like a Level's, so a
+    plain Label lookup is safe and simpler than the C2SKey idiom."""
+    obj = _find_layer(label)
+    if obj is not None:
+        return obj
+    make_layer = getattr(Draft, "make_layer", None) or getattr(Draft, "makeLayer", None)
+    if make_layer is None:
+        FreeCAD.Console.PrintError(
+            "[cloud2section] This FreeCAD's Draft workbench has no "
+            "make_layer()/makeLayer() -- skipping layer '%s'.\n" % label)
+        return None
+    return make_layer(name=label, line_color=line_color, line_width=line_width,
+                      draw_style=draw_style)
+
+
+def _assign_layer(layer, obj):
+    """File `obj` into `layer` (Draft::Layer.Proxy.addObject) -- idempotent,
+    and automatically removes obj from whatever other layer it was on."""
+    if layer is None or obj is None:
+        return
+    try:
+        layer.Proxy.addObject(layer, obj)
+    except Exception:
+        pass
+
+
 def _upsert_page(name, label, template_path, editable_texts):
     """Get-or-create a TechDraw page bound to an SVG title-block template,
     refreshing its editable text fields (see freecad:editable in the SVG).
@@ -440,6 +486,13 @@ _site = _upsert_site('Site', {'Address': '', 'PostalCode': '', 'City': ''})
 _building = _upsert_building('Building', 'Building', {'ProjectCode': '', 'ProjectTitle': '', 'BuildingName': '', 'OwnerName': '', 'OwnerAddress1': '', 'OwnerAddress2': '', 'PlanType': '', 'DrawnBy': '', 'DrawnDate': ''})
 _nest(_site, _building)
 
+# ── Standard drawing layers (ready to file traced content into)
+_layer_datum = _upsert_layer('Datum', (0.0, 0.0, 0.0), 2.0, 'Solid')
+_layer_dashed = _upsert_layer('Line-dashed', (0.0, 0.0, 0.0), 2.0, 'Dashed')
+_layer_thin = _upsert_layer('Line-thin', (0.0, 0.0, 0.0), 2.0, 'Solid')
+_layer_thick = _upsert_layer('Line-thick', (0.0, 0.0, 0.0), 6.0, 'Solid')
+_layer_grey = _upsert_layer('Line-grey', (0.752941, 0.752941, 0.752941), 2.0, 'Solid')
+
 # ── Type groups under the Building (Plans / Facades / Sections)
 _folder_plans = _upsert_group('FolderPlans', 'Plans')
 _nest(_building, _folder_plans)
@@ -448,6 +501,7 @@ _nest(_building, _folder_plans)
 _level, _level_created = _upsert_level('SlabOG', 'Slab OG', 'Slab OG', storey=True, plan_number=None, plan_name='Slab OG')
 _img = _upsert_plane('SlabOGImage', 'Slab OG Image', '/nonexistent/proj/sections/Slab OG.png', 0.000, 0.000, -100.0, 9600.000, 7200.000)
 _datum = _upsert_datum_pair('SlabOGDatum', 'Slab OG Datum', -5056.000, -3856.000, 5056.000, 3856.000, -100.0)
+_assign_layer(_layer_datum, _datum)
 _nest(_level, _img, _datum)
 _nest(_folder_plans, _level)
 

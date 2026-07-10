@@ -95,6 +95,42 @@ _DEFAULT_SCALE = "1:100"
 _DRAFT_LINE_WIDTH_BY_SCALE = {"1:100": 0.05, "1:50": 0.1}
 _DEFAULT_DRAFT_LINE_WIDTH = 0.05
 
+# Standard Draft::Layer set created once, up front, in every generated macro
+# -- ready-made containers the user files their own traced content into as
+# they draw (FreeCAD's own "Move to layer" tree action), plus a "Datum"
+# layer cloud2section auto-assigns its own reference geometry to (datum
+# crosses, section lines, the Z0 Level line, and a floor plan's own section
+# tick-marks/letter-tags) -- these carry no drawing-style meaning of their
+# own, so they're grouped by identity rather than by line width/style.
+def _rgb01(hexcode: str) -> tuple[float, float, float]:
+    return tuple(round(int(hexcode[i:i + 2], 16) / 255, 6) for i in (0, 2, 4))
+
+
+_LINE_BLACK_RGB = _rgb01("000000")
+_LINE_GREY_RGB = _rgb01("C0C0C0")
+
+# (label, line_color, line_width, draw_style) -- order is the order they're
+# created in the generated macro (cosmetic: tree/creation order only).
+_STANDARD_LAYERS = [
+    ("Datum",       _LINE_BLACK_RGB, 2.0, "Solid"),
+    ("Line-dashed", _LINE_BLACK_RGB, 2.0, "Dashed"),
+    ("Line-thin",   _LINE_BLACK_RGB, 2.0, "Solid"),
+    ("Line-thick",  _LINE_BLACK_RGB, 6.0, "Solid"),
+    ("Line-grey",   _LINE_GREY_RGB,  2.0, "Solid"),
+]
+
+# Generated-macro local variable name holding each standard layer object,
+# referenced wherever cloud2section's own reference geometry (datum crosses,
+# section lines, Z0 Level line, section tick-marks/letter-tags) is created,
+# to file it straight onto "Datum".
+_LAYER_VARS = {
+    "Datum":       "_layer_datum",
+    "Line-dashed": "_layer_dashed",
+    "Line-thin":   "_layer_thin",
+    "Line-thick":  "_layer_thick",
+    "Line-grey":   "_layer_grey",
+}
+
 # Section-line markers on a floor plan's "To print" layout (see "Section-line
 # markers on floor plans" below): a short 1 m stub at each end of a
 # section's P1->P2 pick (not the full line -- that would run across the whole
@@ -192,9 +228,17 @@ def _section_marker_lines(plan, elements, toprint_var: str) -> list[str]:
             f"{x1:.3f}, {y1:.3f}, {t1x:.3f}, {t1y:.3f}, {z:.1f}))"
         )
         out.append(
+            f"_assign_layer({_LAYER_VARS['Datum']}, "
+            f"doc.getObject({repr(plan_base + sec_base + 'TickP1')}))"
+        )
+        out.append(
             f"_nest({toprint_var}, _upsert_line("
             f"{repr(plan_base + sec_base + 'TickP2')}, {repr(el.name + ' Section Tick P2')}, "
             f"{x2:.3f}, {y2:.3f}, {t2x:.3f}, {t2y:.3f}, {z:.1f}))"
+        )
+        out.append(
+            f"_assign_layer({_LAYER_VARS['Datum']}, "
+            f"doc.getObject({repr(plan_base + sec_base + 'TickP2')}))"
         )
         letter = _section_letter(el.name)
         if letter is not None:
@@ -220,9 +264,17 @@ def _section_marker_lines(plan, elements, toprint_var: str) -> list[str]:
                 f"{repr(letter)}, {l1x:.3f}, {l1y:.3f}, {z:.1f}))"
             )
             out.append(
+                f"_assign_layer({_LAYER_VARS['Datum']}, "
+                f"_find_by_key_any({repr(plan_base + sec_base + 'LabelP1')}))"
+            )
+            out.append(
                 f"_nest({toprint_var}, _upsert_text("
                 f"{repr(plan_base + sec_base + 'LabelP2')}, {repr(el.name + ' Label P2')}, "
                 f"{repr(letter)}, {l2x:.3f}, {l2y:.3f}, {z:.1f}))"
+            )
+            out.append(
+                f"_assign_layer({_LAYER_VARS['Datum']}, "
+                f"_find_by_key_any({repr(plan_base + sec_base + 'LabelP2')}))"
             )
     return out
 
@@ -618,6 +670,52 @@ def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm={d
     return obj
 
 
+def _draft_type(obj):
+    """Every Draft workbench scripted object (Layer, Text...) has
+    TypeId == "App::FeaturePython" -- the real Draft-level type only exists
+    as obj.Proxy.Type, set in the object's own __init__ and restored on
+    reload -- there is no other way to tell a Layer apart from any other
+    scripted object by TypeId alone."""
+    return getattr(getattr(obj, "Proxy", None), "Type", None)
+
+
+def _find_layer(label):
+    for o in doc.Objects:
+        if _draft_type(o) == "Layer" and o.Label == label:
+            return o
+    return None
+
+
+def _upsert_layer(label, line_color=(0.0, 0.0, 0.0), line_width=2.0, draw_style="Solid"):
+    """Get-or-create a Draft::Layer by Label. Draft.make_layer has no
+    controllable internal object Name (same limitation _upsert_site/
+    _upsert_building/_upsert_level work around with C2SKey) -- but layer
+    Labels here are fixed constants, never renumbered like a Level's, so a
+    plain Label lookup is safe and simpler than the C2SKey idiom."""
+    obj = _find_layer(label)
+    if obj is not None:
+        return obj
+    make_layer = getattr(Draft, "make_layer", None) or getattr(Draft, "makeLayer", None)
+    if make_layer is None:
+        FreeCAD.Console.PrintError(
+            "[cloud2section] This FreeCAD's Draft workbench has no "
+            "make_layer()/makeLayer() -- skipping layer '%s'.\\n" % label)
+        return None
+    return make_layer(name=label, line_color=line_color, line_width=line_width,
+                      draw_style=draw_style)
+
+
+def _assign_layer(layer, obj):
+    """File `obj` into `layer` (Draft::Layer.Proxy.addObject) -- idempotent,
+    and automatically removes obj from whatever other layer it was on."""
+    if layer is None or obj is None:
+        return
+    try:
+        layer.Proxy.addObject(layer, obj)
+    except Exception:
+        pass
+
+
 def _upsert_page(name, label, template_path, editable_texts):
     """Get-or-create a TechDraw page bound to an SVG title-block template,
     refreshing its editable text fields (see freecad:editable in the SVG).
@@ -837,6 +935,12 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
     lines.append("_nest(_site, _building)")
     lines.append("")
 
+    lines.append("# ── Standard drawing layers (ready to file traced content into)")
+    for label, color, width, style in _STANDARD_LAYERS:
+        var = _LAYER_VARS[label]
+        lines.append(f"{var} = _upsert_layer({label!r}, {color!r}, {width!r}, {style!r})")
+    lines.append("")
+
     # Plans / Facades / Sections groups under the Building; each Level (one per
     # image) is filed under the group matching its type. Only emit folders present.
     _FOLDERS = {
@@ -893,6 +997,7 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
             f"_datum = _upsert_datum_pair({repr(base + 'Datum')}, {repr(el.name + ' Datum')}, "
             f"{da.cx:.3f}, {da.cy:.3f}, {db.cx:.3f}, {db.cy:.3f}, {da.cz:.1f})"
         )
+        lines.append(f"_assign_layer({_LAYER_VARS['Datum']}, _datum)")
         if sl is None:
             lines.append(f"_nest(_level, _img, _datum)")
         else:
@@ -901,6 +1006,7 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
                 f"{sl.x1:.3f}, {sl.y1:.3f}, {sl.x2:.3f}, {sl.y2:.3f}, "
                 f"{sl.z:.1f}, {sl.color!r}, {sl.width})"
             )
+            lines.append(f"_assign_layer({_LAYER_VARS['Datum']}, _sl)")
             lines.append(f"_nest(_level, _img, _datum, _sl)")
 
         if page_template and include_layout:
@@ -956,6 +1062,7 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
             f"{z0.x1:.3f}, {z0.y1:.3f}, {z0.x2:.3f}, {z0.y2:.3f}, "
             f"{z0.z:.1f})"
         )
+        lines.append(f"_assign_layer({_LAYER_VARS['Datum']}, _z0)")
         lines.append("_nest(_building, _z0)")
         lines.append("")
 
