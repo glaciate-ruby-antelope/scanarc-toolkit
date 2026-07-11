@@ -910,6 +910,26 @@ has no controllable internal object Name (same limitation `_upsert_site`/
 Label here is a fixed constant, never renumbered like a Level's, so a plain
 Label lookup is enough.
 
+### Detecting a Level (BuildingPart) by `Proxy.Type`, not `TypeId`
+
+**On current FreeCAD (verified against the installed 1.1.1 `Arch.py`/
+`ArchBuildingPart.py`), `Arch.makeBuildingPart()` creates the object as
+`App::GeometryPython`, never the legacy `Arch::BuildingPart` TypeId** — the
+real type only shows up as `obj.Proxy.Type == "BuildingPart"`
+(`ArchBuildingPart.BuildingPart.__init__` sets `self.Type = "BuildingPart"`).
+This bit `Templates/ExportFloorDXF.FCMacro`'s `_iter_floor_levels`, which
+filtered on `o.TypeId == "Arch::BuildingPart"` and so always found zero
+floors on current FreeCAD, even against a document cloud2section's own
+generated macro built correctly (Levels present, `IfcType` genuinely set to
+`"Building Storey"` on every plan). Fixed via `_is_building_part(obj)`,
+which checks `Proxy.Type` first and falls back to the legacy TypeId string —
+the same TypeId-vs-`Proxy.Type` gap `_draft_type()` already worked around
+for `Draft::Layer` in the same file. **If any other script (this repo's or a
+one-off macro) ever needs to find a Level/BuildingPart/Building/Site object
+by type, check `Proxy.Type`/module, not `TypeId`** — `freecad_macro.py`'s own
+`_find_by_key`/`_find_by_label` never had this bug because they key off
+`C2SKey`/`hasattr(o, "IfcType")` instead of TypeId.
+
 ## Background render queue
 
 A few seconds after a facade/section/plan is drawn or edited, its PNG is

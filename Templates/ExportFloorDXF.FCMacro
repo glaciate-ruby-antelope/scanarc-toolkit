@@ -234,11 +234,24 @@ _TICK_RE = re.compile(r" Section Tick P[12]$")
 _LABEL_RE = re.compile(r" Label P[12]$")
 
 
+def _is_building_part(obj):
+    """True for an Arch BuildingPart (a Level), across FreeCAD versions.
+    Older FreeCAD registered a real "Arch::BuildingPart" TypeId; current
+    FreeCAD (Arch.makeBuildingPart in Arch.py) creates a plain scripted
+    "App::GeometryPython" object instead and only exposes the real type via
+    obj.Proxy.Type == "BuildingPart" (ArchBuildingPart.BuildingPart sets
+    self.Type = "BuildingPart" in its __init__) -- same TypeId-vs-Proxy.Type
+    gap _draft_type() above already works around for Draft::Layer."""
+    if obj.TypeId == "Arch::BuildingPart":
+        return True
+    return _draft_type(obj) == "BuildingPart"
+
+
 def _iter_floor_levels(doc):
-    """Arch::BuildingPart objects flagged as a floor (IfcType == 'Building
+    """Arch BuildingPart objects flagged as a floor (IfcType == 'Building
     Storey' — set only for plans by freecad_macro.py's _upsert_level)."""
     return [o for o in doc.Objects
-            if o.TypeId == "Arch::BuildingPart" and getattr(o, "IfcType", "") == "Building Storey"]
+            if _is_building_part(o) and getattr(o, "IfcType", "") == "Building Storey"]
 
 
 def _find_z0_line(doc):
