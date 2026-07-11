@@ -64,12 +64,12 @@
 # the original membership — and each temporarily-removed child's view
 # properties, which FreeCAD's Layer re-applies on re-add — immediately after.
 #
-# Before touching anything, a dry run computes the full plan and shows one
-# summary dialog (Ok/Cancel) — nothing is moved, created, or exported until
-# you click Ok. A combined "<Document>_dxf_export_report.txt" lists every
-# object that was skipped (a type FreeCAD's DXF exporter can't turn into
-# geometry at all, or an unrepairable invalid shape) so nothing silently
-# goes missing.
+# There is no summary confirmation dialog — after the folder picker and the
+# image question the export runs straight away (cancel either prompt to
+# abort). A combined "<Document>_dxf_export_report.txt" still lists, per
+# element, what was exported on which layer and every object that was
+# skipped (a type FreeCAD's DXF exporter can't turn into geometry at all,
+# or an unrepairable invalid shape) so nothing silently goes missing.
 #
 # IMPORTANT - legacy DXF exporter required: FreeCAD's modern/default DXF
 # exporter ignores Draft::Layer grouping entirely (every object lands on its
@@ -139,31 +139,21 @@ def _notify(kind, title, text):
             pass
 
 
-def _confirm(title, text):
-    """Ok/Cancel prompt. No Qt binding available -> True (never block a
-    headless/scripted run on a dialog it can't show)."""
-    widgets = _qt_widgets_module()
-    if widgets is None:
-        return True
-    MessageBox = widgets.QMessageBox
-    main_window = FreeCADGui.getMainWindow()
-    answer = MessageBox.question(main_window, title, text,
-                                  MessageBox.Ok | MessageBox.Cancel,
-                                  MessageBox.Cancel)
-    return answer == MessageBox.Ok
-
-
 def _ask_include_image(title, text):
-    """Yes/No prompt. No Qt binding -> False, the safer default (see the
-    image caveat in the header comment)."""
+    """Yes/No/Cancel prompt (the only cancel point besides the folder
+    picker, now that there's no summary confirmation). No Qt binding ->
+    False, the safer default (see the image caveat in the header comment).
+    Returns True/False, or None if the user cancelled."""
     widgets = _qt_widgets_module()
     if widgets is None:
         return False
     MessageBox = widgets.QMessageBox
     main_window = FreeCADGui.getMainWindow()
     answer = MessageBox.question(main_window, title, text,
-                                  MessageBox.Yes | MessageBox.No,
+                                  MessageBox.Yes | MessageBox.No | MessageBox.Cancel,
                                   MessageBox.No)
+    if answer == MessageBox.Cancel:
+        return None
     return answer == MessageBox.Yes
 
 
@@ -512,74 +502,7 @@ def _classify_all(doc, output_dir, include_image):
     return records
 
 
-# ── summary dialog / report text ────────────────────────────────────────
-
-def _format_summary(records, image_pending, output_dir):
-    move_counts = Counter()
-    already_counts = Counter()
-    skip_counts = Counter()
-    heal_labels = []
-    for rec in records:
-        for _, layer in rec.to_move:
-            move_counts[layer] += 1
-        for _, layer in rec.already_correct:
-            already_counts[layer] += 1
-        for _, reason in rec.skipped:
-            skip_counts[reason] += 1
-        for obj in rec.to_heal:
-            heal_labels.append(f"{obj.Label} ({rec.level.Label})")
-
-    n = len(records)
-    lines = [f"This will export {n} element{'s' if n != 1 else ''} "
-             f"(plans, facades, sections) to {n} DXF file"
-             f"{'s' if n != 1 else ''} in:",
-             f"  {output_dir}",
-             ""]
-    for rec in records:
-        lines.append(f"  - {os.path.basename(rec.dxf_path)}")
-    lines.append("")
-    lines.append("Hidden objects are included.")
-    lines.append("")
-
-    lines.append(f"{sum(move_counts.values())} object(s) with no layer yet will be "
-                 f"auto-assigned:")
-    for name in sorted(move_counts):
-        lines.append(f"  {name}: {move_counts[name]}")
-
-    lines.append("")
-    if already_counts:
-        lines.append(f"{sum(already_counts.values())} object(s) already on a layer "
-                     f"(left as-is):")
-        for name in sorted(already_counts):
-            lines.append(f"  {name}: {already_counts[name]}")
-    else:
-        lines.append("No objects are already on a layer.")
-
-    if heal_labels:
-        lines.append("")
-        lines.append(f"{len(heal_labels)} object(s) have an invalid shape and "
-                     f"will be exported from an automatically repaired copy:")
-        for label in heal_labels:
-            lines.append(f"  {label}")
-
-    total_skip = sum(skip_counts.values())
-    lines.append("")
-    if total_skip:
-        lines.append(f"{total_skip} object(s) will be skipped (see the report for details):")
-        for reason, count in skip_counts.items():
-            lines.append(f"  {reason}: {count}")
-    else:
-        lines.append("No objects will be skipped.")
-
-    lines.append("")
-    if image_pending:
-        lines.append("You'll be asked next whether to also include each "
-                     "element's rendered image (see the header comment's "
-                     "caveat — it cannot actually be embedded in the DXF).")
-        lines.append("")
-    lines.append("Proceed?")
-    return "\n".join(lines)
-
+# ── report text ─────────────────────────────────────────────────────────
 
 def _write_report(doc, output_dir, records, include_image, failures):
     doc_base = (os.path.splitext(os.path.basename(doc.FileName))[0]
@@ -813,11 +736,6 @@ def export_element_dxfs(doc=None, output_dir=None):
             return None
     os.makedirs(output_dir, exist_ok=True)
 
-    preview = _classify_all(doc, output_dir, include_image=False)
-    summary = _format_summary(preview, image_pending=True, output_dir=output_dir)
-    if not _confirm("cloud2section: export elements to DXF", summary):
-        return None
-
     include_image = _ask_include_image(
         "cloud2section: include image?",
         "Include each element's rendered image too?\n\n"
@@ -825,6 +743,8 @@ def export_element_dxfs(doc=None, output_dir=None):
         "content — including it will at best add an empty/no-op entry, "
         "not a picture."
     )
+    if include_image is None:
+        return None
 
     records = _classify_all(doc, output_dir, include_image=include_image)
 

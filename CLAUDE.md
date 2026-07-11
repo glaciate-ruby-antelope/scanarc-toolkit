@@ -761,6 +761,47 @@ centre, putting the view flush against the left edge; a later fix set `X`/`Y`
 correctly but *before* `addView`, so it was clobbered right back to page
 centre by the auto-placement.)
 
+## Page background image + Print Frame (tracing aligned over the render)
+
+Each print page also gets the element's rendered PNG as a
+**`TechDraw::DrawViewImage`** (`<name> Page Image`, `_upsert_image_view`)
+underneath the DraftView's linework, so the printed page shows the tracing
+over the X-ray render. Three empirically verified FreeCAD-1.1 facts this
+rests on (all confirmed via offscreen `exportPageAsSvg` measurement):
+
+1. **`DrawViewDraft` centres its rendered CONTENT BBOX at the view's
+   `X`/`Y`** — world coordinates are not anchored; the view re-centres as
+   content grows. So alignment requires a constant bbox: `_upsert_frame`
+   draws a light-grey rectangle (`<name> Print Frame`, filed into "To
+   print", assigned to the **Line-grey** layer) exactly on the image's
+   world extent. While tracing stays inside the frame, both views centre on
+   the same world point and the overlay is exact (verified pixel-identical).
+   Content drawn OUTSIDE the frame (e.g. dimension chains past the image
+   edge) grows the bbox and shifts the linework off the image until moved
+   back in — the known limitation of this design.
+2. **`DrawViewImage` renders the bitmap at `(pixels × Scale) / 10` mm**
+   (TechDraw's internal resolution is 10 scene units per page mm);
+   `Width`/`Height` do NOT resize the bitmap. `Scale` is therefore computed
+   at macro **runtime** from the actual on-disk pixel width (QImageReader
+   header read — cheap, and it sees the same `_resolve_path` remap the
+   macro applies). Both views sit at the same `X=180`/`Y=150`.
+3. **A page paints its Views in `page.Views` list order** (no stacking
+   property exists in 1.1), and `removeView`+`addView` re-appends. The
+   image view is added to the page before the DraftView, and
+   `_upsert_draft_view` now ALWAYS remove+re-adds its view — so re-running
+   the macro against an existing document (where the DraftView predates the
+   image view) still ends with linework painted on top.
+
+Also verified: `DrawViewDraft` renders **hidden** source-group children —
+Visibility is ignored on the page. And `Image::ImagePlane` can never appear
+on a page (Draft's `get_svg` has no raster branch — that's why dropping a
+PNG into "To print" shows nothing), which is exactly why the page image is
+a separate `DrawViewImage`.
+
+`Templates/ExportAllPagesPDF.FCMacro` asks "Include background images?"
+(default **No**) and toggles every `DrawViewImage.Visibility` for the
+export, restoring the user's own visibility state afterwards.
+
 ## Pages live in a shared "Layout" group, not inside Levels
 
 Every element's `<name> Page` (+ Template, + DraftView) files into one shared
@@ -897,7 +938,11 @@ style, to decide an object's DXF layer.
 The four `Line-*` layers are created empty — they're for the user to file
 their own hand-traced content into as they draw (FreeCAD's "Move to layer"
 tree action), already carrying the right color/width/style so content drawn
-while one is active previews correctly. `Datum` is different: cloud2section
+while one is active previews correctly. (One exception: each print-page
+element's auto-generated `<name> Print Frame` is filed onto **Line-grey** —
+unlike the datum/Z0 reference geometry it IS printable drawing content, and
+grey is its actual drawing style; see "Page background image + Print
+Frame".) `Datum` is different: cloud2section
 auto-assigns its own reference geometry to it at generation time — every
 datum cross, section line, the shared `Z0Line`, and a floor plan's own
 section tick-marks/letter-tags are moved onto `Datum` right after being
@@ -1511,7 +1556,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.21.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.22.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin
 
