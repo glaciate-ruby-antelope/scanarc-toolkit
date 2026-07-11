@@ -1707,6 +1707,30 @@ auto-append `.toml`. The last-used folder is remembered across sessions via
   their placement — only the cloud read is unoptimised).
 - Intensity channel not yet used as alternative X-ray accumulation source
 - `flip_y` option not yet implemented (may be needed for some FreeCAD versions)
+- **North orientation** (planned, design agreed 2026-07): `[project]
+  north_deg` — azimuth of true north measured CLOCKWISE from project +Y
+  (careful: FreeCAD rotations are CCW) — edited as a degree spin box in the
+  Title Block dialog's Drawing group. Recommended way for the user to obtain
+  the value: a facade pick already gives a wall's exact project-coordinate
+  azimuth; read the same wall's true azimuth off the cadastral map
+  (map.geo.admin.ch measure tool); north_deg = the difference. Storage:
+  `Site.Declination` (FreeCAD's native true-north property, set in
+  `_upsert_site`) + `IfcGeometricRepresentationContext.TrueNorth` direction
+  vector in `ifc_export.py` — both derived from the one TOML degree. Visual:
+  a north needle (long thin shaft ~15 mm at 1:100 → 1.5 m world, slender
+  half-arrowhead, "N" as `Draft::Text` at the tip) auto-emitted onto each
+  floor plan's "To print" content next to `_section_marker_lines`, rotated
+  by north_deg, placed inset in a corner of the plan image — MUST stay
+  inside the Print Frame (see "Page background image + Print Frame") or it
+  would shift the page overlay's bbox. One implementation reaches both PDF
+  (DraftView) and per-floor DXF (layer export); recomputed fresh every
+  macro run like the section markers.
+- **Altitude of the local zero** (planned): a `[project]` field giving the
+  real-world elevation (m a.s.l., e.g. Swiss LN02/LHN95) of the project's
+  Z=0 origin (the door threshold set in Cyclone). Natural consumers: label
+  the macro's `Z0 Level` line with the absolute altitude, offer
+  absolute-height annotation on sections/facades, `Site.Elevation` in the
+  Arch tree, and `IfcSite.RefElevation` in the IFC export.
 
 ## Facade depth (w_back) migration note
 
