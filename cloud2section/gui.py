@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -33,7 +34,10 @@ from PyQt6.QtWidgets import (
 )
 
 from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
-from .project import CELL_SIZE_OPTIONS_MM, PLAN_TYPES, SCALE_OPTIONS
+from .project import (
+    CELL_SIZE_OPTIONS_MM, PLAN_TYPES, SCALE_OPTIONS,
+    compute_drawing_numbers_from_lists,
+)
 from .projection import _DEFAULT_SURFACE_POINT_SIZE
 
 
@@ -114,6 +118,47 @@ def _fmt_float(v: float, decimals: int = 4) -> str:
     return f"{v:.{decimals}f}"
 
 
+# Apostrophe-style thousands separators seen in Swiss coordinate strings
+# (map.geo.admin.ch uses U+2019, plain keyboards produce U+0027).
+_THOUSANDS_SEP_RE = re.compile(r"['’`]")
+_FLOAT_RE = re.compile(r"[-+]?\d+(?:\.\d+)?")
+
+
+def _parse_lv95_pair(text: str):
+    """Coordinates pasted/typed into the E or N field.
+
+    Accepts one number, or an "E N" pair in the common paste formats --
+    "2802006.9 1132282.5", "2'759'473.91, 1'190'848.12" -- and returns
+    (e, n) with None for a side it can't determine. A pair is assigned by
+    LV95 magnitude when unambiguous (E ≈ 2.4-2.9 M, N ≈ 1.0-1.4 M, either
+    order), else positionally (E first, the conventional order)."""
+    nums = [float(t) for t in _FLOAT_RE.findall(_THOUSANDS_SEP_RE.sub("", text))]
+    if not nums:
+        return None, None
+    if len(nums) == 1:
+        return nums[0], None
+
+    def is_e(v):
+        return 2_400_000.0 <= v <= 2_900_000.0
+
+    def is_n(v):
+        return 1_000_000.0 <= v <= 1_400_000.0
+
+    a, b = nums[0], nums[1]
+    if is_e(a) and is_n(b):
+        return a, b
+    if is_n(a) and is_e(b):
+        return b, a
+    return a, b
+
+
+def _parse_meters(text: str):
+    """A metres value with an optional unit suffix -- "593.4", "593.4m",
+    "593.4 m ü. M." -- as float, or None when no number is present."""
+    m = _FLOAT_RE.search(_THOUSANDS_SEP_RE.sub("", text))
+    return float(m.group(0)) if m else None
+
+
 def _write_toml(state: dict, path: Path) -> None:
     p = state.get("project") or {}
     lines: list[str] = [
@@ -157,6 +202,15 @@ def _write_toml(state: dict, path: Path) -> None:
         lines.append(f'drawn_date     = {repr(p["drawn_date"])}')
     if p.get("scale"):
         lines.append(f'scale          = {repr(p["scale"])}')
+    # LV95 georeference of the project origin (Title block info > Site).
+    if p.get("origin_e") is not None:
+        lines.append(f"origin_e       = {_fmt_float(p['origin_e'], 3)}")
+    if p.get("origin_n") is not None:
+        lines.append(f"origin_n       = {_fmt_float(p['origin_n'], 3)}")
+    if p.get("origin_elevation") is not None:
+        lines.append(f"origin_elevation = {_fmt_float(p['origin_elevation'], 3)}")
+    if p.get("north_deg"):
+        lines.append(f"north_deg      = {_fmt_float(p['north_deg'], 2)}")
     lines.append("")
     for cloud in state.get("clouds", []):
         lines.append("[[clouds]]")
@@ -305,6 +359,13 @@ def _load_state_from_toml(path: Path) -> dict:
             "drawn_by":       proj.get("drawn_by", ""),
             "drawn_date":     proj.get("drawn_date") or _today_ddmmyyyy(),
             "scale":          proj.get("scale", SCALE_OPTIONS[0]),
+            "origin_e":       (float(proj["origin_e"])
+                               if proj.get("origin_e") is not None else None),
+            "origin_n":       (float(proj["origin_n"])
+                               if proj.get("origin_n") is not None else None),
+            "origin_elevation": (float(proj["origin_elevation"])
+                                 if proj.get("origin_elevation") is not None else None),
+            "north_deg":      float(proj.get("north_deg", 0.0)),
         },
         "clouds":   clouds,
         "facades":  [_sec(s, strip_w_back=True) for s in data.get("facades", [])],
@@ -327,6 +388,8 @@ def _default_state() -> dict:
             "owner_name": "", "owner_address1": "", "owner_address2": "",
             "project_title": "", "building_name": "", "plan_type": PLAN_TYPES[0],
             "drawn_by": "", "drawn_date": _today_ddmmyyyy(), "scale": SCALE_OPTIONS[0],
+            "origin_e": None, "origin_n": None, "origin_elevation": None,
+            "north_deg": 0.0,
         },
         "clouds": [],
         "facades": [], "sections": [], "plans": [],
@@ -777,12 +840,24 @@ class TitleBlockDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Title Block Info")
-        self.setMinimumSize(420, 480)
-        self.resize(560, 640)
+        self.setMinimumSize(420, 340)
+        self.resize(560, 420)
         self._pending: dict = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 12)
         layout.setSpacing(8)
+
+        # One tab per topic instead of four stacked group boxes -- the
+        # stacked layout had grown taller than a comfortable dialog.
+        tabs = QTabWidget()
+        layout.addWidget(tabs)
+
+        def _tab(title: str) -> QFormLayout:
+            page = QWidget()
+            form = QFormLayout(page)
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            tabs.addTab(page, title)
+            return form
 
         self._fields: dict[str, QLineEdit] = {}
 
@@ -795,9 +870,7 @@ class TitleBlockDialog(QDialog):
             self._fields[key] = edit
 
         # Project: the project's own identity + where it is.
-        project_box = QGroupBox("Project")
-        project_form = QFormLayout(project_box)
-        project_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        project_form = _tab("Project")
         for key, label in (
             ("project_code",   "Project code:"),
             ("project_title",  "Project title:"),
@@ -806,24 +879,49 @@ class TitleBlockDialog(QDialog):
             ("project_town",   "Project town:"),
         ):
             _text_field(project_form, key, label)
-        layout.addWidget(project_box)
 
         # Owner: the client's name + address (may differ from the project's).
-        owner_box = QGroupBox("Owner")
-        owner_form = QFormLayout(owner_box)
-        owner_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        owner_form = _tab("Owner")
         for key, label in (
             ("owner_name",     "Owner name:"),
             ("owner_address1", "Owner address 1:"),
             ("owner_address2", "Owner address 2:"),
         ):
             _text_field(owner_form, key, label)
-        layout.addWidget(owner_box)
+
+        # Site: georeference of the project origin (the Z=0 door threshold)
+        # in CH1903+/LV95, plus true-north orientation. Stored only -- feeds
+        # FreeCAD Site properties, IFC georeferencing and the plan pages'
+        # north-sign rotation; never printed as text on the title block.
+        # No validator on the line edits: the commit handler parses pasted
+        # text itself ("2'759'473.91, 1'190'848.12", "593.4m"), which a
+        # digits-only validator would reject at the keystroke level.
+        site_form = _tab("Site")
+        self._origin_edits: dict[str, QLineEdit] = {}
+        for key, label in (
+            ("origin_e",         "E (LV95):"),
+            ("origin_n",         "N (LV95):"),
+            ("origin_elevation", "Elevation (m ü. M.):"),
+        ):
+            edit = QLineEdit()
+            edit.setPlaceholderText(
+                "not set" if key != "origin_e" else "not set — paste \"E N\" here")
+            edit.editingFinished.connect(
+                lambda k=key, e=edit: self._on_origin_changed(k, e))
+            site_form.addRow(label, edit)
+            self._origin_edits[key] = edit
+
+        self._north_spin = QDoubleSpinBox()
+        self._north_spin.setRange(0.0, 360.0)
+        self._north_spin.setDecimals(1)
+        self._north_spin.setSuffix("°")
+        self._north_spin.setToolTip(
+            "Azimuth of true north, degrees clockwise from project +Y")
+        self._north_spin.valueChanged.connect(self._on_north_changed)
+        site_form.addRow("North:", self._north_spin)
 
         # Drawing: everything about producing/tracking the print itself.
-        drawing_box = QGroupBox("Drawing")
-        drawing_form = QFormLayout(drawing_box)
-        drawing_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        drawing_form = _tab("Drawing")
         _text_field(drawing_form, "drawn_by", "Drawn by:")
 
         self._date_edit = QDateEdit()
@@ -850,7 +948,6 @@ class TitleBlockDialog(QDialog):
         tmpl_row.addWidget(self._template_edit)
         tmpl_row.addWidget(tmpl_browse_btn)
         drawing_form.addRow("Template SVG:", tmpl_row)
-        layout.addWidget(drawing_box)
 
         btn_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -865,6 +962,45 @@ class TitleBlockDialog(QDialog):
             value = value.upper()[:3]
             edit.setText(value)
         self._pending[key] = value
+
+    @staticmethod
+    def _fmt_origin(v) -> str:
+        # Plain decimal, trimmed -- "%g" would show a 7-digit LV95
+        # coordinate in scientific notation.
+        return "" if v is None else f"{v:.3f}".rstrip("0").rstrip(".")
+
+    def _show_origin(self, key: str):
+        edit = self._origin_edits[key]
+        edit.setText(self._fmt_origin(self._pending.get(key)))
+        edit.setCursorPosition(0)
+
+    def _on_origin_changed(self, key: str, edit: QLineEdit):
+        text = edit.text().strip()
+        if not text:
+            self._pending[key] = None
+            return
+        if key == "origin_elevation":
+            self._pending[key] = _parse_meters(text)
+            self._show_origin(key)
+            return
+        # E/N fields: a pasted "E N" pair fills both fields at once; a single
+        # number stays in the field it was typed into.
+        e, n = _parse_lv95_pair(text)
+        if key == "origin_n" and n is None:
+            e, n = None, e
+        if e is None and n is None:
+            self._pending[key] = None       # unparseable -> unset, as before
+            self._show_origin(key)
+            return
+        if e is not None:
+            self._pending["origin_e"] = e
+            self._show_origin("origin_e")
+        if n is not None:
+            self._pending["origin_n"] = n
+            self._show_origin("origin_n")
+
+    def _on_north_changed(self, value: float):
+        self._pending["north_deg"] = float(value)
 
     def _on_date_changed(self, date: QDate):
         self._pending["drawn_date"] = date.toString("dd/MM/yyyy")
@@ -911,6 +1047,14 @@ class TitleBlockDialog(QDialog):
         for key, edit in self._fields.items():
             edit.setText(proj.get(key, ""))
             edit.setCursorPosition(0)
+
+        for key, edit in self._origin_edits.items():
+            edit.setText(self._fmt_origin(proj.get(key)))
+            edit.setCursorPosition(0)
+        self._north_spin.blockSignals(True)
+        self._north_spin.setValue(float(proj.get("north_deg") or 0.0))
+        self._north_spin.blockSignals(False)
+        self._pending["north_deg"] = self._north_spin.value()
 
         date_str = proj.get("drawn_date") or _today_ddmmyyyy()
         date = QDate.fromString(date_str, "dd/MM/yyyy")
@@ -1549,6 +1693,7 @@ class MainWindow(QMainWindow):
         xm.addAction(self._export_ifc_act)
 
         self._export_macro_act = QAction("Export FreeCAD Macro", self)
+        self._export_macro_act.setShortcut(QKeySequence("Ctrl+E"))
         self._export_macro_act.setToolTip(
             "Regenerate the .FCMacro from the existing rendered images\n"
             "(no re-render). The macro updates an open FreeCAD document\n"
@@ -1767,6 +1912,7 @@ class MainWindow(QMainWindow):
         self._bg_dirty:    set[str] = set()
         self._bg_inflight: set[str] = set()
         self._bg_failed:   set[str] = set()
+        self._bg_progress = 0          # jobs started in the current batch
         # Snapshot of _bg_dirty taken when a foreground run (_run_generate)
         # launches -- see _on_proc_done for why this is needed.
         self._run_launch_dirty: set[str] = set()
@@ -2014,11 +2160,105 @@ class MainWindow(QMainWindow):
         to_idx = min(to_idx, len(items))
         items.insert(to_idx, obj)
 
+        # A reorder shifts drawing numbers but never pixels: reconcile the
+        # cached PNG filenames + sections.json order without re-rendering.
+        self._renumber_metadata_only()
         # Indices changed → rebuild canvas items (keyed by (type, index)) and tree.
         self._rebuild_canvas_items()
         self._populate_tree()
         self._mark_dirty()
         self._select_item(sec_type, to_idx)
+
+    def _state_numbering(self) -> dict | None:
+        """Drawing numbers for the current state's element order, or None when
+        numbering is off (no page_template → filenames are plain names)."""
+        if not (self._state.get("project") or {}).get("page_template"):
+            return None
+
+        def pairs(key):
+            return [(d.get("name", ""), bool(d.get("include_layout")))
+                    for d in self._state.get(key, [])]
+
+        return compute_drawing_numbers_from_lists(
+            plans=pairs("plans"), facades=pairs("facades"), sections=pairs("sections"))
+
+    def _renumber_metadata_only(self):
+        """Reconcile cached renders with the drawing numbers the current
+        element order assigns: rename each mismatched PNG on disk, patch its
+        sections.json `filepath`, and re-sort the images array to project
+        order (layout band positions follow sections.json order at export
+        time) — all without re-rendering a single pixel, mirroring
+        `_try_rename_metadata_only`'s approach for renames.
+
+        An entry that can't be safely renamed (PNG missing, target name
+        taken, or its name in a running background batch) is enqueued for a
+        normal background re-render instead. While any batch or foreground
+        run is in flight, disk isn't touched at all — `_bg_on_done` calls
+        this again once the run finishes, so a mid-run reorder still
+        converges."""
+        numbers = self._state_numbering()
+        if numbers is None:
+            return
+        if self._bg_inflight or self._bg_running() or (
+                self._proc and self._proc.state() != QProcess.ProcessState.NotRunning):
+            return  # retried from _bg_on_done / _on_proc_done paths
+        out_dir = self._output_dir()
+        if out_dir is None:
+            return
+        meta_path = out_dir / "sections.json"
+        if not meta_path.is_file():
+            return
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return
+        images = data.get("images", [])
+
+        changed = False
+        for img in images:
+            kind, name = img.get("type"), img.get("name")
+            n = numbers.get(kind, {}).get(name)
+            if n is None or not img.get("filepath"):
+                continue
+            expected = f"{n} {name}"
+            old_png = Path(img["filepath"])
+            if old_png.stem == expected:
+                continue
+            new_png = out_dir / f"{expected}{old_png.suffix or '.png'}"
+            if not old_png.is_file() or new_png.exists():
+                self._bg_enqueue(name)
+                continue
+            try:
+                old_png.rename(new_png)
+            except OSError:
+                self._bg_enqueue(name)
+                continue
+            img["filepath"] = str(new_png.resolve())
+            changed = True
+
+        # Entries for elements no longer in the state keep their old spot at
+        # the end (they're dropped by the next real run, same as before).
+        by_key = {(img.get("type"), img.get("name")): img for img in images}
+        ordered_keys = (
+            [("facade", d.get("name")) for d in self._state.get("facades", [])]
+            + [("section", d.get("name")) for d in self._state.get("sections", [])]
+            + [("plan", d.get("name")) for d in self._state.get("plans", [])]
+        )
+        reordered = [by_key[k] for k in ordered_keys if k in by_key]
+        keyset = set(ordered_keys)
+        reordered += [img for img in images
+                      if (img.get("type"), img.get("name")) not in keyset]
+        if reordered != images:
+            data["images"] = reordered
+            changed = True
+
+        if changed:
+            try:
+                with open(meta_path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2, ensure_ascii=False)
+            except OSError:
+                pass  # best-effort, same policy as _try_rename_metadata_only
 
     # ── canvas item management ────────────────────────────────────────────────
 
@@ -2167,11 +2407,13 @@ class MainWindow(QMainWindow):
         if sel_type != sec_type:
             return
         old_name = ""
+        old_include = False
         if sec_type in ("facade", "section"):
             items = self._state.get(sec_type + "s", [])
             if not (0 <= index < len(items)):
                 return
             old_name = items[index].get("name", "")
+            old_include = bool(items[index].get("include_layout"))
             d = self._props_for(sec_type)[0].get_state()
             items[index].update(d)
             ci = self._canvas_items.get((sec_type, index))
@@ -2185,6 +2427,7 @@ class MainWindow(QMainWindow):
             if not (0 <= index < len(plans)):
                 return
             old_name = plans[index].get("name", "")
+            old_include = bool(plans[index].get("include_layout"))
             d = self._plan_props.get_state()
             plans[index].update(d)
             ci = self._canvas_items.get(("plan", index))
@@ -2197,6 +2440,12 @@ class MainWindow(QMainWindow):
         if old_name and old_name != new_name:
             self._bg_discard(old_name)     # renamed: old PNG name is obsolete
         self._bg_enqueue(new_name)
+        # Toggling include_layout shifts the drawing numbers of every element
+        # after this one (and the 900+ shelf) — reconcile their cached PNG
+        # filenames without re-rendering them (same bug class as a reorder;
+        # the toggled element itself was just enqueued above anyway).
+        if bool(d.get("include_layout")) != old_include:
+            self._renumber_metadata_only()
 
     def _update_tree_label(self, sec_type: str, index: int, name: str):
         root = self._tree_roots.get(sec_type)
@@ -2771,11 +3020,17 @@ class MainWindow(QMainWindow):
         self._status.showMessage(f"Preview ready: {label}", 4000)
         # Cache the rendered preview into the sections folder for fast reopen.
         self._save_preview_cache(top_img, top_bounds, side_img, side_bounds)
+        # A running loader blocks the background render queue -- elements
+        # drawn/edited during the (possibly minutes-long, non-modal) preview
+        # load sat in _bg_dirty with nothing retrying once the loader was
+        # done. Kick the queue now that it's unblocked.
+        self._bg_maybe_start()
 
     def _on_load_error(self, msg: str, label: str):
         self._progress_dlg.hide()
         self._status.showMessage(f"Error loading {label}", 5000)
         QMessageBox.critical(self, "Cloud load error", msg)
+        self._bg_maybe_start()      # same unblock as _on_load_ready
 
     # ── generate ──────────────────────────────────────────────────────────────
 
@@ -2897,6 +3152,9 @@ class MainWindow(QMainWindow):
                 else self._run_launch_dirty
             self._bg_dirty -= covered
             self._bg_failed -= covered
+            # Same deferred reconcile as _bg_on_done: a reorder made during
+            # this run was skipped by _renumber_metadata_only.
+            self._renumber_metadata_only()
         # Chain into the export the user asked for before rendering.
         pending, self._pending_export = self._pending_export, None
         if pending is not None and code == 0:
@@ -2948,18 +3206,27 @@ class MainWindow(QMainWindow):
 
     def _bg_maybe_start(self):
         """Start a background batch if nothing blocks it. Silent on every
-        guard (never a dialog from a timer); the dirty set survives skips and
-        the next enqueue/save/finished-generate retries."""
-        if self._bg_running():
+        guard (never a dialog from a timer); the dirty set survives skips.
+
+        Transient guards (loader / foreground / export / batch still running)
+        re-arm the debounce timer so the queue retries by itself once the
+        blocker ends -- the completion handlers (_on_load_ready,
+        _on_proc_done, _bg_on_done, _on_export_done) also kick it directly.
+        Before this, a skip while the non-modal preview loader ran was never
+        retried at all: elements drawn during a long cloud load just sat
+        dirty forever (reported as "auto render not working for new
+        elements"). Persistent guards (no TOML / no clouds) do NOT re-arm --
+        they only clear via a user action, which retries anyway."""
+        if (self._bg_running()
+                or (self._loader and self._loader.isRunning())
+                or (self._proc and
+                    self._proc.state() != QProcess.ProcessState.NotRunning)
+                or (self._export_proc and
+                    self._export_proc.state() != QProcess.ProcessState.NotRunning)):
+            if self._bg_dirty:
+                self._bg_timer.start()
             return
         if self._toml_path is None:
-            return
-        if self._loader and self._loader.isRunning():
-            return
-        if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
-            return
-        if self._export_proc and \
-                self._export_proc.state() != QProcess.ProcessState.NotRunning:
             return
         if not self._state.get("clouds") or self._missing_clouds():
             return
@@ -2980,6 +3247,7 @@ class MainWindow(QMainWindow):
             argv += ["--only", n]
         self._bg_inflight = set(names)
         self._bg_dirty -= self._bg_inflight
+        self._bg_progress = 0          # per-batch "(i/N)" status-bar counter
         self._log_win.append(
             f"\n▶ (background) cloud2section run --no-macro "
             f"--only {' --only '.join(names)}\n")
@@ -3003,6 +3271,15 @@ class MainWindow(QMainWindow):
         raw = bytes(self._bg_proc.readAllStandardOutput()
                     ).decode("utf-8", errors="replace")
         self._log_win.append(raw)
+        # The CLI's sequential loop echoes "  ▸ rendering <name> …" as each
+        # job starts (flushed per line) -- surface that in the status bar so
+        # the user can see what the queue is doing without opening the Log.
+        total = len(self._bg_inflight)
+        for m in re.finditer(r"▸ rendering (.+?) …", raw):
+            self._bg_progress += 1
+            self._status.showMessage(
+                f"Background render: {m.group(1)} "
+                f"({min(self._bg_progress, total)}/{total})…")
 
     def _bg_on_done(self, code: int, _status=None):
         names, self._bg_inflight = self._bg_inflight, set()
@@ -3010,6 +3287,10 @@ class MainWindow(QMainWindow):
             self._log_win.append("\n✓ Background render done\n")
             self._status.showMessage(
                 f"Background render done ({len(names)} image(s))", 5000)
+            # A reorder/include_layout toggle that landed while this batch
+            # ran was skipped by _renumber_metadata_only (unsafe to race the
+            # batch's own sections.json write) — reconcile now that it's over.
+            self._renumber_metadata_only()
             if self._bg_dirty:
                 self._bg_maybe_start()     # next batch (guards re-checked)
         else:
@@ -3074,10 +3355,18 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _geometry_matches(item: dict, sec_type: str, img: dict) -> bool:
         """True if the rendered image's recorded geometry still matches the
-        element definition (drag/edit detection across sessions)."""
+        element definition (drag/edit detection across sessions).
+
+        Tolerance 1e-4 m (0.1 mm), NOT tighter: renders read their geometry
+        from the TOML, which _write_toml stores at 4 decimals, while a
+        freshly drawn/dragged element keeps full precision in memory -- up
+        to 5e-5 apart. The old 1e-6 made every canvas-drawn element
+        permanently "stale" (re-rendering could never fix it), so each
+        export prompted a pointless full re-render. Any deliberate edit is
+        orders of magnitude bigger than 0.1 mm."""
         def close(a, b):
             try:
-                return abs(float(a) - float(b)) < 1e-6
+                return abs(float(a) - float(b)) < 1e-4
             except (TypeError, ValueError):
                 return False
 
@@ -3093,7 +3382,9 @@ class MainWindow(QMainWindow):
 
     def _stale_export_names(self) -> set[str]:
         """Element names whose PNG is missing or not up to date (absent from
-        sections.json, PNG file gone, or geometry changed since the render)."""
+        sections.json, PNG file gone, geometry changed since the render, or
+        the numbered filename no longer matching the element's drawing
+        number — the reorder case `_renumber_metadata_only` couldn't fix)."""
         names = set(self._element_names())
         stale = set(self._bg_dirty) | set(self._bg_inflight)
         out_dir = self._output_dir()
@@ -3105,6 +3396,7 @@ class MainWindow(QMainWindow):
                 images = {i.get("name"): i for i in json.load(f).get("images", [])}
         except (OSError, json.JSONDecodeError):
             return names
+        numbers = self._state_numbering()
         for key, sec_type in (("facades", "facade"), ("sections", "section"),
                               ("plans", "plan")):
             for item in self._state.get(key, []):
@@ -3116,6 +3408,12 @@ class MainWindow(QMainWindow):
                         or not Path(img.get("filepath", "")).is_file()
                         or not self._geometry_matches(item, sec_type, img)):
                     stale.add(n)
+                    continue
+                if numbers is not None:
+                    num = numbers.get(sec_type, {}).get(n)
+                    if (num is not None
+                            and Path(img.get("filepath", "")).stem != f"{num} {n}"):
+                        stale.add(n)
         return stale & names
 
     def _ensure_ready_for_export(self, kind: str) -> bool:
@@ -3213,6 +3511,8 @@ class MainWindow(QMainWindow):
             self._log_win.append(f"\n✗ Export exited {code}\n")
             self._status.showMessage(
                 f"Export failed — see Log (Ctrl+L)", 8000)
+        # A running export blocks the background queue -- resume it.
+        self._bg_maybe_start()
 
     def _on_export_error(self, err):
         # Same FailedToStart contract as _on_proc_error: it never emits
@@ -3399,6 +3699,11 @@ class MainWindow(QMainWindow):
         self._toml_path = path
         self._state = state
         self._reset_project_view(dirty=False)
+
+        # A TOML reordered outside the app self-heals here: rename cached
+        # PNGs to the numbers the loaded order assigns (no re-render) before
+        # the staleness check below, so those elements don't count as stale.
+        self._renumber_metadata_only()
 
         # Queue a background render for any element whose PNG is missing or
         # out of date (name absent from sections.json / PNG file gone), so a

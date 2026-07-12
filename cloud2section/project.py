@@ -28,6 +28,14 @@ drawn_by        = "LC"
 drawn_date      = "07/07/2026"      # DD/MM/YYYY, freeform display string
 scale           = "1:100"           # one of SCALE_OPTIONS ("1:100", "1:50")
 
+# Optional georeference of the project origin (Z=0 door threshold), CH1903+/LV95.
+# Stored only -- feeds FreeCAD Site properties, IFC georeferencing, and the
+# print-page north-sign rotation; never printed as text on the title block.
+origin_e         = 2600000.0        # LV95 East (m)
+origin_n         = 1200000.0        # LV95 North (m)
+origin_elevation = 456.20           # m ü. M. of the project Z=0
+north_deg        = 12.5             # true north, degrees CLOCKWISE from project +Y
+
 # One or more aligned point clouds. Every render uses ALL clouds merged unless it
 # names a subset via `clouds = [...]`. The legacy single `las_file = "cloud.laz"`
 # under [project] is still accepted and becomes one cloud named after its stem.
@@ -158,6 +166,13 @@ class Project:
     drawn_by:        str = ""
     drawn_date:      str = ""              # "DD/MM/YYYY", freeform display string
     scale:           str = SCALE_OPTIONS[0]  # one of SCALE_OPTIONS; default "1:100"
+    # Georeference of the project origin (the Z=0 door threshold), CH1903+/LV95.
+    # Stored only (Title block dialog + TOML) -- never printed on the page.
+    origin_e:         Optional[float] = None  # LV95 East (m), e.g. 2600000.0
+    origin_n:         Optional[float] = None  # LV95 North (m), e.g. 1200000.0
+    origin_elevation: Optional[float] = None  # m ü. M. of project Z=0
+    # Azimuth of true north, degrees CLOCKWISE from project +Y.
+    north_deg:        float = 0.0
 
     @property
     def cloud_names(self) -> list[str]:
@@ -189,22 +204,52 @@ def compute_drawing_numbers(proj: "Project") -> dict[str, dict[str, int]]:
 
     Returns `{"plan": {name: number}, "facade": {...}, "section": {...}}`.
     """
-    kind_items = {"plan": proj.plans, "facade": proj.facades, "section": proj.sections}
+    return compute_drawing_numbers_from_lists(
+        plans=[(it.name, it.include_layout) for it in proj.plans],
+        facades=[(it.name, it.include_layout) for it in proj.facades],
+        sections=[(it.name, it.include_layout) for it in proj.sections],
+    )
+
+
+def compute_drawing_numbers_from_lists(
+    plans: list[tuple[str, bool]],
+    facades: list[tuple[str, bool]],
+    sections: list[tuple[str, bool]],
+) -> dict[str, dict[str, int]]:
+    """Core of `compute_drawing_numbers`, on plain `(name, include_layout)`
+    sequences so the GUI can call it with its dict-based state (no `Project`
+    round-trip needed for the metadata-only renumber after a reorder)."""
+    kind_items = {"plan": plans, "facade": facades, "section": sections}
     numbers: dict[str, dict[str, int]] = {"plan": {}, "facade": {}, "section": {}}
     bases = {"plan": 100, "facade": 200, "section": 300}
     for kind, items in kind_items.items():
         n = bases[kind]
-        for it in items:
-            if it.include_layout:
-                numbers[kind][it.name] = n
+        for name, include in items:
+            if include:
+                numbers[kind][name] = n
                 n += 1
     shelf = 900
     for kind in ("facade", "section", "plan"):
-        for it in kind_items[kind]:
-            if not it.include_layout:
-                numbers[kind][it.name] = shelf
+        for name, include in kind_items[kind]:
+            if not include:
+                numbers[kind][name] = shelf
                 shelf += 1
     return numbers
+
+
+def lv95_to_wgs84(e: float, n: float) -> tuple[float, float]:
+    """Approximate CH1903+/LV95 -> WGS84 (lat, lon) in decimal degrees.
+
+    swisstopo's published approximation formulas ("Näherungsformeln"),
+    accurate to ~1 m -- plenty for the FreeCAD Site Latitude/Longitude and
+    IfcSite RefLatitude/RefLongitude reference fields fed from it."""
+    y = (e - 2_600_000.0) / 1_000_000.0
+    x = (n - 1_200_000.0) / 1_000_000.0
+    lon = (2.6779094 + 4.728982 * y + 0.791484 * y * x
+           + 0.1306 * y * x * x - 0.0436 * y ** 3)
+    lat = (16.9023892 + 3.238272 * x - 0.270978 * y * y
+           - 0.002528 * x * x - 0.0447 * y * y * x - 0.0140 * x ** 3)
+    return lat * 100.0 / 36.0, lon * 100.0 / 36.0
 
 
 def load_project(toml_path: Path) -> Project:
@@ -368,4 +413,10 @@ def load_project(toml_path: Path) -> Project:
         drawn_by=proj.get("drawn_by", ""),
         drawn_date=proj.get("drawn_date", ""),
         scale=proj.get("scale", SCALE_OPTIONS[0]),
+        origin_e=float(proj["origin_e"]) if proj.get("origin_e") is not None else None,
+        origin_n=float(proj["origin_n"]) if proj.get("origin_n") is not None else None,
+        origin_elevation=(
+            float(proj["origin_elevation"]) if proj.get("origin_elevation") is not None else None
+        ),
+        north_deg=float(proj.get("north_deg", 0.0)),
     )

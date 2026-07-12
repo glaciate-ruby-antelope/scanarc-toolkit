@@ -480,3 +480,211 @@ def test_refresh_never_fires_the_change_handler(win):
     win._rebuild_cloud_panel()
     assert win._cell_size_combo.currentText() == "4 mm"
     assert win._bg_dirty == set()
+
+
+# ── reorder auto-renumber (metadata-only, no re-render) ──────────────────────
+
+def _write_numbered_sections_json(win, entries):
+    """sections.json + real PNGs for already-rendered elements whose on-disk
+    stems carry drawing-number prefixes ({stem: name} pairs, geometry
+    matching the fixture facades so nothing reads as stale)."""
+    out = win._output_dir()
+    out.mkdir(parents=True, exist_ok=True)
+    images = []
+    for stem, name in entries:
+        png = out / f"{stem}.png"
+        png.write_bytes(b"\x89PNG")
+        images.append({
+            "type": "facade", "name": name, "filepath": str(png),
+            "p1_xy": [0.0, 0.0], "p2_xy": [10.0, 0.0],
+            "xsize_mm": 1234.5, "ysize_mm": 678.9,
+        })
+    (out / "sections.json").write_text(
+        json.dumps({"project": "My House", "images": images}))
+    return out
+
+
+def test_reorder_renames_numbered_pngs_without_rerender(win):
+    """Dragging an element to a new tree position shifts the drawing numbers;
+    the cached PNGs must be renamed in place (pixels unchanged) and the
+    sections.json images array re-sorted to the new order — with nothing
+    enqueued for re-render."""
+    win._state["project"]["page_template"] = "tpl.svg"
+    # No include_layout -> the shared 900+ shelf: nord=900, sud=901.
+    out = _write_numbered_sections_json(win, [("900 nord", "nord"),
+                                              ("901 sud", "sud")])
+    win._populate_tree()
+
+    win._on_tree_reordered("facade", 0, 2)     # nord after sud
+
+    assert win._bg_dirty == set()
+    assert (out / "900 sud.png").is_file()
+    assert (out / "901 nord.png").is_file()
+    assert not (out / "900 nord.png").exists()
+    assert not (out / "901 sud.png").exists()
+    data = json.loads((out / "sections.json").read_text())
+    assert [i["name"] for i in data["images"]] == ["sud", "nord"]
+    assert data["images"][0]["filepath"] == str((out / "900 sud.png").resolve())
+    assert data["images"][1]["filepath"] == str((out / "901 nord.png").resolve())
+    # Untouched cached fields survive.
+    assert data["images"][0]["xsize_mm"] == 1234.5
+
+
+def test_reorder_without_template_touches_nothing(win):
+    """Numbering is off without a page_template — plain-name filenames can't
+    drift, so a reorder must not rename or enqueue anything."""
+    out = _write_numbered_sections_json(win, [("nord", "nord"), ("sud", "sud")])
+    win._populate_tree()
+    win._on_tree_reordered("facade", 0, 2)
+    assert win._bg_dirty == set()
+    assert (out / "nord.png").is_file() and (out / "sud.png").is_file()
+    data = json.loads((out / "sections.json").read_text())
+    # Order still reconciled? No — renumber is a no-op entirely without numbering.
+    assert [i["name"] for i in data["images"]] == ["nord", "sud"]
+
+
+def test_renumber_falls_back_to_enqueue_when_png_missing(win):
+    win._state["project"]["page_template"] = "tpl.svg"
+    out = _write_numbered_sections_json(win, [("900 nord", "nord"),
+                                              ("901 sud", "sud")])
+    (out / "900 nord.png").unlink()
+    win._populate_tree()
+
+    win._on_tree_reordered("facade", 0, 2)     # nord now 901, sud now 900
+
+    assert "nord" in win._bg_dirty             # rename impossible -> re-render
+    assert (out / "900 sud.png").is_file()     # the healthy one still renamed
+
+
+def test_renumber_deferred_while_batch_inflight(win):
+    """A reorder during a running background batch must not race its
+    sections.json write — disk untouched now, reconciled from _bg_on_done."""
+    win._state["project"]["page_template"] = "tpl.svg"
+    out = _write_numbered_sections_json(win, [("900 nord", "nord"),
+                                              ("901 sud", "sud")])
+    win._populate_tree()
+    win._bg_inflight = {"sud"}
+
+    win._on_tree_reordered("facade", 0, 2)
+    assert (out / "900 nord.png").is_file()    # untouched mid-batch
+
+    win._bg_proc = None
+    win._bg_on_done(0)                         # batch over -> deferred reconcile
+    assert (out / "900 sud.png").is_file()
+    assert (out / "901 nord.png").is_file()
+
+
+def test_include_layout_toggle_renumbers_siblings(win):
+    """Giving one element a layout number moves it into the 200+ range and
+    shifts the 900+ shelf — siblings' cached filenames follow, no re-render."""
+    win._state["project"]["page_template"] = "tpl.svg"
+    out = _write_numbered_sections_json(win, [("900 nord", "nord"),
+                                              ("901 sud", "sud")])
+    win._state["facades"][0]["include_layout"] = True   # nord -> 200, sud -> 900
+    win._populate_tree()
+
+    win._renumber_metadata_only()
+
+    assert (out / "200 nord.png").is_file()
+    assert (out / "900 sud.png").is_file()
+    assert win._bg_dirty == set()
+
+
+def test_stale_export_names_flags_wrong_number(win):
+    """The export staleness check backstops any renumber the metadata path
+    couldn't do: a cached filename with the wrong number counts as stale."""
+    win._state["project"]["page_template"] = "tpl.svg"
+    _write_numbered_sections_json(win, [("900 nord", "nord"), ("901 sud", "sud")])
+    assert win._stale_export_names() == set()          # numbers match order
+    win._state["facades"].reverse()                    # sud first now
+    assert win._stale_export_names() == {"nord", "sud"}
+
+
+# ── queue retries when a blocking state ends (v0.24.0 bugfix) ────────────────
+# Elements drawn while the non-modal preview loader ran used to sit in
+# _bg_dirty forever: the loader guard skipped the batch and nothing retried.
+
+class _FakeLoader:
+    def __init__(self, running=True):
+        self._running = running
+
+    def isRunning(self):
+        return self._running
+
+
+def test_maybe_start_rearms_timer_while_loader_runs(win):
+    win._loader = _FakeLoader(running=True)
+    win._bg_enqueue("nord")
+    win._bg_timer.stop()
+    win._bg_maybe_start()
+    assert win._spawned == []
+    assert win._bg_dirty == {"nord"}
+    assert win._bg_timer.isActive()        # self-heals on the next tick
+    win._loader = None
+
+
+def test_loader_finish_starts_pending_batch(win):
+    """The _on_load_ready tail call: once the loader stops running, the
+    queue starts the batch that was blocked during the load."""
+    win._loader = _FakeLoader(running=True)
+    win._bg_enqueue("nord")
+    win._bg_maybe_start()
+    assert win._spawned == []
+    win._loader._running = False           # load finished
+    win._bg_maybe_start()                  # what _on_load_ready now calls
+    assert len(win._spawned) == 1
+    win._loader = None
+
+
+def test_no_rearm_for_persistent_guards(win):
+    """No-TOML / no-clouds guards must NOT re-arm the timer (nothing will
+    unblock them without a user action, which retries anyway)."""
+    win._toml_path = None
+    win._bg_enqueue("nord")
+    win._bg_timer.stop()
+    win._bg_maybe_start()
+    assert not win._bg_timer.isActive()
+
+
+# ── status-bar progress from the batch's own output ──────────────────────────
+
+def test_bg_output_updates_status_progress(win):
+    class FakeProc:
+        def __init__(self, chunks):
+            self._chunks = chunks
+
+        def readAllStandardOutput(self):
+            return self._chunks.pop(0).encode()
+
+        def state(self):
+            from PyQt6.QtCore import QProcess
+            return QProcess.ProcessState.Running
+
+    win._bg_inflight = {"nord", "sud"}
+    win._bg_progress = 0
+    win._bg_proc = FakeProc(["  ▸ rendering nord …\n",
+                             "    nord: 10×10 px\n  ▸ rendering sud …\n"])
+    win._bg_on_output()
+    assert win._status.currentMessage() == "Background render: nord (1/2)…"
+    win._bg_on_output()
+    assert win._status.currentMessage() == "Background render: sud (2/2)…"
+    win._bg_proc = None
+
+
+# ── staleness tolerance matches TOML precision (v0.24.0 bugfix) ──────────────
+
+def test_freshly_drawn_precision_is_not_stale(win):
+    """A canvas-drawn element keeps full float precision in memory while the
+    render reads the 4-decimal TOML value -- that difference (max 5e-5) must
+    NOT count as stale, or every new element re-renders on every export."""
+    win._state["facades"][0]["p2"] = [10.00003, 0.0]     # unsaved precision
+    _write_facade_sections_json(win, "nord")             # rendered at 10.0
+    win._state["facades"] = win._state["facades"][:1]
+    assert win._stale_export_names() == set()
+
+
+def test_real_move_is_still_stale(win):
+    win._state["facades"][0]["p2"] = [10.01, 0.0]        # 1 cm: a real edit
+    _write_facade_sections_json(win, "nord")             # rendered at 10.0
+    win._state["facades"] = win._state["facades"][:1]
+    assert win._stale_export_names() == {"nord"}

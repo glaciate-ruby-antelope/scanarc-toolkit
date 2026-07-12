@@ -20,9 +20,9 @@
 # object, and the shared Z0 Level reference line. Hidden objects are
 # EXPORTED like visible ones — visibility is a working-state toggle (you
 # typically hide the floors you're not tracing), not a statement about what
-# belongs in the drawing. The rendered Image::ImagePlane is left out unless
-# you say otherwise at the image-inclusion prompt (see the caveat below —
-# FreeCAD can't actually embed the picture into a DXF either way).
+# belongs in the drawing. The rendered Image::ImagePlane is always left out
+# (no prompt): it has no exportable Shape, so FreeCAD's DXF exporter could
+# only ever write an empty/no-op entry for it — never a picture.
 #
 # Invalid shapes: FreeCAD's legacy DXF exporter probes ob.Shape.Volume on
 # every Part::Feature it writes; an object whose shape is invalid makes that
@@ -50,7 +50,6 @@
 #   Line-thin / Line-thick  - solid, black-ish, by LineWidth
 #   Default                 - anything exposing neither DrawStyle nor
 #                             LineWidth (e.g. your own Draft::Text)
-#   Image                   - the optional rendered image, if included
 #
 # Layer isolation (verified against FreeCAD 1.1's importDXF.py): passing a
 # Draft::Layer object to importDXF.export() makes the exporter drag EVERY
@@ -64,12 +63,12 @@
 # the original membership — and each temporarily-removed child's view
 # properties, which FreeCAD's Layer re-applies on re-add — immediately after.
 #
-# There is no summary confirmation dialog — after the folder picker and the
-# image question the export runs straight away (cancel either prompt to
-# abort). A combined "<Document>_dxf_export_report.txt" still lists, per
-# element, what was exported on which layer and every object that was
-# skipped (a type FreeCAD's DXF exporter can't turn into geometry at all,
-# or an unrepairable invalid shape) so nothing silently goes missing.
+# There is no summary confirmation dialog — after the folder picker the
+# export runs straight away (cancel it to abort). A combined
+# "<Document>_dxf_export_report.txt" still lists, per element, what was
+# exported on which layer and every object that was skipped (a type
+# FreeCAD's DXF exporter can't turn into geometry at all, or an
+# unrepairable invalid shape) so nothing silently goes missing.
 #
 # IMPORTANT - legacy DXF exporter required: FreeCAD's modern/default DXF
 # exporter ignores Draft::Layer grouping entirely (every object lands on its
@@ -78,11 +77,6 @@
 # dxfUseLegacyExporter=True and dxfUseDraftVisGroups=True for the duration of
 # the export and restores your previous FreeCAD preferences immediately after
 # — you don't need to change Edit > Preferences > Import-Export > DXF by hand.
-#
-# Caveat: Image::ImagePlane has no exportable Shape, so even when you choose
-# to include it, FreeCAD's DXF exporter writes it as an empty/no-op entry —
-# raster pixels cannot be embedded in DXF through this path. The prompt says
-# so; don't expect a picture inside the DXF.
 #
 # Known limitation: "is this object one of cloud2section's own section
 # tick-marks/letter-tags" is detected structurally, by the exact Label
@@ -137,24 +131,6 @@ def _notify(kind, title, text):
                 widgets.QMessageBox.information(main_window, title, text)
         except Exception:
             pass
-
-
-def _ask_include_image(title, text):
-    """Yes/No/Cancel prompt (the only cancel point besides the folder
-    picker, now that there's no summary confirmation). No Qt binding ->
-    False, the safer default (see the image caveat in the header comment).
-    Returns True/False, or None if the user cancelled."""
-    widgets = _qt_widgets_module()
-    if widgets is None:
-        return False
-    MessageBox = widgets.QMessageBox
-    main_window = FreeCADGui.getMainWindow()
-    answer = MessageBox.question(main_window, title, text,
-                                  MessageBox.Yes | MessageBox.No | MessageBox.Cancel,
-                                  MessageBox.No)
-    if answer == MessageBox.Cancel:
-        return None
-    return answer == MessageBox.Yes
 
 
 def _ask_output_dir(default_dir):
@@ -447,7 +423,7 @@ class ElementRecord:
     skipped: list = field(default_factory=list)           # [(obj, reason)]
 
 
-def _classify_all(doc, output_dir, include_image):
+def _classify_all(doc, output_dir):
     """Pure dry run — reads the document, creates/moves/exports nothing
     (shape-healing probes work on copies)."""
     levels = _iter_element_levels(doc)
@@ -476,7 +452,9 @@ def _classify_all(doc, output_dir, include_image):
         rec = ElementRecord(level, dxf_path)
         seen = set()
         for kind, obj in candidates:
-            if kind == "image" and not include_image:
+            if kind == "image":
+                # Image::ImagePlane has no exportable Shape -- the DXF
+                # exporter could only write an empty entry, never a picture.
                 continue
             if obj.Name in seen:
                 continue
@@ -504,7 +482,7 @@ def _classify_all(doc, output_dir, include_image):
 
 # ── report text ─────────────────────────────────────────────────────────
 
-def _write_report(doc, output_dir, records, include_image, failures):
+def _write_report(doc, output_dir, records, failures):
     doc_base = (os.path.splitext(os.path.basename(doc.FileName))[0]
                 if doc.FileName else doc.Name)
     report_path = os.path.join(output_dir, _sanitize_filename(doc_base) + "_dxf_export_report.txt")
@@ -513,7 +491,7 @@ def _write_report(doc, output_dir, records, include_image, failures):
     lines = [
         "cloud2section element DXF export report",
         f"Document: {doc.FileName or doc.Name}",
-        f"Image included: {'yes' if include_image else 'no'}",
+        "Images: never included (Image::ImagePlane has no exportable Shape)",
         "Hidden objects: included",
         "",
     ]
@@ -736,17 +714,7 @@ def export_element_dxfs(doc=None, output_dir=None):
             return None
     os.makedirs(output_dir, exist_ok=True)
 
-    include_image = _ask_include_image(
-        "cloud2section: include image?",
-        "Include each element's rendered image too?\n\n"
-        "Note: FreeCAD's DXF exporter cannot embed the image's pixel "
-        "content — including it will at best add an empty/no-op entry, "
-        "not a picture."
-    )
-    if include_image is None:
-        return None
-
-    records = _classify_all(doc, output_dir, include_image=include_image)
+    records = _classify_all(doc, output_dir)
 
     failures = []  # [(rec, traceback text)] — one bad element must not
                    # abort every other element's export
@@ -766,7 +734,7 @@ def export_element_dxfs(doc=None, output_dir=None):
         finally:
             _remove_temps(doc, temps, layer_index)
 
-    report_path = _write_report(doc, output_dir, records, include_image, failures)
+    report_path = _write_report(doc, output_dir, records, failures)
     if failures:
         names = ", ".join(rec.level.Label for rec, _ in failures)
         written = len(records) - len(failures)

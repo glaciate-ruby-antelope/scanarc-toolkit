@@ -68,7 +68,8 @@ from .layout import (          # noqa: F401  (re-exports)
     _DATUM_ARM_MM, _REF_SIZE_MM, _MIN_SCALE,
     _ident, Layout, load_layout,
 )
-from .project import compute_drawing_numbers
+from .project import compute_drawing_numbers, lv95_to_wgs84
+from .template_svg import derive_page_templates
 
 # Our renders are large but trusted local files; PIL's decompression-bomb
 # limit (~89 MP) is below a routine 2 mm/px facade render.
@@ -602,37 +603,6 @@ def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
     return obj
 
 
-def _upsert_frame(name, label, x1, y1, x2, y2, cz_mm):
-    """Light-grey rectangle on the element's rendered-image outline, filed
-    inside its "To print" group. Two jobs: a discreet border on the printed
-    page, and -- critically -- pinning the To-print content's bounding box.
-    TechDraw::DrawViewDraft positions its rendered content by centring the
-    CONTENT bbox on the view's X/Y (verified empirically on FreeCAD 1.1:
-    the world bbox centre lands exactly at X/Y), so without a constant
-    enclosing frame the whole view would re-centre every time the user's
-    tracing grows near an edge, drifting off the page's fixed background
-    image view (_upsert_image_view). While the tracing stays inside this
-    frame, world coordinates map to the page identically for both views and
-    the linework stays aligned over the image; drawing OUTSIDE the frame
-    (e.g. a dimension chain past the image edge) grows the bbox and shifts
-    the whole overlay until that content is moved back in."""
-    obj = doc.getObject(name)
-    if obj is None:
-        obj = doc.addObject("Part::Feature", name)
-    pts = [FreeCAD.Vector(x1, y1, cz_mm), FreeCAD.Vector(x2, y1, cz_mm),
-           FreeCAD.Vector(x2, y2, cz_mm), FreeCAD.Vector(x1, y2, cz_mm),
-           FreeCAD.Vector(x1, y1, cz_mm)]
-    obj.Shape = Part.makePolygon(pts)
-    obj.Label = label
-    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
-        try:
-            obj.ViewObject.LineColor = (0.752941, 0.752941, 0.752941)
-            obj.ViewObject.LineWidth = 2.0
-        except Exception:
-            pass
-    return obj
-
-
 def _upsert_text(key, label, text, x, y, z, tag_h={tag_h}):
     """Get-or-create a Draft::Text letter tag, keyed by C2SKey (Draft.make_text
     doesn't accept a controllable internal object Name, same reason
@@ -806,10 +776,7 @@ def _upsert_draft_view(name, page, source_group, scale, line_width):
     Views in list order (verified empirically -- exportPageAsSvg and the
     on-screen scene both follow it, and there is no stacking property on
     FreeCAD 1.1's views), and re-adding appends to the end of that list, so
-    this keeps the traced linework painted ON TOP of the element's
-    background image view (_upsert_image_view), which an idempotent re-run
-    against an existing document would otherwise have added after (= above)
-    this view.
+    this view is painted on top of anything else on the page.
 
     LineWidth/FontSize are set in their own try -- kept separate from the
     Source/Scale/addView try above so a property glitch here can never again
@@ -838,72 +805,17 @@ def _upsert_draft_view(name, page, source_group, scale, line_width):
     return view
 
 
-def _upsert_image_view(name, label, page, filepath, width_mm, height_mm):
-    """The element's rendered PNG as a background image on its print page,
-    centred on the same page point as the DraftView (X=180/Y=150) and scaled
-    so its printed size equals the image's real-world extent at the page
-    scale -- together with the To-print frame (_upsert_frame) this keeps the
-    user's tracing aligned over the image, and stays aligned as they draw.
-
-    TechDraw::DrawViewImage renders the bitmap at (pixels * Scale) / 10 mm
-    -- TechDraw's internal resolution is 10 scene units per page mm, and
-    Width/Height do NOT resize the bitmap, they're only the view's frame
-    (verified empirically on FreeCAD 1.1) -- so Scale is computed here at
-    macro runtime from the actual on-disk pixel width (QImageReader reads
-    just the header, not the potentially huge bitmap; runtime beats
-    generation time because _resolve_path's per-machine remap also only
-    happens here).
-
-    Added to the page BEFORE the DraftView is (re-)appended by
-    _upsert_draft_view: a page paints its Views in list order, so the image
-    must sit earlier in it to render underneath the traced linework.
-
-    Missing/unreadable image: leaves any existing view untouched and skips,
-    same policy as _upsert_plane."""
-    filepath = _resolve_path(filepath)
-    if not os.path.isfile(filepath):
-        FreeCAD.Console.PrintError(
-            f"[cloud2section] Page image not found: {filepath}\\n")
-        return None
-    px_w = 0
+def _remove_obj(name):
+    """Delete a legacy object by internal Name if it exists (cleanup of
+    objects older macro versions created and this version no longer emits,
+    e.g. the per-page background image views and Print Frames)."""
+    obj = doc.getObject(name)
+    if obj is None:
+        return
     try:
-        from PySide import QtGui as _QtGui
-        px_w = _QtGui.QImageReader(filepath).size().width()
-    except Exception:
-        px_w = 0
-    if px_w <= 0:
-        FreeCAD.Console.PrintError(
-            f"[cloud2section] Could not read pixel size of {filepath} -- "
-            "skipping the page background image.\\n")
-        return None
-    view = doc.getObject(name)
-    try:
-        if view is None:
-            view = doc.addObject("TechDraw::DrawViewImage", name)
-        view.Label = label
-        view.ImageFile = filepath
-        if page is not None and view not in getattr(page, "Views", []):
-            page.addView(view)
-        view.X = 180.0
-        view.Y = 150.0
-    except Exception as exc:
-        FreeCAD.Console.PrintError(
-            f"[cloud2section] Could not add page image {name}: {exc}\\n")
-        return view
-    # Sizing is kept OUT of the essential-wiring try above (same isolation
-    # rationale as _upsert_draft_view's LineWidth/FontSize): a property
-    # glitch here leaves a mis-scaled image, not a missing one.
-    try:
-        view.ScaleType = "Custom"
+        doc.removeObject(name)
     except Exception:
         pass
-    try:
-        view.Scale = (width_mm * 10.0) / px_w
-        view.Width = width_mm
-        view.Height = height_mm
-    except Exception:
-        pass
-    return view
 
 
 def _nest(parent, *children):
@@ -948,11 +860,27 @@ def generate_macro(metadata_path: Path, macro_path: Path, proj=None) -> list[str
 
     Returns any oversized-image sidecar warnings (see `_prepare_image`).
     `proj` (a `project.Project`), if given and has `page_template` set, adds a
-    TechDraw print page + an empty "To print" group per element.
+    TechDraw print page + an empty "To print" group per element. In that case
+    two per-kind template variants (north sign only on plan pages, rotated by
+    `north_deg`; only the matching scale bar anywhere) are derived into the
+    sections folder and the pages reference those instead of the source SVG
+    (see `template_svg.derive_page_templates`).
     """
     layout = load_layout(metadata_path)
     warnings: list[str] = []
-    macro_path.write_text(render_macro(layout, warnings, proj), encoding="utf-8")
+    template_variants = None
+    if proj is not None and getattr(proj, "page_template", None):
+        variant_paths, tpl_warnings = derive_page_templates(
+            Path(proj.page_template),
+            Path(metadata_path).parent,
+            getattr(proj, "scale", None) or _DEFAULT_SCALE,
+            float(getattr(proj, "north_deg", 0.0) or 0.0),
+        )
+        warnings.extend(tpl_warnings)
+        template_variants = {k: str(p) for k, p in variant_paths.items()}
+    macro_path.write_text(
+        render_macro(layout, warnings, proj, template_variants), encoding="utf-8"
+    )
     return warnings
 
 
@@ -969,7 +897,12 @@ def _split_postal_city(project_town: str) -> tuple[str, str]:
     return "", project_town.strip()
 
 
-def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -> str:
+def render_macro(
+    layout: Layout,
+    warnings: list[str] | None = None,
+    proj=None,
+    template_variants: dict[str, str] | None = None,
+) -> str:
     """Emit the macro text for a computed Layout (pure string builder).
 
     Appends any oversized-image sidecar notices to `warnings` if given (see
@@ -982,6 +915,11 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
     own name, plus an empty "To print" group + a live DraftView of it, for the
     user's own hand-drafted content. `proj=None` (the default) leaves the
     per-element output byte-identical to before this feature existed.
+
+    `template_variants` ({"plan": path, "other": path}, from
+    `template_svg.derive_page_templates` -- normally supplied by
+    `generate_macro`) selects a per-kind template file for each page; when
+    absent, every page shares `proj.page_template` unchanged.
     """
     if warnings is None:
         warnings = []
@@ -1024,8 +962,42 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
         "PostalCode": postal_code,
         "City":       city,
     }
+    # LV95 origin coordinates: reference-only string props, same write-only
+    # decoration policy as the Building metadata (never read back).
+    origin_e = getattr(proj, "origin_e", None) if proj else None
+    origin_n = getattr(proj, "origin_n", None) if proj else None
+    if origin_e is not None:
+        site_info["OriginE"] = f"{origin_e:.3f}"
+    if origin_n is not None:
+        site_info["OriginN"] = f"{origin_n:.3f}"
     lines.append("# ── Site > Building")
     lines.append(f"_site = _upsert_site('Site', {site_info!r})")
+    # Native numeric Site properties, emitted only when the project sets them
+    # (a proj=None run stays byte-identical to the pinned goldens). Each in
+    # its own try/except: a missing property on an exotic FreeCAD build must
+    # not skip the rest of the hierarchy.
+    origin_elevation = getattr(proj, "origin_elevation", None) if proj else None
+    if origin_elevation is not None:
+        lines.append("try:")
+        lines.append(f"    _site.Elevation = {origin_elevation * 1000.0!r}  # mm")
+        lines.append("except Exception:")
+        lines.append("    pass")
+    if origin_e is not None and origin_n is not None:
+        # Site's native Latitude/Longitude are WGS84 decimal degrees --
+        # converted host-side from the LV95 origin (swisstopo approximation).
+        lat, lon = lv95_to_wgs84(origin_e, origin_n)
+        lines.append("try:")
+        lines.append(f"    _site.Latitude = {lat:.6f}")
+        lines.append(f"    _site.Longitude = {lon:.6f}")
+        lines.append("except Exception:")
+        lines.append("    pass")
+    north_deg = float(getattr(proj, "north_deg", 0.0) or 0.0) if proj else 0.0
+    if north_deg % 360.0 != 0.0:
+        # north_deg is degrees CLOCKWISE from project +Y (see project.py).
+        lines.append("try:")
+        lines.append(f"    _site.Declination = {north_deg!r}")
+        lines.append("except Exception:")
+        lines.append("    pass")
     building_label = (proj.project_code if proj and proj.project_code else layout.project)
     building_info = {
         "ProjectCode":   proj.project_code if proj else "",
@@ -1146,40 +1118,26 @@ def render_macro(layout: Layout, warnings: list[str] | None = None, proj=None) -
                 f"_toprint = _upsert_group({repr(toprint_name)}, {repr(el.name + ' To print')})"
             )
             lines.append("_nest(_level, _toprint)")
-            # Image-outline frame: pins the To-print bbox so the DraftView's
-            # bbox-centred placement can't drift off the fixed background
-            # image view below (see _upsert_frame). Filed onto Line-grey --
-            # unlike the datum/Z0 reference geometry it IS printable drawing
-            # content, and grey is its actual drawing style.
-            frame_z = _Z_FLAT_MM + _Z_LINE_LIFT_MM
-            lines.append(
-                f"_frame = _upsert_frame({repr(base + 'PrintFrame')}, "
-                f"{repr(el.name + ' Print Frame')}, "
-                f"{img.cx - img.xsize / 2:.3f}, {img.cy - img.ysize / 2:.3f}, "
-                f"{img.cx + img.xsize / 2:.3f}, {img.cy + img.ysize / 2:.3f}, "
-                f"{frame_z:.1f})"
-            )
-            lines.append(f"_assign_layer({_LAYER_VARS['Line-grey']}, _frame)")
-            lines.append("_nest(_toprint, _frame)")
             if el.kind == "plan":
                 lines.extend(_section_marker_lines(el, layout.elements, "_toprint"))
+            page_tpl = (template_variants or {}).get(
+                "plan" if el.kind == "plan" else "other"
+            ) or page_template
             lines.append(
                 f"_page = _upsert_page({repr(page_name)}, {repr(plan_nr)}, "
-                f"{repr(page_template)}, {editable_texts!r})"
+                f"{repr(page_tpl)}, {editable_texts!r})"
             )
             lines.append("_nest(_layout, _page)")
-            # Background image first, DraftView second -- pages paint Views
-            # in list order, and _upsert_draft_view re-appends its view to
-            # keep the linework on top even on re-runs.
-            lines.append(
-                f"_upsert_image_view({repr(base + 'PageImage')}, "
-                f"{repr(el.name + ' Page Image')}, _page, {repr(macro_filepath)}, "
-                f"{img.xsize / scale_denom:.3f}, {img.ysize / scale_denom:.3f})"
-            )
             lines.append(
                 f"_upsert_draft_view({repr(base + 'DraftView')}, _page, _toprint, "
                 f"{1.0 / scale_denom!r}, {line_width!r})"
             )
+            # Pages used to carry the rendered PNG as a background
+            # DrawViewImage plus a grey Print Frame pinning the DraftView's
+            # bbox (removed in v0.24.0) -- clean both up from documents built
+            # by older macro versions.
+            lines.append(f"_remove_obj({repr(base + 'PageImage')})")
+            lines.append(f"_remove_obj({repr(base + 'PrintFrame')})")
 
         # File this Level under its type group.
         _parent_var = _FOLDERS[el.kind][2]

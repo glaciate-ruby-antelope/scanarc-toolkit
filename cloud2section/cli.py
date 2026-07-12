@@ -232,6 +232,38 @@ def _merge_images(fresh_images: list[dict], meta_path: Path, proj) -> list[dict]
     return merged
 
 
+def _reconcile_numbered_filenames(images: list[dict], proj) -> None:
+    """Rename carried-over PNGs whose numbered filename no longer matches the
+    drawing number the current TOML order assigns (elements reordered or
+    include_layout toggled since they were last rendered — a ``--only`` run
+    only refreshes the selected elements' filenames, see `_merge_images`).
+
+    A number change never changes pixels, so this is a pure disk rename plus
+    a `filepath` patch, mutating entries in place. Best-effort: an entry
+    whose PNG is missing or whose target name is taken keeps its old path
+    (the GUI's staleness check treats that as stale and re-renders it).
+    """
+    if not proj.page_template:
+        return  # filenames are unnumbered plain names; nothing can drift
+    numbers = compute_drawing_numbers(proj)
+    for img in images:
+        n = numbers.get(img.get("type"), {}).get(img.get("name"))
+        if n is None or not img.get("filepath"):
+            continue
+        old_path = Path(img["filepath"])
+        expected = f"{n} {img['name']}"
+        if old_path.stem == expected:
+            continue
+        new_path = old_path.with_name(expected + old_path.suffix)
+        if not old_path.is_file() or new_path.exists():
+            continue
+        try:
+            old_path.rename(new_path)
+        except OSError:
+            continue
+        img["filepath"] = str(new_path)
+
+
 def _load_points(las_file: Path) -> tuple[np.ndarray, np.ndarray | None]:
     """Load XYZ (and RGB if available) from a LAS/LAZ or E57 file.
 
@@ -789,6 +821,9 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
 
     if n_jobs == 1:
         for fn, kw, name in jobs_list:
+            # Start marker, flushed per job (click.echo flushes) -- the GUI's
+            # background queue parses these lines for its status-bar progress.
+            click.echo(f"  ▸ rendering {name} …")
             try:
                 metadata["images"].append(fn(kw))
             except ValueError as e:
@@ -807,6 +842,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
     n_fresh = len(metadata["images"])
     if filter_names is not None:
         metadata["images"] = _merge_images(metadata["images"], meta_path, proj)
+        _reconcile_numbered_filenames(metadata["images"], proj)
 
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2, ensure_ascii=False)
@@ -920,7 +956,7 @@ def export_ifc(project_file: Path, output: Path | None):
 
     proj, meta_path, base_name = _export_paths(project_file)
     ifc_path = output or project_file.parent / f"{base_name}.ifc"
-    warnings = write_ifc(load_layout(meta_path), ifc_path)
+    warnings = write_ifc(load_layout(meta_path), ifc_path, proj=proj)
     for w in warnings:
         click.echo(f"  [WARNING] {w}", err=True)
     click.echo(f"✓  IFC → {ifc_path}")

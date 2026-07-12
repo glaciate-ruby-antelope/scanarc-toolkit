@@ -3,7 +3,8 @@
 import pytest
 
 from cloud2section.project import (
-    PlanDef, Project, SectionDef, compute_drawing_numbers, load_project,
+    PlanDef, Project, SectionDef, compute_drawing_numbers,
+    compute_drawing_numbers_from_lists, load_project,
 )
 
 
@@ -278,3 +279,46 @@ def test_reorder_changes_numbers_deterministically():
     proj_b = _proj(facades=[_sec("f2", True), _sec("f1", True)])   # reordered
     assert compute_drawing_numbers(proj_a)["facade"] == {"f1": 200, "f2": 201}
     assert compute_drawing_numbers(proj_b)["facade"] == {"f2": 200, "f1": 201}
+
+
+def test_from_lists_matches_project_version():
+    proj = _proj(
+        facades=[_sec("f1", True), _sec("f2", False)],
+        sections=[_sec("s1", True)],
+        plans=[_plan("p1", False)],
+    )
+    assert compute_drawing_numbers_from_lists(
+        plans=[("p1", False)],
+        facades=[("f1", True), ("f2", False)],
+        sections=[("s1", True)],
+    ) == compute_drawing_numbers(proj)
+
+
+# ── LV95 origin / elevation / north fields ──────────────────────────────────
+
+def test_georeference_fields_default_unset(tmp_path):
+    _touch_cloud(tmp_path)
+    proj = load_project(_write(tmp_path, BASIC))
+    assert proj.origin_e is None and proj.origin_n is None
+    assert proj.origin_elevation is None
+    assert proj.north_deg == 0.0
+
+
+def test_georeference_fields_parse(tmp_path):
+    _touch_cloud(tmp_path)
+    proj = load_project(_write(tmp_path, """
+[project]
+name = "Test"
+origin_e = 2600123.5
+origin_n = 1200456.25
+origin_elevation = 456.2
+north_deg = 12.5
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"
+"""))
+    assert proj.origin_e == pytest.approx(2600123.5)
+    assert proj.origin_n == pytest.approx(1200456.25)
+    assert proj.origin_elevation == pytest.approx(456.2)
+    assert proj.north_deg == pytest.approx(12.5)

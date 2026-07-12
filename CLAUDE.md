@@ -40,6 +40,7 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── project.py       TOML loader + dataclasses (Project, SectionDef, PlanDef)
 │   ├── layout.py        sections.json → flat-layout primitives shared by every exporter
 │   ├── freecad_macro.py .FCMacro emitter (consumes layout.py's Layout; optional TechDraw print pages)
+│   ├── template_svg.py  per-page-kind SVG template variants (north sign / scale bars)
 │   ├── dxf_export.py    DXF emitter (ezdxf; combined sheet + per-element split)
 │   ├── ifc_export.py    IFC4 emitter (ifcopenshell; storey per element)
 │   ├── gui.py           PyQt6 main window, TOML I/O, cloud loader thread
@@ -115,6 +116,12 @@ n_voxel_layers = 64
 # owner_address1  = "Seestrasse 2"
 # owner_address2  = "8001 Zürich"
 # scale           = "1:100"  # one of SCALE_OPTIONS ("1:100", "1:50")
+# Optional georeference of the project origin (Title block dialog > Site) —
+# see "Georeference: LV95 origin, elevation, north orientation" below.
+# origin_e         = 2600000.0  # CH1903+/LV95 East of the origin (m)
+# origin_n         = 1200000.0  # CH1903+/LV95 North of the origin (m)
+# origin_elevation = 456.20     # m ü. M. of project Z=0
+# north_deg        = 12.5       # true north, degrees CLOCKWISE from project +Y
 
 # One or more aligned clouds. Every render uses ALL clouds merged unless it names
 # a subset with `clouds = [...]`. Legacy single `las_file = "cloud/scan.e57"` under
@@ -670,9 +677,22 @@ every field handler writes into `self._pending` (a shallow copy of
 `state["project"]`, reset by `refresh()` each time the dialog opens); a
 `Save`/`Cancel` button box is the only way pending edits reach the main
 window — `Save` merges `_pending` into main state and marks dirty; `Cancel`
-(or closing any other way) discards `_pending` untouched. Fields are grouped
-into three `QGroupBox`es: **Project**, **Owner**, **Drawing** (drawn by,
-date, type of plan, scale, template SVG).
+(or closing any other way) discards `_pending` untouched. Fields live on a
+**`QTabWidget`** (v0.24.0 — the stacked group boxes had outgrown the dialog),
+tabs **Project**, **Owner**, **Site** (LV95 origin E/N, elevation m ü. M.,
+north degrees — see "Georeference" below), **Drawing** (drawn by, date, type
+of plan, scale, template SVG).
+
+**Smart paste on the Site tab** (v0.24.0): the E/N/elevation line edits have
+NO Qt validator — the commit handler (`_on_origin_changed`) parses instead,
+via the pure helpers `_parse_lv95_pair`/`_parse_meters` (module-level in
+gui.py). Pasting an `"E N"` pair into the E **or** N field fills both —
+`"2802006.9 1132282.5"` and `"2'759'473.91, 1'190'848.12"` both work
+(apostrophe variants U+0027/U+2019/backtick stripped; a swapped pair is
+recognized by LV95 magnitude, E ≈ 2.4–2.9 M vs N ≈ 1.0–1.4 M; a non-LV95
+pair falls back to positional E-then-N). Elevation accepts a trailing unit
+(`"593.4m"`, `"593.4 m ü. M."`). A single number stays in the field it was
+typed into; unparseable text clears to unset.
 
 **What ends up on the SVG template.** `freecad:editable="FieldName"`
 attributes on twelve of the template's `<text>` elements (plus an
@@ -761,46 +781,117 @@ centre, putting the view flush against the left edge; a later fix set `X`/`Y`
 correctly but *before* `addView`, so it was clobbered right back to page
 centre by the auto-placement.)
 
-## Page background image + Print Frame (tracing aligned over the render)
+## Georeference: LV95 origin, elevation, north orientation (v0.23.0)
 
-Each print page also gets the element's rendered PNG as a
-**`TechDraw::DrawViewImage`** (`<name> Page Image`, `_upsert_image_view`)
-underneath the DraftView's linework, so the printed page shows the tracing
-over the X-ray render. Three empirically verified FreeCAD-1.1 facts this
-rests on (all confirmed via offscreen `exportPageAsSvg` measurement):
+Four optional `[project]` fields (see schema above) describe where the
+project origin (the Z=0 door threshold set in Cyclone) sits in the real
+world: `origin_e`/`origin_n` (CH1903+/LV95, metres), `origin_elevation`
+(m ü. M.), and `north_deg` — azimuth of true north measured **CLOCKWISE from
+project +Y** (careful: FreeCAD rotations and IFC conventions are CCW; every
+consumer below derives its own sign from this one definition). Recommended
+way to obtain north_deg: a facade pick gives a wall's project-coordinate
+azimuth; read the same wall's true azimuth off map.geo.admin.ch; north_deg =
+the difference. **Stored only, never printed as text** on the title block
+(user decision) — the GUI edits them in `TitleBlockDialog`'s **Site** group
+box (E/N/elevation are blank-able QLineEdits with a QDoubleValidator, blank
+= unset = key omitted from the TOML; North is a 0–360° spin box, only
+written when non-zero).
 
-1. **`DrawViewDraft` centres its rendered CONTENT BBOX at the view's
-   `X`/`Y`** — world coordinates are not anchored; the view re-centres as
-   content grows. So alignment requires a constant bbox: `_upsert_frame`
-   draws a light-grey rectangle (`<name> Print Frame`, filed into "To
-   print", assigned to the **Line-grey** layer) exactly on the image's
-   world extent. While tracing stays inside the frame, both views centre on
-   the same world point and the overlay is exact (verified pixel-identical).
-   Content drawn OUTSIDE the frame (e.g. dimension chains past the image
-   edge) grows the bbox and shifts the linework off the image until moved
-   back in — the known limitation of this design.
-2. **`DrawViewImage` renders the bitmap at `(pixels × Scale) / 10` mm**
-   (TechDraw's internal resolution is 10 scene units per page mm);
-   `Width`/`Height` do NOT resize the bitmap. `Scale` is therefore computed
-   at macro **runtime** from the actual on-disk pixel width (QImageReader
-   header read — cheap, and it sees the same `_resolve_path` remap the
-   macro applies). Both views sit at the same `X=180`/`Y=150`.
-3. **A page paints its Views in `page.Views` list order** (no stacking
-   property exists in 1.1), and `removeView`+`addView` re-appends. The
-   image view is added to the page before the DraftView, and
-   `_upsert_draft_view` now ALWAYS remove+re-adds its view — so re-running
-   the macro against an existing document (where the DraftView predates the
-   image view) still ends with linework painted on top.
+Consumers, all reading the same four `Project` fields:
 
-Also verified: `DrawViewDraft` renders **hidden** source-group children —
-Visibility is ignored on the page. And `Image::ImagePlane` can never appear
-on a page (Draft's `get_svg` has no raster branch — that's why dropping a
-PNG into "To print" shows nothing), which is exactly why the page image is
-a separate `DrawViewImage`.
+- **FreeCAD macro** (`render_macro`): `Site.Elevation` (mm),
+  `Site.Declination` (degrees), and — when both E and N are set —
+  `Site.Latitude`/`Site.Longitude` (WGS84 decimal degrees, converted
+  host-side via `project.lv95_to_wgs84`, the shared swisstopo approximation
+  the IFC exporter also uses) are emitted as standalone guarded lines
+  *only when set* — the `_upsert_site` signature is unchanged, so a
+  `proj=None` run stays byte-identical to the pinned goldens. `OriginE`/
+  `OriginN` ride along in the site info dict as reference-only string props
+  (`_set_str_props` policy, write-only decoration).
+- **IFC** (`ifc_export._georeference`, when any field is set):
+  `IfcMapConversion` + `IfcProjectedCRS "EPSG:2056"` on the model context —
+  Eastings/Northings/OrthogonalHeight in map **metres** (`MapUnit` = metre,
+  `Scale = 0.001` converts the file's local mm), `XAxisAbscissa/Ordinate =
+  (cos θ, sin θ)`; context `TrueNorth = (sin θ, cos θ)` (θ = north_deg; check
+  θ=90°: north along local +X). `IfcSite.RefElevation` is in project units
+  (**mm**); `RefLatitude/RefLongitude` come from `project.lv95_to_wgs84` (swisstopo
+  approximation formulas, ~1 m accurate — only for viewers that don't read
+  the MapConversion). `write_ifc(layout, ifc_path, proj=None)` — cli passes
+  `proj`; `proj=None` keeps the previous ungeoreferenced output, and the
+  extra metre unit is NOT added to the project's unit assignment (length
+  unit stays mm). Output still passes `ifcopenshell.validate` clean.
+- **Print-page north sign** — see the next section.
 
-`Templates/ExportAllPagesPDF.FCMacro` asks "Include background images?"
-(default **No**) and toggles every `DrawViewImage.Visibility` for the
-export, restoring the user's own visibility state afterwards.
+## Per-page SVG template variants: north sign + scale bars (v0.23.0)
+
+The title-block template carries three special groups the company template
+already ships: `id="NorthSign"` (needle wires `Wire001`/`Wire002` + an "N"
+text) and `id="Block_Scale_bar_50"` / `id="Block_Scale_bar_100"`.
+TechDraw's `DrawSVGTemplate` can only substitute `EditableTexts` — it cannot
+show/hide/rotate groups per page — so `generate_macro` derives **two
+project-specific sidecar SVGs** via `template_svg.derive_page_templates()`
+into the sections folder (`<stem>_plan.svg` / `<stem>_elev.svg`), and each
+element's `_upsert_page` references the variant matching its kind
+(`render_macro(..., template_variants=...)`; plan pages → `_plan`, facades/
+sections → `_elev`). The source template is never modified; variants are
+overwritten every generation and resolved through the same `_resolve_path`
+per-machine remap as everything else.
+
+- **North sign**: kept only on the plan variant, rotated by `north_deg`
+  about the center of the needle-wires bbox (computed in the group's local
+  frame by parsing the wires' `d` paths through their `matrix()` transforms;
+  the "N" label deliberately swings around the tip). SVG `rotate()` is
+  clockwise on the y-down canvas = clockwise on paper, so `north_deg` is
+  used directly, appended to the group's existing `transform`. `north_deg=0`
+  appends nothing. The `_elev` variant removes the group entirely.
+- **Scale bar**: on BOTH variants, only the bar matching `proj.scale`
+  survives; the other is removed (user decision: bar on every page).
+- **Robustness**: namespaces found in the file are re-registered before
+  parsing so the `freecad:editable` attributes survive re-serialization
+  (Inkscape's duplicate `svg:` prefix for the SVG namespace is skipped so
+  elements keep the default prefix). A missing/unparseable template passes
+  the original path through unchanged for both kinds + a warning (same
+  convention as `_prepare_image`); a template missing one of the three ids
+  degrades gracefully (that manipulation is skipped, with a warning). All
+  warnings flow through `generate_macro`'s return value to the CLI's
+  `[WARNING]` output.
+
+## Page background image + Print Frame: REMOVED (v0.24.0)
+
+From v0.9-ish to v0.23 each print page also carried the element's rendered
+PNG as a `TechDraw::DrawViewImage` (`<name> Page Image`) under the
+DraftView's linework, plus a light-grey `<name> Print Frame` rectangle
+inside "To print" whose job was pinning the DraftView's content bbox so the
+overlay stayed aligned. **Both are gone by user decision** — pages hold only
+the title block and the live DraftView of "To print". `render_macro` emits
+`_remove_obj('<base>PageImage')` / `_remove_obj('<base>PrintFrame')` per
+page element, so re-running the macro against a document built by an older
+version deletes the legacy objects instead of orphaning them.
+
+Empirically verified FreeCAD-1.1 TechDraw facts that still matter (all
+confirmed via offscreen `exportPageAsSvg` measurement, kept for the next
+person touching pages):
+
+- **`DrawViewDraft` centres its rendered CONTENT BBOX at the view's
+  `X`/`Y`** — world coordinates are not anchored; the view re-centres as
+  content grows. (This was why the Print Frame existed; with no background
+  image to stay aligned with, re-centring is harmless.)
+- **A page paints its Views in `page.Views` list order** (no stacking
+  property exists in 1.1), and `removeView`+`addView` re-appends —
+  `_upsert_draft_view` still ALWAYS remove+re-adds its view.
+- `DrawViewDraft` renders **hidden** source-group children — Visibility is
+  ignored on the page. `Image::ImagePlane` can never appear on a page
+  (Draft's `get_svg` has no raster branch — dropping a PNG into "To print"
+  shows nothing).
+- `DrawViewImage` (if ever reintroduced) renders the bitmap at
+  `(pixels × Scale) / 10` mm; `Width`/`Height` do NOT resize the bitmap.
+
+`Templates/ExportAllPagesPDF.FCMacro` no longer asks about background
+images: it silently hides any leftover `DrawViewImage` (old documents) for
+the export and restores their Visibility after. Likewise
+`Templates/ExportFloorDXF.FCMacro` no longer prompts about including the
+`Image::ImagePlane` — it is always excluded (it has no exportable Shape, so
+the DXF could only ever contain an empty no-op entry).
 
 ## Pages live in a shared "Layout" group, not inside Levels
 
@@ -860,15 +951,28 @@ never changes an element's position, so its number is unchanged. Falls back
 to a full discard+enqueue re-render if the on-disk name doesn't match either
 the plain or `"{prefix} {name}"` shape.
 
-**Known gap: reordering does not auto-renumber existing PNG filenames.**
-Dragging an element to a new tree position changes what number
-`compute_drawing_numbers` will assign on the *next* render, but reordering
-itself has never triggered a re-render (`_on_tree_reordered` only rebuilds
-the canvas/tree and marks the project dirty, not the render-queue dirty). So
-immediately after a reorder, a Level's regenerated label can show a new
-number while its cached PNG filename (and `sections.json` filepath) keeps the
-old one, until the affected elements are actually re-rendered (Process all,
-or edit each one).
+**Reordering auto-renumbers cached PNG filenames, metadata-only (v0.23.0).**
+Dragging an element to a new tree position (or toggling `include_layout`)
+changes what number `compute_drawing_numbers` assigns — a number change never
+changes pixels, so `gui._renumber_metadata_only()` renames each mismatched
+cached PNG on disk, patches its `sections.json` `filepath`, and re-sorts the
+`images` array to the new project order (the flat-layout band positions
+follow sections.json order at export time), with zero re-rendering. Called
+from `_on_tree_reordered`, the props include_layout commit, and `_load_file`
+(a TOML reordered outside the app self-heals on open). Numbering comes from
+`project.compute_drawing_numbers_from_lists` (the dict-friendly core
+`compute_drawing_numbers` now delegates to — the GUI calls it with its state
+dicts directly). Guards mirror `_try_rename_metadata_only`: while a
+background batch or foreground run is in flight it touches nothing (racing
+the run's own sections.json write is unsafe) — `_bg_on_done`/`_on_proc_done`
+re-invoke it after the run so a mid-run reorder still converges. An entry it
+can't fix (PNG missing, target filename taken) is `_bg_enqueue`d for a
+normal re-render instead. Two backstops close the remaining cracks:
+`_stale_export_names` also flags a filename whose number prefix doesn't
+match (so exports never ship a mislabeled file), and `cli.py`'s
+`_reconcile_numbered_filenames` does the same rename-and-patch for
+carried-over entries on every `run --only` merge (pure-CLI users +
+background batches).
 
 **Idempotent Level/Building lookup uses `C2SKey`, not Label matching** —
 because a Level's Label can carry a plan number that shifts across reorders,
@@ -938,11 +1042,10 @@ style, to decide an object's DXF layer.
 The four `Line-*` layers are created empty — they're for the user to file
 their own hand-traced content into as they draw (FreeCAD's "Move to layer"
 tree action), already carrying the right color/width/style so content drawn
-while one is active previews correctly. (One exception: each print-page
-element's auto-generated `<name> Print Frame` is filed onto **Line-grey** —
-unlike the datum/Z0 reference geometry it IS printable drawing content, and
-grey is its actual drawing style; see "Page background image + Print
-Frame".) `Datum` is different: cloud2section
+while one is active previews correctly. (Until v0.24.0 the auto-generated
+`<name> Print Frame` was filed onto **Line-grey** — that object no longer
+exists; see "Page background image + Print Frame: REMOVED".)
+`Datum` is different: cloud2section
 auto-assigns its own reference geometry to it at generation time — every
 datum cross, section line, the shared `Z0Line`, and a floor plan's own
 section tick-marks/letter-tags are moved onto `Datum` right after being
@@ -1003,21 +1106,39 @@ re-rendered in the background so images are (mostly) ready at export time.
   `_stale_export_names()`, so a freshly opened project converges to fully
   rendered without a manual Process run. Staleness compares geometry too
   (`_geometry_matches`: state p1/p2 vs sections.json p1_xy/p2_xy for
-  verticals, z_bottom/z_top for plans, 1e-6 tolerance) — catches TOMLs edited
-  outside the app and the undo/redo gap.
+  verticals, z_bottom/z_top for plans) — catches TOMLs edited outside the
+  app and the undo/redo gap. **Tolerance is 1e-4 m (0.1 mm), deliberately
+  NOT tighter**: renders read geometry from the TOML, which `_write_toml`
+  stores at 4 decimals, while a freshly canvas-drawn element keeps full
+  float precision in memory (up to 5e-5 apart) — the old 1e-6 made every
+  freshly drawn element permanently "stale", so each export prompted a
+  pointless full re-render that could never converge (real v0.23 bug:
+  "Process all, then Export macro still says 5 images out of date").
 - **Debounce + batch**: `_bg_timer` (single-shot, 3000 ms) fires
   `_bg_maybe_start`, batching ALL dirty names into one background `run
   <shadow> --no-macro --only n1 --only n2 …` QProcess. Further edits
   accumulate while it runs; on success the next batch starts immediately.
+  The status bar shows the batch (`Rendering in background: …`) and then a
+  per-job `Background render: <name> (i/N)…` — the CLI's sequential loop
+  echoes a flushed `  ▸ rendering <name> …` marker per job that
+  `_bg_on_output` parses (`_bg_progress` counter, reset per batch).
 - **Shadow TOML**: the batch renders from `.{stem}.autogen.toml` written next
   to the real TOML (same folder → relative paths resolve identically). The
   user's file is only written on explicit save. `--no-macro` skips
   `generate_macro`, so no export artifact ever reflects unsaved state. The
   shadow is deleted on shutdown and gitignored (`.*.autogen.toml`).
 - **Guards** (skip silently, never a dialog from a timer; dirty survives):
-  unsaved project, CloudLoader running, foreground run in progress, batch
-  already running, no clouds/missing cloud files, no valid names. Retried on
-  next enqueue / save / foreground-run completion.
+  unsaved project, CloudLoader running, foreground run in progress, export
+  running, batch already running, no clouds/missing cloud files, no valid
+  names. **Transient guards self-heal** (v0.24.0): skipping on a
+  still-running loader/foreground/export/batch re-arms `_bg_timer`, and the
+  completion handlers (`_on_load_ready`/`_on_load_error`/`_on_proc_done`/
+  `_bg_on_done`/`_on_export_done`) all kick `_bg_maybe_start` directly —
+  before this, elements drawn during the (non-modal, possibly minutes-long)
+  preview load sat dirty forever with nothing retrying once the loader
+  finished (real v0.23 bug: "new elements never auto-render"). Persistent
+  guards (no TOML / no clouds) do not re-arm; they retry on the next
+  enqueue / save anyway.
 - **Failure**: nonzero exit or FailedToStart moves inflight names to
   `_bg_failed` (status bar points at the Log; **no auto-retry**, avoids
   render loops) until one of them is edited again.
@@ -1327,7 +1448,7 @@ Sidebar stretch factors: `0` Clouds / `1` Sections / `1` Parameters
   Preview (enabled when a cloud is linked). "Process …" runs the CLI to render
   section PNGs (`--no-macro`); "Regenerate Preview" only rebuilds the GUI
   top/side preview.
-- **Export**: Export DXF… / Export IFC… / Export FreeCAD Macro — see "Exports" above.
+- **Export**: Export DXF… / Export IFC… / Export FreeCAD Macro (Ctrl+E) — see "Exports" above.
 - **Window**: Show Log (Ctrl+L) / Project Information / About cloud2section.
   Project Information is a small, non-modal, read-only summary — file name,
   TOML path, output folder, project-default cell size/render mode,
@@ -1556,7 +1677,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.22.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.24.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin
 
@@ -1707,30 +1828,10 @@ auto-append `.toml`. The last-used folder is remembered across sessions via
   their placement — only the cloud read is unoptimised).
 - Intensity channel not yet used as alternative X-ray accumulation source
 - `flip_y` option not yet implemented (may be needed for some FreeCAD versions)
-- **North orientation** (planned, design agreed 2026-07): `[project]
-  north_deg` — azimuth of true north measured CLOCKWISE from project +Y
-  (careful: FreeCAD rotations are CCW) — edited as a degree spin box in the
-  Title Block dialog's Drawing group. Recommended way for the user to obtain
-  the value: a facade pick already gives a wall's exact project-coordinate
-  azimuth; read the same wall's true azimuth off the cadastral map
-  (map.geo.admin.ch measure tool); north_deg = the difference. Storage:
-  `Site.Declination` (FreeCAD's native true-north property, set in
-  `_upsert_site`) + `IfcGeometricRepresentationContext.TrueNorth` direction
-  vector in `ifc_export.py` — both derived from the one TOML degree. Visual:
-  a north needle (long thin shaft ~15 mm at 1:100 → 1.5 m world, slender
-  half-arrowhead, "N" as `Draft::Text` at the tip) auto-emitted onto each
-  floor plan's "To print" content next to `_section_marker_lines`, rotated
-  by north_deg, placed inset in a corner of the plan image — MUST stay
-  inside the Print Frame (see "Page background image + Print Frame") or it
-  would shift the page overlay's bbox. One implementation reaches both PDF
-  (DraftView) and per-floor DXF (layer export); recomputed fresh every
-  macro run like the section markers.
-- **Altitude of the local zero** (planned): a `[project]` field giving the
-  real-world elevation (m a.s.l., e.g. Swiss LN02/LHN95) of the project's
-  Z=0 origin (the door threshold set in Cyclone). Natural consumers: label
-  the macro's `Z0 Level` line with the absolute altitude, offer
-  absolute-height annotation on sections/facades, `Site.Elevation` in the
-  Arch tree, and `IfcSite.RefElevation` in the IFC export.
+- North orientation + altitude of the local zero: implemented in v0.23.0 —
+  see "Georeference: LV95 origin, elevation, north orientation". Still open
+  from the original design: labelling the macro's `Z0 Level` line with the
+  absolute altitude and absolute-height annotation on sections/facades.
 
 ## Facade depth (w_back) migration note
 

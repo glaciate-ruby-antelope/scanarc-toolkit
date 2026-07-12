@@ -383,3 +383,57 @@ class TestAvailableRamGb:
             raise OSError("no /proc/meminfo here")
         monkeypatch.setattr("builtins.open", _boom)
         assert _available_ram_gb() is None
+
+
+class TestReconcileNumberedFilenames:
+    """After a hand-edited TOML reorder, a `--only` run must rename the
+    carried-over PNGs to their new drawing numbers instead of leaving
+    sections.json pointing at stale-numbered files (see
+    _reconcile_numbered_filenames)."""
+
+    def _entries(self, tmp_path, stems_names):
+        images = []
+        for stem, name in stems_names:
+            png = tmp_path / f"{stem}.png"
+            png.write_bytes(b"\x89PNG")
+            images.append({"type": "facade", "name": name,
+                           "filepath": str(png)})
+        return images
+
+    def test_renames_stale_numbered_pngs(self, tmp_path):
+        from pathlib import Path
+        from cloud2section.cli import _reconcile_numbered_filenames
+        proj = _proj(
+            facades=[SectionDef(name="sud", points=[[0, 0], [1, 0]]),
+                     SectionDef(name="nord", points=[[0, 0], [1, 0]])],
+            page_template=Path("tpl.svg"),
+        )
+        # Rendered under the OLD order: nord=900, sud=901; new order swaps.
+        images = self._entries(tmp_path, [("900 nord", "nord"),
+                                          ("901 sud", "sud")])
+        _reconcile_numbered_filenames(images, proj)
+        assert (tmp_path / "900 sud.png").is_file()
+        assert (tmp_path / "901 nord.png").is_file()
+        assert images[0]["filepath"] == str(tmp_path / "901 nord.png")
+        assert images[1]["filepath"] == str(tmp_path / "900 sud.png")
+
+    def test_noop_without_template(self, tmp_path):
+        from cloud2section.cli import _reconcile_numbered_filenames
+        proj = _proj(facades=[SectionDef(name="nord", points=[[0, 0], [1, 0]])])
+        images = self._entries(tmp_path, [("900 nord", "nord")])
+        _reconcile_numbered_filenames(images, proj)
+        assert (tmp_path / "900 nord.png").is_file()
+        assert images[0]["filepath"] == str(tmp_path / "900 nord.png")
+
+    def test_missing_png_keeps_old_path(self, tmp_path):
+        from pathlib import Path
+        from cloud2section.cli import _reconcile_numbered_filenames
+        proj = _proj(
+            facades=[SectionDef(name="sud", points=[[0, 0], [1, 0]]),
+                     SectionDef(name="nord", points=[[0, 0], [1, 0]])],
+            page_template=Path("tpl.svg"),
+        )
+        images = [{"type": "facade", "name": "nord",
+                   "filepath": str(tmp_path / "900 nord.png")}]  # not on disk
+        _reconcile_numbered_filenames(images, proj)
+        assert images[0]["filepath"] == str(tmp_path / "900 nord.png")

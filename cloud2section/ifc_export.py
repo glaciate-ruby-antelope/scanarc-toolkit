@@ -24,22 +24,30 @@ storey's Description carries its kind ("plan"/"facade"/"section").
 All geometry is flat at z=0 in **millimetres** (project length unit = mm),
 same coordinates as the DXF sheet.  Like the DXF, the IFC is a one-shot
 snapshot — re-export after changing sections.
+
+When the project carries LV95 origin / elevation / north fields (see
+project.py), the file is georeferenced: IfcMapConversion + IfcProjectedCRS
+"EPSG:2056" on the model context, TrueNorth, and IfcSite
+RefLatitude/RefLongitude (swisstopo approximation) / RefElevation.
 """
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 
 import ifcopenshell
 import ifcopenshell.api.aggregate
 import ifcopenshell.api.context
+import ifcopenshell.api.georeference
 import ifcopenshell.api.project
 import ifcopenshell.api.root
 import ifcopenshell.api.spatial
 import ifcopenshell.api.unit
 
 from .layout import ElementLayout, Layout, LinePrim
+from .project import lv95_to_wgs84
 
 
 def _polyline(f, ctx, points_2d):
@@ -136,8 +144,69 @@ def _image_quad(f, ctx, el: ElementLayout, ifc_dir: Path,
     return proxy, url
 
 
-def write_ifc(layout: Layout, ifc_path: Path) -> list[str]:
-    """Write the layout as an IFC4 file. Returns human-readable warnings."""
+def _dd_to_compound(dd: float) -> list[int]:
+    """Decimal degrees -> IfcCompoundPlaneAngleMeasure
+    [deg, min, sec, millionth-sec], all components carrying the sign."""
+    sign = -1 if dd < 0 else 1
+    dd = abs(dd)
+    deg = int(dd)
+    rem = (dd - deg) * 60.0
+    minutes = int(rem)
+    rem = (rem - minutes) * 60.0
+    seconds = int(rem)
+    millionths = int(round((rem - seconds) * 1_000_000.0))
+    return [sign * deg, sign * minutes, sign * seconds, sign * millionths]
+
+
+def _georeference(f, site, origin_e, origin_n, origin_elevation, north_deg):
+    """IfcMapConversion + IfcProjectedCRS (EPSG:2056) on the model context,
+    plus TrueNorth and the IfcSite reference fields.
+
+    Angle convention: `north_deg` is degrees CLOCKWISE from project +Y, so
+    true north as a local direction is (sin th, cos th) and the local X axis
+    expressed in map coordinates is (cos th, sin th) (check th=90°: north
+    along local +X -> TrueNorth (1,0), local X pointing map-north (0,1))."""
+    theta = math.radians(north_deg)
+    ifcopenshell.api.georeference.add_georeferencing(f, name="EPSG:2056")
+    # Map-side values are in the CRS's own MapUnit (metres); Scale converts
+    # this file's local millimetres to those map metres.
+    map_unit = ifcopenshell.api.unit.add_si_unit(f, unit_type="LENGTHUNIT")
+    ifcopenshell.api.georeference.edit_georeferencing(
+        f,
+        coordinate_operation={
+            "Eastings": float(origin_e) if origin_e is not None else 0.0,
+            "Northings": float(origin_n) if origin_n is not None else 0.0,
+            "OrthogonalHeight": (
+                float(origin_elevation) if origin_elevation is not None else 0.0
+            ),
+            "XAxisAbscissa": math.cos(theta),
+            "XAxisOrdinate": math.sin(theta),
+            "Scale": 0.001,
+        },
+        projected_crs={
+            "Name": "EPSG:2056",
+            "Description": "CH1903+ / LV95",
+            "GeodeticDatum": "CH1903+",
+            "MapUnit": map_unit,
+        },
+    )
+    ifcopenshell.api.georeference.edit_true_north(
+        f, true_north=(math.sin(theta), math.cos(theta)))
+    if origin_elevation is not None:
+        site.RefElevation = float(origin_elevation) * 1000.0  # project units: mm
+    if origin_e is not None and origin_n is not None:
+        lat, lon = lv95_to_wgs84(float(origin_e), float(origin_n))
+        site.RefLatitude = _dd_to_compound(lat)
+        site.RefLongitude = _dd_to_compound(lon)
+
+
+def write_ifc(layout: Layout, ifc_path: Path, proj=None) -> list[str]:
+    """Write the layout as an IFC4 file. Returns human-readable warnings.
+
+    `proj` (a `project.Project`), if given and carrying any of the LV95
+    origin / elevation / north fields, georeferences the file (see
+    `_georeference`); `proj=None` keeps the previous ungeoreferenced output.
+    """
     warnings: list[str] = []
     f = ifcopenshell.api.project.create_file(version="IFC4")
 
@@ -159,6 +228,14 @@ def write_ifc(layout: Layout, ifc_path: Path) -> list[str]:
                                              relating_object=project)
     ifcopenshell.api.aggregate.assign_object(f, products=[building],
                                              relating_object=site)
+
+    origin_e = getattr(proj, "origin_e", None) if proj else None
+    origin_n = getattr(proj, "origin_n", None) if proj else None
+    origin_elevation = getattr(proj, "origin_elevation", None) if proj else None
+    north_deg = float(getattr(proj, "north_deg", 0.0) or 0.0) if proj else 0.0
+    if (any(v is not None for v in (origin_e, origin_n, origin_elevation))
+            or north_deg % 360.0 != 0.0):
+        _georeference(f, site, origin_e, origin_n, origin_elevation, north_deg)
 
     arm = layout.arm
     storeys = []

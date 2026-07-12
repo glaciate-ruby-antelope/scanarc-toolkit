@@ -570,3 +570,128 @@ def test_plan_section_markers_omitted_without_page_template():
     text = render_macro(layout, proj=proj)
     assert "_nest(_toprint, _upsert_text(" not in text
     assert "TickP1" not in text
+
+
+# ── LV95 origin / elevation / north on Site ──────────────────────────────────
+
+def test_site_georef_properties_emitted_when_set(project_dir):
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    proj = _fake_proj(
+        page_template="/abs/path/template.svg",
+        origin_e=2600123.0, origin_n=1200456.0,
+        origin_elevation=456.2, north_deg=12.5,
+    )
+    text = render_macro(layout, proj=proj)
+    site_line = next(l for l in text.splitlines() if l.startswith("_site = "))
+    assert "'OriginE': '2600123.000'" in site_line
+    assert "'OriginN': '1200456.000'" in site_line
+    assert "_site.Elevation = 456200.0" in text          # mm
+    assert "_site.Declination = 12.5" in text
+
+
+def test_site_georef_absent_when_unset(project_dir):
+    """A project without the fields emits no Site georef lines at all — and
+    proj=None output stays byte-identical to the pinned goldens (asserted
+    separately by test_layout.py)."""
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    text = render_macro(layout, proj=_fake_proj(page_template="/abs/tpl.svg"))
+    assert "OriginE" not in text
+    assert "_site.Elevation" not in text
+    assert "_site.Declination" not in text
+
+
+def test_zero_north_emits_no_declination(project_dir):
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    proj = _fake_proj(page_template="/abs/tpl.svg", north_deg=0.0,
+                      origin_elevation=456.2)
+    text = render_macro(layout, proj=proj)
+    assert "_site.Elevation = 456200.0" in text
+    assert "_site.Declination" not in text
+
+
+# ── per-kind template variants on pages ──────────────────────────────────────
+
+def test_pages_use_per_kind_template_variants(project_dir):
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    proj = _fake_proj(page_template="/abs/path/template.svg")
+    variants = {"plan": "/v/tpl_plan.svg", "other": "/v/tpl_elev.svg"}
+    text = render_macro(layout, proj=proj, template_variants=variants)
+    tpl_by_page = {}
+    for line in text.splitlines():
+        if line.startswith("_page = _upsert_page("):
+            parts = line.split("'")
+            tpl_by_page[parts[1]] = "/v/tpl_plan.svg" if "tpl_plan" in line \
+                else ("/v/tpl_elev.svg" if "tpl_elev" in line else None)
+    assert tpl_by_page == {
+        "nordPage": "/v/tpl_elev.svg", "AAPage": "/v/tpl_elev.svg",
+        "EGPage": "/v/tpl_plan.svg", "1OGPage": "/v/tpl_plan.svg",
+    }
+
+
+def test_generate_macro_derives_variants_from_real_template(project_dir):
+    """End-to-end: generate_macro derives the two variant SVGs into the
+    sections folder and the pages reference them instead of the source."""
+    real_template = (Path(__file__).parent.parent
+                     / "Templates" / "ScanArc Template-Layout_A3.svg")
+    proj = _fake_proj(page_template=real_template, north_deg=20.0)
+    out = project_dir / "out.FCMacro"
+    warnings = generate_macro(project_dir / "sections" / "sections.json", out,
+                              proj=proj)
+    assert warnings == []
+    plan_svg = project_dir / "sections" / "ScanArc Template-Layout_A3_plan.svg"
+    elev_svg = project_dir / "sections" / "ScanArc Template-Layout_A3_elev.svg"
+    assert plan_svg.is_file() and elev_svg.is_file()
+    text = out.read_text(encoding="utf-8")
+    assert repr(str(plan_svg)) in text
+    assert repr(str(elev_svg)) in text
+    assert repr(str(real_template)) not in text   # pages never use the source
+
+
+def test_generate_macro_missing_template_passes_through(project_dir):
+    """A page_template that doesn't exist on disk falls back to the literal
+    path (same contract as before variants existed) plus a warning."""
+    proj = _fake_proj(page_template="/abs/path/template.svg")
+    out = project_dir / "out.FCMacro"
+    warnings = generate_macro(project_dir / "sections" / "sections.json", out,
+                              proj=proj)
+    assert any("template not found" in w for w in warnings)
+    assert "'/abs/path/template.svg'" in out.read_text(encoding="utf-8")
+
+
+def test_site_lat_long_from_lv95(project_dir):
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    proj = _fake_proj(page_template="/abs/tpl.svg",
+                      origin_e=2600000.0, origin_n=1200000.0)
+    text = render_macro(layout, proj=proj)
+    # Old Bern observatory: 46.951°N / 7.439°E (swisstopo reference point).
+    assert "_site.Latitude = 46.951081" in text
+    assert "_site.Longitude = 7.438637" in text
+
+
+def test_site_lat_long_absent_without_full_pair(project_dir):
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    proj = _fake_proj(page_template="/abs/tpl.svg", origin_e=2600000.0)
+    text = render_macro(layout, proj=proj)
+    assert "_site.Latitude" not in text and "_site.Longitude" not in text
+
+
+# ── page background image + Print Frame removed (v0.24.0) ────────────────────
+
+def test_pages_emit_no_frame_or_image_view(project_dir):
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    proj = _fake_proj(page_template="/abs/tpl.svg")
+    text = render_macro(layout, proj=proj)
+    assert "_upsert_frame" not in text
+    assert "_upsert_image_view" not in text
+    assert "PrintFrame'," not in text          # no creation call anywhere
+
+
+def test_pages_clean_up_legacy_frame_and_image_view(project_dir):
+    """Re-running against a document built by an older macro version must
+    delete the objects this version no longer emits."""
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    proj = _fake_proj(page_template="/abs/tpl.svg")
+    text = render_macro(layout, proj=proj)
+    assert "_remove_obj('EGPageImage')" in text
+    assert "_remove_obj('EGPrintFrame')" in text
+    assert "_remove_obj('nordPageImage')" in text

@@ -124,3 +124,87 @@ def test_cli_export_ifc(project_dir):
     assert res.exit_code == 0, res.output
     assert (project_dir / "Test_House.ifc").is_file()
     assert "IFC →" in res.output
+
+
+# ── georeferencing (LV95 origin / elevation / north) ────────────────────────
+
+def _georef_proj(**over):
+    from types import SimpleNamespace
+    defaults = dict(origin_e=2600000.0, origin_n=1200000.0,
+                    origin_elevation=456.2, north_deg=12.5)
+    defaults.update(over)
+    return SimpleNamespace(**defaults)
+
+
+def _model_context(f):
+    return [c for c in f.by_type("IfcGeometricRepresentationContext")
+            if c.ContextType == "Model"
+            and not c.is_a("IfcGeometricRepresentationSubContext")][0]
+
+
+def test_no_proj_stays_ungeoreferenced(project_dir):
+    f = ifcopenshell.open(_write(project_dir))
+    assert f.by_type("IfcMapConversion") == []
+    assert f.by_type("IfcProjectedCRS") == []
+    site = f.by_type("IfcSite")[0]
+    assert site.RefElevation is None and site.RefLatitude is None
+
+
+def test_georeferenced_output(project_dir):
+    import math
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    out = project_dir / "geo.ifc"
+    assert write_ifc(layout, out, proj=_georef_proj()) == []
+    f = ifcopenshell.open(str(out))
+
+    crs = f.by_type("IfcProjectedCRS")[0]
+    assert crs.Name == "EPSG:2056"
+    assert crs.MapUnit.Name == "METRE" and crs.MapUnit.Prefix is None
+
+    mc = f.by_type("IfcMapConversion")[0]
+    assert mc.Eastings == pytest.approx(2600000.0)
+    assert mc.Northings == pytest.approx(1200000.0)
+    assert mc.OrthogonalHeight == pytest.approx(456.2)
+    assert mc.Scale == pytest.approx(0.001)            # local mm -> map m
+    theta = math.radians(12.5)
+    assert mc.XAxisAbscissa == pytest.approx(math.cos(theta))
+    assert mc.XAxisOrdinate == pytest.approx(math.sin(theta))
+
+    tn = _model_context(f).TrueNorth
+    assert tn.DirectionRatios[0] == pytest.approx(math.sin(theta))
+    assert tn.DirectionRatios[1] == pytest.approx(math.cos(theta))
+
+    site = f.by_type("IfcSite")[0]
+    assert site.RefElevation == pytest.approx(456200.0)   # project units: mm
+    # 2600000/1200000 is the old Bern observatory: 46.951°N, 7.439°E.
+    assert site.RefLatitude[0] == 46 and site.RefLatitude[1] == 57
+    assert site.RefLongitude[0] == 7 and site.RefLongitude[1] == 26
+
+
+def test_georeferenced_output_validates(project_dir):
+    from ifcopenshell import validate
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    out = project_dir / "geo.ifc"
+    write_ifc(layout, out, proj=_georef_proj())
+    logger = validate.json_logger()
+    validate.validate(ifcopenshell.open(str(out)), logger)
+    assert logger.statements == []
+
+
+def test_lv95_to_wgs84_bern():
+    from cloud2section.project import lv95_to_wgs84
+    lat, lon = lv95_to_wgs84(2600000.0, 1200000.0)
+    assert lat == pytest.approx(46.95108, abs=1e-4)
+    assert lon == pytest.approx(7.43864, abs=1e-4)
+
+
+def test_length_unit_stays_mm_with_georef(project_dir):
+    """The map unit (metre) must not displace the project's mm length unit."""
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    out = project_dir / "geo.ifc"
+    write_ifc(layout, out, proj=_georef_proj())
+    f = ifcopenshell.open(str(out))
+    assigned = f.by_type("IfcUnitAssignment")[0].Units
+    lengths = [u for u in assigned if u.is_a("IfcSIUnit")
+               and u.UnitType == "LENGTHUNIT"]
+    assert [u.Prefix for u in lengths] == ["MILLI"]

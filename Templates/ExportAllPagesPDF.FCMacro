@@ -15,12 +15,12 @@
 # single-page PDF via FreeCAD's own Gui.export(), then concatenates them in
 # that order into one combined PDF using `pdfunite` (poppler-utils).
 #
-# Background images: each cloud2section page carries the element's rendered
-# point-cloud PNG as a TechDraw::DrawViewImage under the traced linework. A
-# Yes/No prompt ("Include background images?", default No) decides whether
-# those appear in the PDF — the usual deliverable is the clean traced
-# drawing. Every image view's own Visibility is restored after the export
-# either way.
+# Background images: cloud2section pages no longer carry the rendered PNG
+# (removed in v0.24.0 — pages hold only the traced linework), so there is no
+# include-images prompt any more. A document built by an older macro version
+# may still contain TechDraw::DrawViewImage views; those are silently hidden
+# for the export (their own Visibility restored afterwards) so the PDF is
+# always the clean traced drawing.
 #
 # Tree order vs. page-number order: pages live in a single shared "Layout"
 # group in whatever order cloud2section's per-element loop wrote them
@@ -96,46 +96,22 @@ def _qt_widgets_module():
     return None
 
 
-def _ask_include_images():
-    """Yes/No/Cancel prompt for the page background images (the rendered
-    X-ray PNGs cloud2section places under the traced linework on each page).
-    Returns True/False, or None if the user cancelled. Default (and the
-    no-Qt headless fallback) is False — the usual print deliverable is the
-    clean traced drawing, not the point-cloud render behind it."""
-    widgets = _qt_widgets_module()
-    if widgets is None:
-        return False
-    MessageBox = widgets.QMessageBox
-    main_window = FreeCADGui.getMainWindow()
-    answer = MessageBox.question(
-        main_window,
-        "cloud2section: include background images?",
-        "Include each page's background image (the rendered point-cloud "
-        "PNG under the traced linework) in the PDF?",
-        MessageBox.Yes | MessageBox.No | MessageBox.Cancel,
-        MessageBox.No,
-    )
-    if answer == MessageBox.Cancel:
-        return None
-    return answer == MessageBox.Yes
+class _hide_background_images:
+    """Hide every TechDraw::DrawViewImage in the document for the duration
+    of the export, restoring each view's own original Visibility afterwards.
+    Current cloud2section macros emit no image views at all (v0.24.0), so
+    this only matters for documents built by older macro versions — their
+    leftover background images must not leak into the PDF."""
 
-
-class _background_images:
-    """Force every TechDraw::DrawViewImage in the document visible or hidden
-    for the duration of the export, restoring each view's own original
-    Visibility afterwards — so the user's on-screen arrangement survives
-    whatever they answered at the include-images prompt."""
-
-    def __init__(self, doc, include):
+    def __init__(self, doc):
         self._doc = doc
-        self._include = include
         self._saved = []
 
     def __enter__(self):
         for obj in self._doc.Objects:
             if obj.TypeId == "TechDraw::DrawViewImage":
                 self._saved.append((obj, bool(obj.Visibility)))
-                obj.Visibility = self._include
+                obj.Visibility = False
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -224,12 +200,10 @@ def _run_pdfunite(input_paths, output_path):
     raise RuntimeError(f"Could not run pdfunite.{hint} Last error: {last_error}")
 
 
-def export_all_pages_pdf(doc=None, output_path=None, include_images=None):
+def export_all_pages_pdf(doc=None, output_path=None):
     """Export every TechDraw page in `doc` (default: the active document) to
     one PDF, ordered by drawing number, at a location the user picks
     (default suggestion: "<document>.pdf" next to the .FCStd).
-    `include_images` (None = ask; the prompt defaults to No) controls
-    whether the pages' background point-cloud renders appear in the PDF.
     Returns the output path, or None if the user cancelled a dialog."""
     doc = doc or FreeCAD.ActiveDocument
     if doc is None:
@@ -250,11 +224,6 @@ def export_all_pages_pdf(doc=None, output_path=None, include_images=None):
         if output_path is None:
             return None
 
-    if include_images is None:
-        include_images = _ask_include_images()
-        if include_images is None:
-            return None
-
     # The temp dir MUST live next to the chosen output file (not the system
     # tmp dir): under Flatpak, FreeCAD's own /tmp /var/tmp is a private,
     # sandbox-only tmpfs even with broad filesystem permissions —
@@ -265,7 +234,7 @@ def export_all_pages_pdf(doc=None, output_path=None, include_images=None):
     # output folder is host-visible by construction — the user just picked
     # it in a file dialog (or it's the open document's own folder).
     with tempfile.TemporaryDirectory(prefix=".c2s_pdf_", dir=os.path.dirname(output_path)) as tmp_dir, \
-            _background_images(doc, include_images):
+            _hide_background_images(doc):
         part_files = []
         for i, page in enumerate(ordered):
             _activate_page(page)

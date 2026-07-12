@@ -146,3 +146,71 @@ def test_cell_size_change_survives_the_full_write_and_cli_load_path(tmp_path):
     assert _load_state_from_toml(toml_path)["project"]["cell_size"] == 0.002
     # cli.py's reader -- what `cloud2section run` actually uses
     assert load_project(toml_path).cell_size == 0.002
+
+
+def test_georeference_fields_roundtrip(tmp_path):
+    state = _default_state()
+    state["project"].update(
+        name="X", origin_e=2600123.5, origin_n=1200456.25,
+        origin_elevation=456.2, north_deg=12.5,
+    )
+    out = _roundtrip(state, tmp_path)
+    assert out["project"]["origin_e"] == pytest.approx(2600123.5)
+    assert out["project"]["origin_n"] == pytest.approx(1200456.25)
+    assert out["project"]["origin_elevation"] == pytest.approx(456.2)
+    assert out["project"]["north_deg"] == pytest.approx(12.5)
+
+
+def test_unset_georeference_fields_emit_no_keys(tmp_path):
+    state = _default_state()
+    state["project"]["name"] = "X"
+    p = tmp_path / "t.toml"
+    _write_toml(state, p)
+    txt = p.read_text(encoding="utf-8")
+    for key in ("origin_e", "origin_n", "origin_elevation", "north_deg"):
+        assert key not in txt
+    out = _load_state_from_toml(p)
+    assert out["project"]["origin_e"] is None
+    assert out["project"]["north_deg"] == 0.0
+
+
+# ── LV95 / metres paste parsing (pure helpers, no widgets) ───────────────────
+
+from cloud2section.gui import _parse_lv95_pair, _parse_meters  # noqa: E402
+
+
+def test_parse_lv95_pair_space_separated():
+    assert _parse_lv95_pair("2802006.9 1132282.5") == (2802006.9, 1132282.5)
+
+
+def test_parse_lv95_pair_apostrophes_and_comma():
+    assert _parse_lv95_pair("2'759'473.91, 1'190'848.12") == (2759473.91, 1190848.12)
+
+
+def test_parse_lv95_pair_typographic_apostrophe():
+    assert _parse_lv95_pair("2’802’006.9 1’132’282.5") == (2802006.9, 1132282.5)
+
+
+def test_parse_lv95_pair_swapped_order_detected_by_magnitude():
+    assert _parse_lv95_pair("1132282.5 2802006.9") == (2802006.9, 1132282.5)
+
+
+def test_parse_lv95_pair_single_number():
+    assert _parse_lv95_pair("2600123.5") == (2600123.5, None)
+
+
+def test_parse_lv95_pair_garbage():
+    assert _parse_lv95_pair("hello") == (None, None)
+
+
+def test_parse_lv95_pair_non_lv95_pair_kept_positional():
+    assert _parse_lv95_pair("12.5 42.0") == (12.5, 42.0)
+
+
+def test_parse_meters_unit_suffixes():
+    assert _parse_meters("593.4m") == 593.4
+    assert _parse_meters("593.4 m") == 593.4
+    assert _parse_meters("593.4 m ü. M.") == 593.4
+    assert _parse_meters("1'593.4 m") == 1593.4
+    assert _parse_meters("593") == 593.0
+    assert _parse_meters("nope") is None

@@ -125,3 +125,58 @@ def test_second_preview_load_is_refused_while_one_runs(win, monkeypatch):
     win._status.showMessage = lambda *a, **k: calls.append(a)
     win._start_cloud_load([win._toml_path.parent / "cloud" / "lidar.laz"])
     assert calls   # refused with a status message, no new loader created
+
+
+# ── TitleBlockDialog: tabs + smart paste (v0.24.0) ───────────────────────────
+
+def test_titleblock_dialog_uses_tabs(app):
+    from PyQt6.QtWidgets import QTabWidget
+    from cloud2section.gui import TitleBlockDialog, _default_state
+    dlg = TitleBlockDialog()
+    tabs = dlg.findChild(QTabWidget)
+    assert tabs is not None
+    assert [tabs.tabText(i) for i in range(tabs.count())] == \
+        ["Project", "Owner", "Site", "Drawing"]
+    dlg.refresh(_default_state())
+    dlg._fields["project_title"].setText("T")
+    dlg._on_field_changed("project_title", dlg._fields["project_title"])
+    assert dlg._pending["project_title"] == "T"
+
+
+def test_titleblock_paste_lv95_pair_fills_both_fields(app):
+    from cloud2section.gui import TitleBlockDialog, _default_state
+    dlg = TitleBlockDialog()
+    dlg.refresh(_default_state())
+    e_edit = dlg._origin_edits["origin_e"]
+    e_edit.setText("2'759'473.91, 1'190'848.12")
+    dlg._on_origin_changed("origin_e", e_edit)
+    assert dlg._pending["origin_e"] == 2759473.91
+    assert dlg._pending["origin_n"] == 1190848.12
+    assert dlg._origin_edits["origin_e"].text() == "2759473.91"
+    assert dlg._origin_edits["origin_n"].text() == "1190848.12"
+
+
+def test_titleblock_paste_altitude_with_unit(app):
+    from cloud2section.gui import TitleBlockDialog, _default_state
+    dlg = TitleBlockDialog()
+    dlg.refresh(_default_state())
+    edit = dlg._origin_edits["origin_elevation"]
+    edit.setText("593.4m")
+    dlg._on_origin_changed("origin_elevation", edit)
+    assert dlg._pending["origin_elevation"] == 593.4
+    assert edit.text() == "593.4"
+
+
+def test_titleblock_single_number_stays_in_its_field(app):
+    from cloud2section.gui import TitleBlockDialog, _default_state
+    dlg = TitleBlockDialog()
+    dlg.refresh(_default_state())
+    n_edit = dlg._origin_edits["origin_n"]
+    n_edit.setText("1132282.5")
+    dlg._on_origin_changed("origin_n", n_edit)
+    assert dlg._pending["origin_n"] == 1132282.5
+    assert dlg._pending.get("origin_e") is None
+
+
+def test_export_macro_has_ctrl_e_shortcut(win):
+    assert win._export_macro_act.shortcut().toString() == "Ctrl+E"
