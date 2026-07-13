@@ -270,13 +270,21 @@ def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
     return obj
 
 
-def _upsert_text(key, label, text, x, y, z, tag_h=350.0):
+def _upsert_text(key, label, text, x, y, z, tag_h=3.5, tag_mult=100):
     """Get-or-create a Draft::Text letter tag, keyed by C2SKey (Draft.make_text
     doesn't accept a controllable internal object Name, same reason
     _upsert_site/_upsert_building/_upsert_level use C2SKey instead of Name).
     Used for the section-line letter tags placed on a floor plan's "To print"
     content -- TechDraw::DrawViewDraft renders Draft::Text specially (its
     FontSize property controls the printed size), unlike plain Part shapes.
+
+    tag_h is the PRINT-size em (10 pt = 3.5 mm, BIM annotation-scale
+    convention); tag_mult is ViewObject.ScaleMultiplier, the annotation-scale
+    denominator that blows it up to 3D-view size. It MUST be set explicitly:
+    Draft.make_text seeds it from the session's own annotation-scale
+    preference (DefaultAnnoScaleMultiplier), so leaving it alone made the
+    tags render 100x too big when the importing session already had a 1:100
+    annotation scale active.
 
     Placement is exactly (x, y, z) -- no Justification override, no
     compensating shift. An earlier version tried both (Justification='Center'
@@ -302,6 +310,7 @@ def _upsert_text(key, label, text, x, y, z, tag_h=350.0):
     if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
         try:
             obj.ViewObject.FontSize = tag_h
+            obj.ViewObject.ScaleMultiplier = tag_mult
         except Exception:
             pass
     return obj

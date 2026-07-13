@@ -1366,9 +1366,19 @@ its own FreeCAD 3D-view properties:
   is ignored on the page (only `FontName` and `Justification` are read —
   verified in `Draft/draftfunctions/svg.py`) — so the user's own hand-added
   texts automatically print at the same size, whatever size they were
-  created at. `_SECTION_TAG_HEIGHT_MM` (350 mm) is the separate **3D-view**
-  height, chosen to match what the BIM annotation-scale feature assigns a
-  0.35 cm (10 pt) text at 1:100.
+  created at. The letter tags' own **3D-view** size follows the BIM
+  annotation-scale convention (a Draft::Text displays at
+  `FontSize × ViewObject.ScaleMultiplier` — Draft's `view_text.py`):
+  `_upsert_text` sets `FontSize = _SECTION_TAG_FONT_MM` (3.5 mm = 0.35 cm =
+  10 pt, the print-size em) and `ScaleMultiplier` = the `proj.scale`
+  denominator (100 at 1:100 → 350 mm displayed). **`ScaleMultiplier` MUST be
+  set explicitly** — `Draft.make_text` seeds it from the importing session's
+  own `DefaultAnnoScaleMultiplier` preference (the Draft/BIM statusbar
+  annotation-scale widget writes `1/scale` there), so an earlier version
+  that baked the full 350 mm into `FontSize` and left the multiplier alone
+  rendered tags 35 m tall in any session whose annotation scale was already
+  1:100 (real report: "text labels are huge after macro import … 35 cm
+  instead of 0.35 cm", from a Building Euro (cm) user).
 - **`LineSpacing`** — `4.20` (`_DRAFT_LINE_SPACING`): the baseline-to-
   baseline distance of a multi-line Draft text in **mm on paper**,
   scale-independent (measured: `LineSpacing=3.0` → lines exactly 3.0 mm
@@ -1761,7 +1771,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.26.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.26.1** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin
 

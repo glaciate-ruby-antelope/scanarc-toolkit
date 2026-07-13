@@ -206,11 +206,22 @@ _SECTION_TAG_HALFWIDTH_MM = 185.0
 # up ~_SECTION_TAG_PERP_MM below the line -- mirroring the clearance an
 # upward-facing tag already gets.
 _SECTION_TAG_DROP_MM = 250.0
-# 3D-view text height (the printed size is governed entirely by
-# DrawViewDraft.FontSize -- see _DRAFT_FONT_SIZE). 350 mm = what the BIM
-# workbench's own annotation-scale feature assigns a 0.35 cm (10 pt) text at
-# 1:100, so the tags match the user's hand-made texts in the 3D view too.
-_SECTION_TAG_HEIGHT_MM = 350.0
+# 3D-view text size, BIM annotation-scale convention: a Draft::Text displays
+# at FontSize x ViewObject.ScaleMultiplier (Draft's view_text.py), and the
+# Draft/BIM statusbar scale widget makes every NEW text object pick up
+# ScaleMultiplier = the annotation-scale denominator (1:100 -> 100) from the
+# session's DefaultAnnoScaleMultiplier preference. So FontSize stays the
+# PRINT-size em -- 3.5 mm = 0.35 cm = 10 pt, what the BIM annotation-scale
+# feature itself assigns -- and _upsert_text sets ScaleMultiplier explicitly
+# from proj.scale's denominator (display height at 1:100 = 350 mm, unchanged).
+# An earlier version baked the full 350 mm display height into FontSize and
+# left ScaleMultiplier at whatever the user's session injected at creation:
+# in a session with annotation scale already 1:100 the tags rendered
+# 350 mm x 100 = 35 m tall (real report: "text labels are huge after macro
+# import ... 35 cm instead of 0.35 cm"). The printed size is governed
+# entirely by DrawViewDraft.FontSize (see _DRAFT_FONT_SIZE), which ignores
+# both of these per-object values.
+_SECTION_TAG_FONT_MM = 3.5
 _SECTION_LETTER_RE = re.compile(r"([A-Za-z])\s*-\s*\1\s*$")
 
 
@@ -649,13 +660,21 @@ def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
     return obj
 
 
-def _upsert_text(key, label, text, x, y, z, tag_h={tag_h}):
+def _upsert_text(key, label, text, x, y, z, tag_h={tag_h}, tag_mult={tag_mult}):
     """Get-or-create a Draft::Text letter tag, keyed by C2SKey (Draft.make_text
     doesn't accept a controllable internal object Name, same reason
     _upsert_site/_upsert_building/_upsert_level use C2SKey instead of Name).
     Used for the section-line letter tags placed on a floor plan's "To print"
     content -- TechDraw::DrawViewDraft renders Draft::Text specially (its
     FontSize property controls the printed size), unlike plain Part shapes.
+
+    tag_h is the PRINT-size em (10 pt = 3.5 mm, BIM annotation-scale
+    convention); tag_mult is ViewObject.ScaleMultiplier, the annotation-scale
+    denominator that blows it up to 3D-view size. It MUST be set explicitly:
+    Draft.make_text seeds it from the session's own annotation-scale
+    preference (DefaultAnnoScaleMultiplier), so leaving it alone made the
+    tags render 100x too big when the importing session already had a 1:100
+    annotation scale active.
 
     Placement is exactly (x, y, z) -- no Justification override, no
     compensating shift. An earlier version tried both (Justification='Center'
@@ -681,6 +700,7 @@ def _upsert_text(key, label, text, x, y, z, tag_h={tag_h}):
     if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
         try:
             obj.ViewObject.FontSize = tag_h
+            obj.ViewObject.ScaleMultiplier = tag_mult
         except Exception:
             pass
     return obj
@@ -1002,15 +1022,6 @@ def render_macro(
     if warnings is None:
         warnings = []
     page_template = str(proj.page_template) if proj and proj.page_template else None
-    header = (
-        _MACRO_HEADER
-        .replace("{datum_r}", f"{layout.arm:.1f}")
-        .replace("{tag_h}", f"{_SECTION_TAG_HEIGHT_MM:.1f}")
-        .replace("{font_size}", f"{_DRAFT_FONT_SIZE:.2f}")
-        .replace("{line_spacing}", f"{_DRAFT_LINE_SPACING:.2f}")
-        .replace("{z_lift}", f"{_Z_LINE_LIFT_MM:.1f}")
-    )
-    lines  = [header]
 
     # Drawing numbers (100+/200+/300+) and per-element include_layout, looked
     # up by name -- ElementLayout itself carries no such flag, so this reads
@@ -1035,6 +1046,17 @@ def render_macro(
         scale = _DEFAULT_SCALE
     scale_denom = _scale_denominator(scale)
     line_width  = _DRAFT_LINE_WIDTH_BY_SCALE.get(scale, _DEFAULT_DRAFT_LINE_WIDTH)
+
+    header = (
+        _MACRO_HEADER
+        .replace("{datum_r}", f"{layout.arm:.1f}")
+        .replace("{tag_h}", f"{_SECTION_TAG_FONT_MM:.1f}")
+        .replace("{tag_mult}", f"{scale_denom}")
+        .replace("{font_size}", f"{_DRAFT_FONT_SIZE:.2f}")
+        .replace("{line_spacing}", f"{_DRAFT_LINE_SPACING:.2f}")
+        .replace("{z_lift}", f"{_Z_LINE_LIFT_MM:.1f}")
+    )
+    lines  = [header]
 
     # ── BIM hierarchy: Site > Building > type groups ──────────────────────────
     postal_code, city = _split_postal_city(proj.project_town if proj else "")

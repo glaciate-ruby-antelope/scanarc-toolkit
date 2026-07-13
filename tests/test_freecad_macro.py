@@ -349,6 +349,29 @@ def test_scale_1_50_option(project_dir):
     assert "_upsert_draft_view('nordDraftView', _page, _toprint, 0.02, 0.1)" in text  # 1/50
 
 
+def test_letter_tag_uses_annotation_scale_convention(project_dir):
+    """Draft::Text letter tags follow the BIM annotation-scale convention:
+    FontSize = the 3.5 mm (10 pt) print em, ViewObject.ScaleMultiplier = the
+    proj.scale denominator (displayed 3D size = FontSize x ScaleMultiplier).
+    The multiplier MUST be baked into the emitted macro: Draft.make_text seeds
+    it from the importing session's own DefaultAnnoScaleMultiplier preference,
+    so an earlier version that baked the full 350 mm display height into
+    FontSize and left the multiplier implicit rendered tags 100x too big
+    (35 m) in any session whose annotation scale was already 1:100 (real
+    report: "text labels are huge after macro import")."""
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    proj = _fake_proj(page_template="/abs/path/template.svg")
+    text = render_macro(layout, proj=proj)
+    assert "def _upsert_text(key, label, text, x, y, z, tag_h=3.5, tag_mult=100):" in text
+    assert "obj.ViewObject.ScaleMultiplier = tag_mult" in text
+
+    proj_50 = _fake_proj(page_template="/abs/path/template.svg", scale="1:50")
+    assert "tag_h=3.5, tag_mult=50):" in render_macro(layout, proj=proj_50)
+
+    # proj=None (no pages, tags never emitted) keeps the 1:100 default inert.
+    assert "tag_h=3.5, tag_mult=100):" in render_macro(layout)
+
+
 def test_draft_view_position_page_centre_minus_title_block(project_dir):
     """X/Y are absolute page coordinates (bottom-left origin, A3 landscape =
     420x297 mm) -- X=180 is page-centre (210) minus 3 cm for the title
