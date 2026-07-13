@@ -261,6 +261,53 @@ def test_side_view_clips_z_outliers():
     assert img.height < 200
 
 
+def _chimney_cloud(n=200_000, seed=1):
+    """A dense 10 m x 3 m wall plus a sparse chimney: 300 points (0.15% of
+    the cloud — far below any percentile threshold) in a thin column that is
+    CONNECTED to the wall top, running z = 3..5 at x ≈ 5."""
+    rng = np.random.default_rng(seed)
+    wall = _wall_cloud(n=n, seed=seed)
+    cx = rng.uniform(4.9, 5.1, 300)
+    cz = rng.uniform(3.0, 5.0, 300)
+    cy = rng.normal(0.0, 0.01, 300)
+    return np.vstack([wall, np.column_stack([cx, cy, cz])])
+
+
+def test_connected_range_keeps_sparse_connected_structure():
+    from cloud2section.projection import _connected_range
+    z = _chimney_cloud()[:, 2]
+    lo, hi = _connected_range(z)
+    assert lo <= 0.1
+    assert hi >= 4.9          # full chimney kept: no air gap up to z=5
+
+
+def test_connected_range_trims_isolated_outliers():
+    from cloud2section.projection import _connected_range
+    z = np.concatenate([_chimney_cloud()[:, 2], [40.0, 41.0]])  # birds far above
+    lo, hi = _connected_range(z)
+    assert hi < 6.0           # birds sit beyond an air gap -> excluded
+
+
+def test_xray_bounds_include_sparse_connected_chimney():
+    """The percentile clip alone cropped a chimney above a roof (real bug:
+    tiny point count treated as outliers); the union with the gap-connected
+    extent must keep it."""
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    img, u_min, u_max, v_min, v_max = generate_xray(
+        _chimney_cloud(), origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0,
+    )
+    assert v_max >= 5.0       # chimney top + margin inside the image
+
+
+def test_side_view_keeps_sparse_connected_chimney():
+    # Dense enough that the 99.99th-percentile z clip alone would cut the
+    # 300-point chimney around z ≈ 3.7 — the connected extent must keep it.
+    cloud = _chimney_cloud(n=2_000_000)
+    img, _x0, _x1, _z0, z_hi = render_side_view(cloud, cell_size=0.05)
+    assert z_hi >= 5.0
+
+
 def test_chunked_pipeline_matches_single_pass(monkeypatch):
     """Tiny chunks must produce bit-identical images to one big chunk."""
     from cloud2section import projection

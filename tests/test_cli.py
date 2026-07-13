@@ -437,3 +437,76 @@ class TestReconcileNumberedFilenames:
                    "filepath": str(tmp_path / "900 nord.png")}]  # not on disk
         _reconcile_numbered_filenames(images, proj)
         assert images[0]["filepath"] == str(tmp_path / "900 nord.png")
+
+    def test_rename_drops_old_stem_sidecars(self, tmp_path):
+        from pathlib import Path
+        from cloud2section.cli import _reconcile_numbered_filenames
+        proj = _proj(
+            facades=[SectionDef(name="nord", points=[[0, 0], [1, 0]],
+                                include_layout=True)],
+            page_template=Path("tpl.svg"),
+        )
+        images = self._entries(tmp_path, [("900 nord", "nord")])
+        (tmp_path / "900 nord_fcview.png").write_bytes(b"\x89PNG")
+        (tmp_path / "900 nord_dxfview.png").write_bytes(b"\x89PNG")
+        _reconcile_numbered_filenames(images, proj)
+        assert (tmp_path / "200 nord.png").is_file()
+        assert not (tmp_path / "900 nord_fcview.png").exists()
+        assert not (tmp_path / "900 nord_dxfview.png").exists()
+
+
+class TestCleanupReplacedPngs:
+    """PNGs the previous sections.json referenced but the new image list no
+    longer does (rename fallback, delete, renumber collision) must be deleted
+    from the output folder, sidecars included — only the current version of
+    each render may remain (see _cleanup_replaced_pngs)."""
+
+    def _write_meta(self, meta_path, filepaths):
+        import json
+        meta_path.write_text(json.dumps(
+            {"images": [{"type": "facade", "name": p.stem, "filepath": str(p)}
+                        for p in filepaths]}))
+
+    def test_deletes_no_longer_referenced_pngs_and_sidecars(self, tmp_path):
+        from cloud2section.cli import _cleanup_replaced_pngs
+        old_png = tmp_path / "204 nord.png"
+        new_png = tmp_path / "204 north.png"
+        for p in (old_png, new_png,
+                  tmp_path / "204 nord_fcview.png",
+                  tmp_path / "204 nord_dxfview.png"):
+            p.write_bytes(b"\x89PNG")
+        meta = tmp_path / "sections.json"
+        self._write_meta(meta, [old_png])
+        new_images = [{"type": "facade", "name": "north",
+                       "filepath": str(new_png)}]
+        _cleanup_replaced_pngs(meta, new_images, tmp_path)
+        assert not old_png.exists()
+        assert not (tmp_path / "204 nord_fcview.png").exists()
+        assert not (tmp_path / "204 nord_dxfview.png").exists()
+        assert new_png.is_file()
+
+    def test_keeps_still_referenced_pngs(self, tmp_path):
+        from cloud2section.cli import _cleanup_replaced_pngs
+        png = tmp_path / "100 EG.png"
+        png.write_bytes(b"\x89PNG")
+        meta = tmp_path / "sections.json"
+        self._write_meta(meta, [png])
+        _cleanup_replaced_pngs(
+            meta, [{"type": "plan", "name": "EG", "filepath": str(png)}],
+            tmp_path)
+        assert png.is_file()
+
+    def test_never_touches_files_outside_output_dir(self, tmp_path):
+        from cloud2section.cli import _cleanup_replaced_pngs
+        out_dir = tmp_path / "sections"
+        out_dir.mkdir()
+        elsewhere = tmp_path / "user.png"
+        elsewhere.write_bytes(b"\x89PNG")
+        meta = out_dir / "sections.json"
+        self._write_meta(meta, [elsewhere])
+        _cleanup_replaced_pngs(meta, [], out_dir)
+        assert elsewhere.is_file()
+
+    def test_noop_without_previous_meta(self, tmp_path):
+        from cloud2section.cli import _cleanup_replaced_pngs
+        _cleanup_replaced_pngs(tmp_path / "sections.json", [], tmp_path)

@@ -211,6 +211,31 @@ def test_rename_preserves_numbered_filename_prefix(win):
     assert entry["filepath"] == str(new_png.resolve())
 
 
+def test_drop_render_metadata_removes_entry_png_and_sidecars(win):
+    """Deleting an element must remove its cached render entirely — the
+    sections.json entry, the PNG and any CAD sidecars — so no outdated file
+    lingers in the sections folder or in later exports."""
+    png = _write_facade_sections_json(win, "nord")
+    out = win._output_dir()
+    (out / "nord_fcview.png").write_bytes(b"\x89PNG")
+    (out / "nord_dxfview.png").write_bytes(b"\x89PNG")
+
+    assert win._drop_render_metadata("facade", "nord")
+
+    assert not png.exists()
+    assert not (out / "nord_fcview.png").exists()
+    assert not (out / "nord_dxfview.png").exists()
+    data = json.loads((out / "sections.json").read_text())
+    assert data["images"] == []
+
+
+def test_drop_render_metadata_skips_inflight(win):
+    png = _write_facade_sections_json(win, "nord")
+    win._bg_inflight = {"nord"}
+    assert not win._drop_render_metadata("facade", "nord")
+    assert png.exists()
+
+
 def test_rename_falls_back_when_png_missing(win):
     """No valid cached PNG to preserve -- fall back to the normal
     discard+enqueue re-render, same as before this optimization existed."""
@@ -227,7 +252,9 @@ def test_rename_falls_back_when_png_missing(win):
 def test_rename_falls_back_on_name_collision(win):
     """Renaming to a name that already has a cached entry (a different
     element that happens to occupy that name in sections.json) must not
-    clobber it -- fall back instead of overwriting someone else's PNG."""
+    clobber it -- fall back instead of overwriting someone else's PNG.
+    The old name's render is dropped outright (entry + PNG): the element no
+    longer answers to that name, so keeping the file would orphan it."""
     _write_facade_sections_json(win, "nord")
     out = win._output_dir()
     (out / "eastwing.png").write_bytes(b"\x89PNG")
@@ -243,10 +270,12 @@ def test_rename_falls_back_on_name_collision(win):
 
     assert "nord" not in win._bg_dirty
     assert "eastwing" in win._bg_dirty
-    # Nothing was touched on disk before the collision was detected.
-    assert (out / "nord.png").is_file()
+    # The collided entry's PNG survives untouched; the outdated old-name
+    # render is gone from disk and sections.json.
+    assert (out / "eastwing.png").is_file()
+    assert not (out / "nord.png").exists()
     data_after = json.loads((out / "sections.json").read_text())
-    assert {i["name"] for i in data_after["images"]} == {"nord", "eastwing"}
+    assert {i["name"] for i in data_after["images"]} == {"eastwing"}
 
 
 def test_cancel_requeues_inflight(win):

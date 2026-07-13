@@ -178,5 +178,77 @@ def test_titleblock_single_number_stays_in_its_field(app):
     assert dlg._pending.get("origin_e") is None
 
 
+def test_titleblock_paste_triple_fills_all_three_fields(app):
+    from cloud2section.gui import TitleBlockDialog, _default_state
+    dlg = TitleBlockDialog()
+    dlg.refresh(_default_state())
+    e_edit = dlg._origin_edits["origin_e"]
+    e_edit.setText("2753295.017,1179893.654,797.223")
+    dlg._on_origin_changed("origin_e", e_edit)
+    assert dlg._pending["origin_e"] == 2753295.017
+    assert dlg._pending["origin_n"] == 1179893.654
+    assert dlg._pending["origin_elevation"] == 797.223
+    assert dlg._origin_edits["origin_elevation"].text() == "797.223"
+
+
+def test_titleblock_paste_triple_into_elevation_field(app):
+    from cloud2section.gui import TitleBlockDialog, _default_state
+    dlg = TitleBlockDialog()
+    dlg.refresh(_default_state())
+    edit = dlg._origin_edits["origin_elevation"]
+    edit.setText("2753295.017 1179893.654 797.223")
+    dlg._on_origin_changed("origin_elevation", edit)
+    assert dlg._pending["origin_e"] == 2753295.017
+    assert dlg._pending["origin_n"] == 1179893.654
+    assert dlg._pending["origin_elevation"] == 797.223
+
+
+def test_titleblock_plain_number_in_elevation_stays_elevation(app):
+    from cloud2section.gui import TitleBlockDialog, _default_state
+    dlg = TitleBlockDialog()
+    dlg.refresh(_default_state())
+    edit = dlg._origin_edits["origin_elevation"]
+    edit.setText("2600123.5")   # E-magnitude, but typed into elevation
+    dlg._on_origin_changed("origin_elevation", edit)
+    assert dlg._pending["origin_elevation"] == 2600123.5
+    assert dlg._pending.get("origin_e") is None
+
+
 def test_export_macro_has_ctrl_e_shortcut(win):
     assert win._export_macro_act.shortcut().toString() == "Ctrl+E"
+
+
+# ── whole-window drag-and-drop ───────────────────────────────────────────────
+
+class _FakeDragEvent:
+    """Just enough of a QDropEvent for MainWindow._dropped_files."""
+    def __init__(self, paths):
+        from PyQt6.QtCore import QMimeData, QUrl
+        self._md = QMimeData()
+        self._md.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+
+    def mimeData(self):
+        return self._md
+
+
+def test_dropped_files_classifies_toml_and_clouds(win, tmp_path):
+    ev = _FakeDragEvent([tmp_path / "proj.toml", tmp_path / "scan.LAZ",
+                         tmp_path / "photo.e57", tmp_path / "notes.txt"])
+    toml, clouds = win._dropped_files(ev)
+    assert toml == tmp_path / "proj.toml"
+    assert clouds == [tmp_path / "scan.LAZ", tmp_path / "photo.e57"]
+
+
+def test_dropped_files_clouds_only(win, tmp_path):
+    ev = _FakeDragEvent([tmp_path / "a.las"])
+    toml, clouds = win._dropped_files(ev)
+    assert toml is None and clouds == [tmp_path / "a.las"]
+
+
+def test_canvases_do_not_swallow_drops(win):
+    # QGraphicsView accepts drops by default and its scene eats the drag
+    # events; both canvases must opt out so file drops reach MainWindow.
+    for canvas in (win._top_canvas, win._side_canvas):
+        assert not canvas.acceptDrops()
+        assert not canvas.viewport().acceptDrops()
+    assert win.acceptDrops()

@@ -270,7 +270,7 @@ def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
     return obj
 
 
-def _upsert_text(key, label, text, x, y, z, tag_h=200.0):
+def _upsert_text(key, label, text, x, y, z, tag_h=350.0):
     """Get-or-create a Draft::Text letter tag, keyed by C2SKey (Draft.make_text
     doesn't accept a controllable internal object Name, same reason
     _upsert_site/_upsert_building/_upsert_level use C2SKey instead of Name).
@@ -497,7 +497,8 @@ def _upsert_draft_view(name, page, source_group, scale, line_width):
             f"[cloud2section] Could not add print view {name}: {exc}\n")
     try:
         view.LineWidth = line_width
-        view.FontSize = 8.00
+        view.FontSize = 7.06
+        view.LineSpacing = 4.20
     except Exception:
         pass
     return view

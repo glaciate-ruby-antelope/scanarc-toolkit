@@ -507,16 +507,48 @@ def test_letter_tag_perp_and_inward_offset():
     )
     text = render_macro(layout, proj=proj)
     # P1=(2.0, -1.0) m, P2=(2.0, 9.0) m -> a vertical pick (u_hat = (0, 1)),
-    # perp_hat = (-1, 0) -- points left, so the half-width clearance applies.
-    # P1: (2000 + 0*170 - 160 - 210, -1000 + 1*170 + 0) = (1630, -830).
-    # P2: (2000 - 0*170 - 160 - 210, 9000 - 1*170 + 0) = (1630, 8830).
+    # perp_hat = (-1, 0) -- points left, so the half-width clearance applies
+    # (perp_hat's Y is 0, so no downward drop).
+    # P1: (2000 + 0*170 - 160 - 185, -1000 + 1*170 + 0) = (1655, -830).
+    # P2: (2000 - 0*170 - 160 - 185, 9000 - 1*170 + 0) = (1655, 8830).
     assert (
         "_nest(_toprint, _upsert_text('EGSchnittAALabelP1', "
-        "'Schnitt A - A Label P1', 'A', 1630.000, -830.000, "
+        "'Schnitt A - A Label P1', 'A', 1655.000, -830.000, "
     ) in text
     assert (
         "_nest(_toprint, _upsert_text('EGSchnittAALabelP2', "
-        "'Schnitt A - A Label P2', 'A', 1630.000, 8830.000, "
+        "'Schnitt A - A Label P2', 'A', 1655.000, 8830.000, "
+    ) in text
+
+
+def test_letter_tag_dropped_below_line_when_perp_hat_points_down():
+    """When the facing side points DOWN (perp_hat's Y negative), the glyph --
+    which grows upward from its insertion point -- would climb back over the
+    tick line; the baseline is dropped by the letter's height so the tag sits
+    below the line (real report: A - A labels too high on a plan whose
+    section faces south)."""
+    meta = _section_marker_meta()
+    # Make "Schnitt A - A" horizontal, picked right-to-left: p1=(2,-1),
+    # p2=(-8,-1) -> u_hat=(-1,0), perp_hat = (-uy, ux) = (0,-1) (points down).
+    for img in meta["images"]:
+        if img["name"] == "Schnitt A - A":
+            img["p1_xy"], img["p2_xy"] = [2.0, -1.0], [-8.0, -1.0]
+    layout = compute_layout(meta)
+    proj = _fake_proj(
+        page_template="/abs/path/template.svg",
+        facades=[_elem("nord")], sections=[_elem("Schnitt A - A")], plans=[_elem("EG")],
+    )
+    text = render_macro(layout, proj=proj)
+    # P1=(2000,-1000): x = 2000 - 1*170 + 0 = 1830 (fx=0 -> no halfwidth);
+    # y = -1000 - 160 - 250 (drop) = -1410.
+    assert (
+        "_nest(_toprint, _upsert_text('EGSchnittAALabelP1', "
+        "'Schnitt A - A Label P1', 'A', 1830.000, -1410.000, "
+    ) in text
+    # P2=(-8000,-1000): x = -8000 + 170 = -7830; same y drop.
+    assert (
+        "_nest(_toprint, _upsert_text('EGSchnittAALabelP2', "
+        "'Schnitt A - A Label P2', 'A', -7830.000, -1410.000, "
     ) in text
 
 

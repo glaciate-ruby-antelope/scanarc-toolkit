@@ -683,16 +683,21 @@ tabs **Project**, **Owner**, **Site** (LV95 origin E/N, elevation m ü. M.,
 north degrees — see "Georeference" below), **Drawing** (drawn by, date, type
 of plan, scale, template SVG).
 
-**Smart paste on the Site tab** (v0.24.0): the E/N/elevation line edits have
-NO Qt validator — the commit handler (`_on_origin_changed`) parses instead,
-via the pure helpers `_parse_lv95_pair`/`_parse_meters` (module-level in
-gui.py). Pasting an `"E N"` pair into the E **or** N field fills both —
-`"2802006.9 1132282.5"` and `"2'759'473.91, 1'190'848.12"` both work
-(apostrophe variants U+0027/U+2019/backtick stripped; a swapped pair is
-recognized by LV95 magnitude, E ≈ 2.4–2.9 M vs N ≈ 1.0–1.4 M; a non-LV95
-pair falls back to positional E-then-N). Elevation accepts a trailing unit
-(`"593.4m"`, `"593.4 m ü. M."`). A single number stays in the field it was
-typed into; unparseable text clears to unset.
+**Smart paste on the Site tab** (v0.24.0, altitude in v0.26.0): the
+E/N/elevation line edits have NO Qt validator — the commit handler
+(`_on_origin_changed`) parses instead, via the pure helpers
+`_parse_lv95_coords`/`_parse_meters` (module-level in gui.py). Pasting an
+`"E N"` pair or `"E N altitude"` triple into ANY of the three fields fills
+every field the paste carries — `"2802006.9 1132282.5"`,
+`"2'759'473.91, 1'190'848.12"` and `"2753295.017,1179893.654,797.223"` all
+work (apostrophe variants U+0027/U+2019/backtick stripped; numbers are
+assigned by LV95 magnitude, E ≈ 2.4–2.9 M vs N ≈ 1.0–1.4 M in any order,
+the leftover small number is the altitude; nothing LV95-shaped falls back
+to positional E-N-altitude). Elevation accepts a trailing unit (`"593.4m"`,
+`"593.4 m ü. M."`); the elevation field only treats a paste as a full
+coordinate set when it carries both an E and an N (anything less stays
+elevation-only, so plain numbers never jump fields). A single number stays
+in the field it was typed into; unparseable text clears to unset.
 
 **What ends up on the SVG template.** `freecad:editable="FieldName"`
 attributes on twelve of the template's `<text>` elements (plus an
@@ -1179,8 +1184,27 @@ re-rendered in the background so images are (mostly) ready at export time.
   `_on_proc_done` intersects that snapshot with the run's own covered names
   before subtracting from `_bg_dirty`/`_bg_failed` — a mid-run edit to a name
   outside the snapshot stays dirty and the queue picks it up next batch.
-- Orphan PNGs from renames/deletes stay on disk (harmless; dropped from
-  sections.json on the next run).
+- **Outdated PNGs are deleted, not orphaned** (v0.26.0 — before this,
+  renames/deletes left old-named PNGs on disk forever). Three cooperating
+  mechanisms, all restricted to `.png` files directly inside the output dir:
+  - `cli._cleanup_replaced_pngs` (every `run`, before the new sections.json
+    is written): deletes files the previous sections.json referenced that
+    the new image list no longer does, plus their `_fcview`/`_dxfview`
+    sidecars (`_unlink_render_artifacts`, deliberately duplicated in gui.py).
+  - `gui._drop_render_metadata(sec_type, name)`: element delete and the
+    rename fallback (re-render path) remove the entry + PNG + sidecars
+    immediately, so a deleted element also disappears from exports without
+    waiting for a run. Skips while a batch/foreground run is in flight
+    (racing its sections.json write is unsafe) — the CLI cleanup catches
+    those after that run. `_delete_selected_items` also calls
+    `_renumber_metadata_only()` afterwards, since removing a numbered
+    element shifts every later drawing number.
+  - The metadata-only rename/renumber paths (`_try_rename_metadata_only`,
+    `_renumber_metadata_only`, `cli._reconcile_numbered_filenames`) delete
+    the old-stem CAD sidecars after renaming the base PNG (sidecars
+    regenerate on demand at the next export).
+  Files that were never referenced by any sections.json (pre-v0.26 leftovers)
+  are not touched — clean those once by hand.
 - **Foreground Process also skips the macro**: Process all/selected always
   adds `--no-macro` too, same as the background batch. The `.FCMacro` is only
   ever (re)written by the explicit Export → Export FreeCAD Macro action (or
@@ -1268,25 +1292,35 @@ values): for pick `P1 -> P2` with unit vector `u_hat`, the P1 tick runs from
 tick's outer end, offset by `_SECTION_TAG_PERP_MM` (160 mm) toward the facing
 side (`perp_hat = -n_hat`, same `-n` convention as the direction triangle),
 plus `_SECTION_TAG_INWARD_MM` (170 mm) pulled back along the tick toward its
-other end. When `perp_hat`'s X component is negative, `_SECTION_TAG_HALFWIDTH_MM`
-(210 mm) is also subtracted from the tag's X, to compensate for `Draft::Text`
-growing its glyph left-to-right from the insertion point (otherwise a
-leftward-pointing tag's glyph grows back into its own clearance).
+other end. `Draft::Text` grows its glyph **left-to-right and upward** from
+the insertion point (the placement point is the text *baseline* — verified
+on the exported page SVG, whose `<text>` has `y=0` at the group origin), so
+two one-sided compensations keep the glyph on the offset side instead of
+growing back over the line:
+- `perp_hat.x < 0` → `_SECTION_TAG_HALFWIDTH_MM` (185 mm, ~half the letter's
+  advance width at the printed size) is subtracted from X;
+- `perp_hat.y < 0` → `_SECTION_TAG_DROP_MM` (250 mm, the letter's cap height
+  at the printed size: 3.53 mm print em → 353 mm model em at 1:100, cap
+  ≈0.7em) is subtracted from Y, so a downward-facing tag's glyph TOP ends up
+  `_SECTION_TAG_PERP_MM` below the line — mirroring the clearance an
+  upward-facing tag gets for free (v0.26.0 fix; real report: "A - A labels
+  too high, should sit below the line" on a plan whose Schnitt A - A faces
+  south; verified by measuring the offscreen-exported page SVG: glyph top
+  1.6 mm below the line).
 
-**These three constants are an empirical fit, not a closed-form derivation** —
+**These constants are an empirical fit, not a closed-form derivation** —
 tuned against a real corrected `.FCStd` file the user hand-placed labels in,
 then refined over several more rounds of visual feedback (each round moved
 the same two knobs by the same step size the previous round introduced:
 `_SECTION_TAG_INWARD_MM` 80→110→140→170, `_SECTION_TAG_HALFWIDTH_MM`
-70→140→210). Expect this to need further nudging on new real-world examples;
-if so, keep adjusting these two constants rather than introducing new
-correction terms — every reported case so far has resolved to one of these
-two existing knobs once its sign is worked out per section. No
-`Justification` override and no vertical anchor compensation are applied
-(an earlier attempt at both was reverted — the corrected reference file's
-accepted-correct labels had neither set, so `Draft::Text`'s default anchor
-must be left alone; the perp/inward constants above are fit directly against
-that default).
+70→140→210, then →185 scaling with the v0.26.0 10 pt font, 8→7.06). Expect
+this to need further nudging on new real-world examples; if so, keep
+adjusting these knobs rather than introducing new correction terms. No
+`Justification` override is applied (an earlier attempt was reverted — the
+corrected reference file's accepted-correct labels had none set, so
+`Draft::Text`'s default anchor must be left alone; the constants above are
+fit directly against that default — the `_SECTION_TAG_DROP_MM` Y shift is a
+placement offset in that same spirit, not an anchor change).
 
 **`Draft.make_text()`'s placement-point argument name isn't stable across
 FreeCAD versions** — never pass a placement into `Draft.make_text()` itself
@@ -1323,8 +1357,28 @@ its own FreeCAD 3D-view properties:
 - **`LineWidth`** — `0.05` mm at `"1:100"`, `0.1` mm at `"1:50"`
   (`_DRAFT_LINE_WIDTH_BY_SCALE`, falling back to the `"1:100"` value for
   anything unrecognised).
-- **`FontSize`** — a fixed `8.00` regardless of scale — renders the
-  section-letter tags (and any Draft dimensions added by hand) legibly.
+- **`FontSize`** — a fixed `7.06` (`_DRAFT_FONT_SIZE`) regardless of scale.
+  **DrawViewDraft prints Draft texts at an em size of `FontSize/2` mm on
+  paper** (measured on FreeCAD 1.1.1 via offscreen `exportPageAsSvg`; the /2
+  is Draft's own `get_svg` "fontsize/scale/2"), so 7.06 prints at 3.53 mm =
+  **10 pt** text (user request). The view's FontSize governs **every** Draft
+  text in the view uniformly; each text object's own `ViewObject.FontSize`
+  is ignored on the page (only `FontName` and `Justification` are read —
+  verified in `Draft/draftfunctions/svg.py`) — so the user's own hand-added
+  texts automatically print at the same size, whatever size they were
+  created at. `_SECTION_TAG_HEIGHT_MM` (350 mm) is the separate **3D-view**
+  height, chosen to match what the BIM annotation-scale feature assigns a
+  0.35 cm (10 pt) text at 1:100.
+- **`LineSpacing`** — `4.20` (`_DRAFT_LINE_SPACING`): the baseline-to-
+  baseline distance of a multi-line Draft text in **mm on paper**,
+  scale-independent (measured: `LineSpacing=3.0` → lines exactly 3.0 mm
+  apart in the exported SVG; = 1.2 × the 3.53 mm em, normal single
+  spacing). This view property is the ONLY spacing knob that reaches the
+  page — both the Draft preferences' line-spacing factor and each text
+  object's own `ViewObject.LineSpacing` are ignored by DrawViewDraft
+  (verified: byte-identical export after changing either). FreeCAD's
+  default of `1.0` (= 1 mm) made every multi-line text's lines overlap at
+  any legible font size, which is why the macro must always set it.
 
 Both are set in their **own** `try/except`, deliberately separate from the
 `Source`/`Scale`/`X`/`page.addView()` try block above them, so a property
@@ -1460,7 +1514,7 @@ Sidebar stretch factors: `0` Clouds / `1` Sections / `1` Parameters
 ### Menus
 
 - **File**: New project / Open project / Save / Save As / Close Project / Open Cloud
-  (Ctrl+Shift+O) / Title block info… / Quit. Close Project prompts to save
+  (Ctrl+Shift+O) / Title block info… (Ctrl+I) / Quit. Close Project prompts to save
   unsaved changes, then resets to the empty default state and clears both
   canvas preview images.
 - **Edit**: Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z)
@@ -1520,9 +1574,12 @@ Override fields differ by type:
   from the blank sentinel). Threaded through `project.SectionDef.cut_point_size`
   → `cli._process_vertical` → `overlay_section_cut(point_size=…)`.
 
-**All three types show an "Include layout" checkbox** (default unchecked;
-TOML `include_layout`) — the per-element opt-in that gates a TechDraw print
-page, unrelated to render mode/depth.
+**All three types show an "Include layout" checkbox** (TOML
+`include_layout`) — the per-element opt-in that gates a TechDraw print page,
+unrelated to render mode/depth. **Newly drawn elements start checked**
+(v0.26.0 — `_on_facade_drawn`/`_on_plan_drawn` set `include_layout: True`);
+the `SectionDef`/`PlanDef` schema default stays `False`, so existing TOMLs
+without the key keep their opted-out behaviour on load.
 
 Neither type shows a uniform Point size field any more — every cloud renders
 at `_DEFAULT_SURFACE_POINT_SIZE` (2 px) unless overridden per-cloud in the
@@ -1580,8 +1637,15 @@ exists (different Windows drive).
 
 **Save As** re-relativises every cloud path against the new TOML location.
 
-**Drag-and-drop open**: dropping a local `.toml` file on the window opens it
-(with the usual unsaved-changes prompt first).
+**Drag-and-drop**: dropping a local `.toml` file anywhere on the window
+opens it (with the usual unsaved-changes prompt first); dropping
+`.las`/`.laz`/`.e57` files adds them as point clouds (`_add_cloud_paths`,
+the same flow as the "Add point cloud" button — one preview regeneration for
+the whole drop). A `.toml` in the same drop wins over any cloud files (it
+replaces the state they would be added to). The whole window works because
+`_CloudCanvas` opts out of drops (`setAcceptDrops(False)` on view +
+viewport) — QGraphicsView otherwise accepts drops by default and its scene
+swallows the drag events, which made the canvases dead zones for drops.
 
 **Window geometry** is persisted via `QSettings`; falls back to 1400×860 on
 first run.
@@ -1697,7 +1761,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.25.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.26.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin
 
@@ -1706,6 +1770,32 @@ Images get a proportional margin of **10%** of each axis extent on every side
 project-level `padding` (metres) is an *extra* absolute margin on top of that
 (default `0.0`). Shared helpers `_compute_grid_bounds()` / `_project_to_pixels()`
 are used by both `generate_xray()` and `generate_surface()`.
+
+## Outlier clipping: percentile ∪ gap-connected extent
+
+Image bounds must exclude isolated outliers (birds, stray returns) without
+cropping real geometry. A pure percentile clip cannot tell the two apart by
+count alone and **cropped a real chimney** (v0.26.0 fix): the chimney above a
+roof held ~10k of 135M points — far under the 0.1% percentile — so
+`_compute_grid_bounds`' old clip set v_max below its top (out-of-bounds
+points are then *clamped into the edge pixel row* by `_project_to_pixels`,
+smearing/cutting them), and `render_side_view`'s old 99.99% z-quantile
+`v_clip` dropped it from the GUI side preview entirely.
+
+Fix: `projection._connected_range(x)` histograms one axis
+(`_TRIM_BIN_M = 0.25 m` bins; a bin is occupied at ≥ `max(4, N·1e-6)` points)
+and walks outward from the densest bin, stopping only at a run of more than
+`_TRIM_MAX_GAP_BINS = 2` empty bins — so anything *gap-connected* to the main
+mass survives (a sparse chimney has no air gap below it), while isolated
+clusters beyond an air gap don't. Both consumers take the **union** of the
+old percentile/quantile bounds and the connected extent per axis
+(`_compute_grid_bounds` for every render; `render_side_view` for the preview
+z-clip): only points beyond an air gap AND outside the percentile are ever
+clipped, so this can never crop more than the old percentile-only clip did —
+a dense *detached* structure (neighbouring wall inside the slab) that the
+percentile kept is still kept, even though the gap walk alone would drop it.
+Note the cached GUI preview (`preview_side.png`) and existing PNGs only pick
+the fix up after Regenerate preview / a re-render.
 
 ## Generation concurrency & memory
 

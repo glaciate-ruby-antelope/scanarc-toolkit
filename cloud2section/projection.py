@@ -38,6 +38,11 @@ from PIL import Image
 _MARGIN_FRAC = 0.10  # proportional margin added to EACH side of the image
 _MAX_GRID_CELLS = 400_000_000  # guard against pathologically large grids
 
+# Connected-extent outlier trim (see _connected_range):
+_TRIM_BIN_M = 0.25       # histogram bin (m) along each projected axis
+_TRIM_MAX_GAP_BINS = 2   # tolerated run of empty bins before the walk stops
+_TRIM_MIN_FRAC = 1e-6    # bin occupancy threshold, as a fraction of the points
+
 # ── RAM-adaptive chunking ─────────────────────────────────────────────────────
 
 _MIN_CHUNK_PTS = 2_000_000
@@ -135,6 +140,41 @@ def _project_filter(
     return u_f, v_f, w_f, c_f, src_f
 
 
+def _connected_range(x: np.ndarray) -> tuple[float, float]:
+    """Extent of the structure *connected* to the main point mass along one
+    projected axis.
+
+    Complements the percentile clip in ``_compute_grid_bounds``: a fixed
+    percentile treats any small-count feature as an outlier, which cropped
+    real geometry — a chimney above a roof holds far less than 0.1% of a
+    facade's in-slab points. Occupancy is walked outward from the densest
+    histogram bin and only stops at a run of more than ``_TRIM_MAX_GAP_BINS``
+    effectively-empty bins: isolated outliers (birds, stray returns) sit
+    beyond an air gap and stay excluded, while sparse-but-connected structure
+    survives in full.
+    """
+    lo, hi = float(x.min()), float(x.max())
+    if hi - lo <= _TRIM_BIN_M:
+        return lo, hi
+    n_bins = int(np.ceil((hi - lo) / _TRIM_BIN_M))
+    counts, edges = np.histogram(x, bins=n_bins, range=(lo, hi))
+    occupied = counts >= max(4.0, len(x) * _TRIM_MIN_FRAC)
+    start = int(np.argmax(counts))
+    top = start
+    for i in range(start + 1, n_bins):
+        if occupied[i]:
+            top = i
+        elif i - top > _TRIM_MAX_GAP_BINS:
+            break
+    bottom = start
+    for i in range(start - 1, -1, -1):
+        if occupied[i]:
+            bottom = i
+        elif bottom - i > _TRIM_MAX_GAP_BINS:
+            break
+    return float(edges[bottom]), float(edges[top + 1])
+
+
 def _compute_grid_bounds(
     u_f: np.ndarray,
     v_f: np.ndarray,
@@ -149,10 +189,19 @@ def _compute_grid_bounds(
     absolute ``padding_m``.  Returns (u_min, u_max, v_min, v_max, n_cols, n_rows).
     """
     if clip_percentile > 0.0 and len(u_f) > 100:
-        u_min = float(np.percentile(u_f, clip_percentile * 100))
-        u_max = float(np.percentile(u_f, (1.0 - clip_percentile) * 100))
-        v_min = float(np.percentile(v_f, clip_percentile * 100))
-        v_max = float(np.percentile(v_f, (1.0 - clip_percentile) * 100))
+        # Union of the percentile bounds and the gap-connected extent per
+        # axis: the percentile alone cropped sparse-but-real geometry (a
+        # chimney top), the connected extent alone would drop dense detached
+        # structure a user may want (a neighbouring wall inside the slab).
+        # Together, only points beyond an air gap AND below the percentile
+        # are ever clipped — this can never crop more than the old
+        # percentile-only clip did.
+        cu_min, cu_max = _connected_range(u_f)
+        cv_min, cv_max = _connected_range(v_f)
+        u_min = min(float(np.percentile(u_f, clip_percentile * 100)), cu_min)
+        u_max = max(float(np.percentile(u_f, (1.0 - clip_percentile) * 100)), cu_max)
+        v_min = min(float(np.percentile(v_f, clip_percentile * 100)), cv_min)
+        v_max = max(float(np.percentile(v_f, (1.0 - clip_percentile) * 100)), cv_max)
     else:
         u_min = float(u_f.min())
         u_max = float(u_f.max())
@@ -355,11 +404,15 @@ def render_side_view(
     n_hat  = np.array([0.0, 1.0, 0.0])
     y_min  = float(points[:, 1].min())
     y_max  = float(points[:, 1].max())
-    # Clip Z to 99.99th percentile to exclude outlier points (birds, scanner targets)
-    # that would otherwise create large empty areas above the building. Passed as
-    # a v_clip filter instead of copying the (multi-GB) cloud.
-    z_lo = float(np.quantile(points[:, 2], 0.0001))
-    z_hi = float(np.quantile(points[:, 2], 0.9999))
+    # Clip Z to exclude outlier points (birds, scanner targets) that would
+    # otherwise create large empty areas above the building. Passed as a
+    # v_clip filter instead of copying the (multi-GB) cloud. Same union as
+    # _compute_grid_bounds: the quantile alone cropped a chimney top (real,
+    # connected, but < 0.01% of the points), so extend it to everything
+    # gap-connected to the main mass.
+    z_conn = _connected_range(points[:, 2])
+    z_lo = min(float(np.quantile(points[:, 2], 0.0001)), z_conn[0])
+    z_hi = max(float(np.quantile(points[:, 2], 0.9999)), z_conn[1])
     img, u_min, u_max, v_min, v_max = generate_xray(
         points, origin, u_hat, v_hat, n_hat, cell_size, y_min, y_max,
         n_voxel_layers, v_clip=(z_lo, z_hi),

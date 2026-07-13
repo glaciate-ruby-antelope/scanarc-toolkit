@@ -614,6 +614,12 @@ class _CloudCanvas(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setBackgroundBrush(QBrush(QColor(60, 60, 60)))
+        # File drops (.toml project / point-cloud files) are handled by
+        # MainWindow. QGraphicsView accepts drops by default and its scene
+        # swallows the drag events, which made drops over the canvas dead
+        # zones — opt out entirely so they propagate up to the window.
+        self.setAcceptDrops(False)
+        self.viewport().setAcceptDrops(False)
         self._bg_item: QGraphicsPixmapItem | None = None
         self._tf: WorldTransform | None = None
         self._items: list = []

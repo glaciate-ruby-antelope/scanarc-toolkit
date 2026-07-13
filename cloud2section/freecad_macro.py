@@ -95,6 +95,26 @@ _DEFAULT_SCALE = "1:100"
 # read as too thin once actually plotted at that size.
 _DRAFT_LINE_WIDTH_BY_SCALE = {"1:100": 0.05, "1:50": 0.1}
 _DEFAULT_DRAFT_LINE_WIDTH = 0.05
+# DrawViewDraft.FontSize prints Draft texts at an em size of FontSize/2 mm on
+# paper (measured on FreeCAD 1.1.1 via offscreen exportPageAsSvg: FontSize=10
+# emits SVG font-size 500 model units x the 0.1 view transform = 5.0 mm em;
+# the /2 comes from Draft's own get_svg "fontsize/scale/2"). The view's
+# FontSize governs EVERY Draft text in the view uniformly -- each text
+# object's own ViewObject.FontSize is ignored on the page (only FontName /
+# Justification are read; verified in Draft/draftfunctions/svg.py). 7.06
+# prints at 3.53 mm em = 10 pt text on paper (user request; matches a 3.5 mm
+# / 0.35 cm text size in the BIM workbench's annotation-scale feature).
+_DRAFT_FONT_SIZE = 7.06
+# DrawViewDraft.LineSpacing is the baseline-to-baseline distance of a
+# multi-line Draft text in mm ON PAPER, scale-independent (measured:
+# LineSpacing=3.0 -> lines exactly 3.0 mm apart in the exported page SVG).
+# It is the ONLY spacing knob that reaches the page: both the Draft
+# preferences' LineSpacing and each text object's own ViewObject.LineSpacing
+# are ignored by the view (verified -- byte-identical export after changing
+# either). Its FreeCAD default of 1.0 (= 1 mm) made every multi-line text's
+# lines overlap at any legible font size. 4.2 = 1.2 x the 3.53 mm em above,
+# normal typographic single spacing.
+_DRAFT_LINE_SPACING = 4.2
 
 # Standard Draft::Layer set created once, up front, in every generated macro
 # -- ready-made containers the user files their own traced content into as
@@ -171,11 +191,26 @@ _SECTION_TAG_INWARD_MM = 170.0
 # specific side while the opposite side (perp_hat pointing right, glyph
 # growing further away) looked fine. _SECTION_TAG_HALFWIDTH_MM is added as
 # extra clearance only in that case (see _section_marker_lines) -- roughly
-# half a single capital letter's advance width at _SECTION_TAG_HEIGHT_MM.
-_SECTION_TAG_HALFWIDTH_MM = 210.0
-# 3D-view-only text height (unrelated to the printed size, which is governed
-# entirely by DrawViewDraft.FontSize -- see _upsert_draft_view).
-_SECTION_TAG_HEIGHT_MM = 200.0
+# half a single capital letter's advance width at the printed size (fit at
+# 210 for the old 4 mm print em, scaled with the font to today's 3.53 mm).
+_SECTION_TAG_HALFWIDTH_MM = 185.0
+# Draft::Text likewise grows *upward* from that insertion point -- the
+# baseline sits at the placement point (verified on the exported page SVG:
+# the <text> element's y=0 is the baseline, glyphs extend up-page). When the
+# perpendicular offset points DOWN (perp_hat's Y component negative) the
+# glyph body climbs back up over the tick line -- reported as "A - A labels
+# too high, should sit below the line" on a real plan whose Schnitt A - A
+# faces south. _SECTION_TAG_DROP_MM is the letter's cap height at the
+# printed size in model mm at 1:100 (3.53 mm print em -> 353 mm model em,
+# cap ~0.7 em), subtracted from Y only in that case, so the glyph TOP ends
+# up ~_SECTION_TAG_PERP_MM below the line -- mirroring the clearance an
+# upward-facing tag already gets.
+_SECTION_TAG_DROP_MM = 250.0
+# 3D-view text height (the printed size is governed entirely by
+# DrawViewDraft.FontSize -- see _DRAFT_FONT_SIZE). 350 mm = what the BIM
+# workbench's own annotation-scale feature assigns a 0.35 cm (10 pt) text at
+# 1:100, so the tags match the user's hand-made texts in the 3D view too.
+_SECTION_TAG_HEIGHT_MM = 350.0
 _SECTION_LETTER_RE = re.compile(r"([A-Za-z])\s*-\s*\1\s*$")
 
 
@@ -263,6 +298,13 @@ def _section_marker_lines(plan, elements, toprint_var: str) -> list[str]:
             if fx < 0:
                 l1x -= _SECTION_TAG_HALFWIDTH_MM
                 l2x -= _SECTION_TAG_HALFWIDTH_MM
+            # Same correction vertically: the glyph grows upward from its
+            # insertion point, so a downward-facing offset needs the baseline
+            # dropped by the letter's height for the glyph body to actually
+            # sit below the line (see _SECTION_TAG_DROP_MM's comment).
+            if fy < 0:
+                l1y -= _SECTION_TAG_DROP_MM
+                l2y -= _SECTION_TAG_DROP_MM
             out.append(
                 f"_nest({toprint_var}, _upsert_text("
                 f"{repr(plan_base + sec_base + 'LabelP1')}, {repr(el.name + ' Label P1')}, "
@@ -834,7 +876,8 @@ def _upsert_draft_view(name, page, source_group, scale, line_width):
             f"[cloud2section] Could not add print view {name}: {exc}\\n")
     try:
         view.LineWidth = line_width
-        view.FontSize = 8.00
+        view.FontSize = {font_size}
+        view.LineSpacing = {line_spacing}
     except Exception:
         pass
     return view
@@ -963,6 +1006,8 @@ def render_macro(
         _MACRO_HEADER
         .replace("{datum_r}", f"{layout.arm:.1f}")
         .replace("{tag_h}", f"{_SECTION_TAG_HEIGHT_MM:.1f}")
+        .replace("{font_size}", f"{_DRAFT_FONT_SIZE:.2f}")
+        .replace("{line_spacing}", f"{_DRAFT_LINE_SPACING:.2f}")
         .replace("{z_lift}", f"{_Z_LINE_LIFT_MM:.1f}")
     )
     lines  = [header]

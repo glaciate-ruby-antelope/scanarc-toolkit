@@ -232,6 +232,46 @@ def _merge_images(fresh_images: list[dict], meta_path: Path, proj) -> list[dict]
     return merged
 
 
+def _unlink_render_artifacts(png_path: Path) -> None:
+    """Best-effort delete of one render PNG plus its CAD-decode sidecars
+    (`<stem>_fcview.png` / `<stem>_dxfview.png`, see freecad_macro/dxf_export)."""
+    for victim in (png_path,
+                   png_path.with_name(png_path.stem + "_fcview.png"),
+                   png_path.with_name(png_path.stem + "_dxfview.png")):
+        try:
+            victim.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _cleanup_replaced_pngs(meta_path: Path, images: list[dict], out_dir: Path) -> None:
+    """Delete output PNGs the previous sections.json referenced but the new
+    image list no longer does (element renamed, deleted, or renumbered since
+    the last run), plus their CAD sidecars — so the sections folder only ever
+    holds the current version of each render. Must run BEFORE the new
+    sections.json is written (it reads the old one). Only ``.png`` files
+    directly inside ``out_dir`` are ever touched; anything else (a hand-moved
+    file, an output_dir change between runs) is left alone."""
+    if not meta_path.exists():
+        return
+    try:
+        with open(meta_path, encoding="utf-8") as f:
+            old_images = json.load(f).get("images", [])
+    except (OSError, ValueError):
+        return
+    keep = {Path(img["filepath"]).resolve()
+            for img in images if img.get("filepath")}
+    out_res = out_dir.resolve()
+    for img in old_images:
+        fp = img.get("filepath")
+        if not fp:
+            continue
+        p = Path(fp).resolve()
+        if p in keep or p.parent != out_res or p.suffix.lower() != ".png":
+            continue
+        _unlink_render_artifacts(p)
+
+
 def _reconcile_numbered_filenames(images: list[dict], proj) -> None:
     """Rename carried-over PNGs whose numbered filename no longer matches the
     drawing number the current TOML order assigns (elements reordered or
@@ -261,6 +301,9 @@ def _reconcile_numbered_filenames(images: list[dict], proj) -> None:
             old_path.rename(new_path)
         except OSError:
             continue
+        # The base PNG just moved; its CAD sidecars still carry the old stem
+        # and would be orphaned (exports regenerate them on demand).
+        _unlink_render_artifacts(old_path)
         img["filepath"] = str(new_path)
 
 
@@ -843,6 +886,11 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
     if filter_names is not None:
         metadata["images"] = _merge_images(metadata["images"], meta_path, proj)
         _reconcile_numbered_filenames(metadata["images"], proj)
+
+    # Renames/deletes/renumbers since the last run leave outdated PNGs behind;
+    # drop everything the previous sections.json referenced that the new one
+    # no longer does (must happen before the new file replaces the old).
+    _cleanup_replaced_pngs(meta_path, metadata["images"], proj.output_dir)
 
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2, ensure_ascii=False)

@@ -118,25 +118,43 @@ def _fmt_float(v: float, decimals: int = 4) -> str:
     return f"{v:.{decimals}f}"
 
 
+# Point-cloud file types accepted by "Add point cloud" and window file drops.
+_CLOUD_SUFFIXES = (".las", ".laz", ".e57")
+
+
+def _unlink_render_artifacts(png_path: Path) -> None:
+    """Best-effort delete of one render PNG plus its CAD-decode sidecars
+    (`<stem>_fcview.png` / `<stem>_dxfview.png`) — deliberately duplicated
+    from cli.py's copy (same policy as _prepare_image's budget constant)."""
+    for victim in (png_path,
+                   png_path.with_name(png_path.stem + "_fcview.png"),
+                   png_path.with_name(png_path.stem + "_dxfview.png")):
+        try:
+            victim.unlink(missing_ok=True)
+        except OSError:
+            pass
+
 # Apostrophe-style thousands separators seen in Swiss coordinate strings
 # (map.geo.admin.ch uses U+2019, plain keyboards produce U+0027).
 _THOUSANDS_SEP_RE = re.compile(r"['’`]")
 _FLOAT_RE = re.compile(r"[-+]?\d+(?:\.\d+)?")
 
 
-def _parse_lv95_pair(text: str):
-    """Coordinates pasted/typed into the E or N field.
+def _parse_lv95_coords(text: str):
+    """Coordinates pasted/typed into one of the Site origin fields.
 
-    Accepts one number, or an "E N" pair in the common paste formats --
-    "2802006.9 1132282.5", "2'759'473.91, 1'190'848.12" -- and returns
-    (e, n) with None for a side it can't determine. A pair is assigned by
-    LV95 magnitude when unambiguous (E ≈ 2.4-2.9 M, N ≈ 1.0-1.4 M, either
-    order), else positionally (E first, the conventional order)."""
+    Accepts one number, an "E N" pair, or an "E N altitude" triple in the
+    common paste formats -- "2802006.9 1132282.5",
+    "2'759'473.91, 1'190'848.12", "2753295.017,1179893.654,797.223" -- and
+    returns (e, n, altitude) with None for anything it can't determine.
+    Numbers are assigned by LV95 magnitude when unambiguous (E ≈ 2.4-2.9 M,
+    N ≈ 1.0-1.4 M, any order; a leftover small number is the altitude), else
+    positionally (E, N, altitude -- the conventional order)."""
     nums = [float(t) for t in _FLOAT_RE.findall(_THOUSANDS_SEP_RE.sub("", text))]
     if not nums:
-        return None, None
+        return None, None, None
     if len(nums) == 1:
-        return nums[0], None
+        return nums[0], None, None
 
     def is_e(v):
         return 2_400_000.0 <= v <= 2_900_000.0
@@ -144,12 +162,22 @@ def _parse_lv95_pair(text: str):
     def is_n(v):
         return 1_000_000.0 <= v <= 1_400_000.0
 
-    a, b = nums[0], nums[1]
-    if is_e(a) and is_n(b):
-        return a, b
-    if is_n(a) and is_e(b):
-        return b, a
-    return a, b
+    e = n = alt = None
+    rest = []
+    for v in nums[:3]:
+        if e is None and is_e(v):
+            e = v
+        elif n is None and is_n(v):
+            n = v
+        else:
+            rest.append(v)
+    if e is None and n is None:
+        # Nothing LV95-shaped: fall back to positional assignment.
+        e, n = nums[0], nums[1]
+        alt = nums[2] if len(nums) > 2 else None
+    elif rest:
+        alt = rest[0]
+    return e, n, alt
 
 
 def _parse_meters(text: str):
@@ -905,7 +933,7 @@ class TitleBlockDialog(QDialog):
         ):
             edit = QLineEdit()
             edit.setPlaceholderText(
-                "not set" if key != "origin_e" else "not set — paste \"E N\" here")
+                "not set" if key != "origin_e" else "not set — paste \"E N alt\" here")
             edit.editingFinished.connect(
                 lambda k=key, e=edit: self._on_origin_changed(k, e))
             site_form.addRow(label, edit)
@@ -979,16 +1007,19 @@ class TitleBlockDialog(QDialog):
         if not text:
             self._pending[key] = None
             return
+        e, n, alt = _parse_lv95_coords(text)
         if key == "origin_elevation":
-            self._pending[key] = _parse_meters(text)
-            self._show_origin(key)
-            return
-        # E/N fields: a pasted "E N" pair fills both fields at once; a single
-        # number stays in the field it was typed into.
-        e, n = _parse_lv95_pair(text)
-        if key == "origin_n" and n is None:
+            # A full "E N [altitude]" paste fills every field it carries;
+            # anything less (a plain number, possibly with a unit suffix)
+            # stays elevation-only.
+            if e is None or n is None:
+                self._pending[key] = _parse_meters(text)
+                self._show_origin(key)
+                return
+        elif key == "origin_n" and n is None and alt is None:
+            # A single number stays in the field it was typed into.
             e, n = None, e
-        if e is None and n is None:
+        if e is None and n is None and alt is None:
             self._pending[key] = None       # unparseable -> unset, as before
             self._show_origin(key)
             return
@@ -998,6 +1029,11 @@ class TitleBlockDialog(QDialog):
         if n is not None:
             self._pending["origin_n"] = n
             self._show_origin("origin_n")
+        if alt is not None:
+            self._pending["origin_elevation"] = alt
+            self._show_origin("origin_elevation")
+        if key == "origin_elevation" and alt is None:
+            self._show_origin(key)          # paste had E/N but no altitude
 
     def _on_north_changed(self, value: float):
         self._pending["north_deg"] = float(value)
@@ -1296,8 +1332,8 @@ class FacadePropsWidget(_PropsBase):
         self.include_layout_cb = QCheckBox()
         self.include_layout_cb.setToolTip(
             "Give this element its own numbered TechDraw print page\n"
-            "(TOML: include_layout). Off by default — not every element\n"
-            "needs a printed layout.")
+            "(TOML: include_layout). On for newly drawn elements;\n"
+            "untick the ones that need no printed layout.")
 
         if sec_type == "section":
             self.w_front_spin.set_default_hint("2.00 m", value=2.0)
@@ -1416,8 +1452,8 @@ class PlanPropsWidget(_PropsBase):
         self.include_layout_cb = QCheckBox()
         self.include_layout_cb.setToolTip(
             "Give this element its own numbered TechDraw print page\n"
-            "(TOML: include_layout). Off by default — not every element\n"
-            "needs a printed layout.")
+            "(TOML: include_layout). On for newly drawn elements;\n"
+            "untick the ones that need no printed layout.")
         gf.addRow(self._mk_label("Include layout:"), self.include_layout_cb)
         # Surface-render point size lives per cloud in the "Render from" rows
         # below (default 1 px = native size).
@@ -1593,7 +1629,7 @@ class MainWindow(QMainWindow):
         self._titleblock_dlg = TitleBlockDialog(self)
         self.setWindowTitle("cloud2section")
         self.resize(1400, 860)
-        self.setAcceptDrops(True)  # drop a .toml file anywhere to open it
+        self.setAcceptDrops(True)  # drop a .toml (open) or cloud file (add) anywhere
         self._build_menu()
         self._build_ui()
         self._status = QStatusBar()
@@ -1629,6 +1665,7 @@ class MainWindow(QMainWindow):
         fm.addAction(cloud_act)
         fm.addSeparator()
         titleblock_act = QAction("Title block info…", self)
+        titleblock_act.setShortcut(QKeySequence("Ctrl+I"))
         titleblock_act.triggered.connect(self._show_title_block_info)
         fm.addAction(titleblock_act)
         fm.addSeparator()
@@ -2053,6 +2090,9 @@ class MainWindow(QMainWindow):
         items[index]["name"] = new_name
         if old_name and old_name != new_name:
             if not self._try_rename_metadata_only(sec_type, old_name, new_name):
+                # Full re-render path: the old name's PNG is now outdated —
+                # drop it (entry + file) instead of leaving an orphan behind.
+                self._drop_render_metadata(sec_type, old_name)
                 self._bg_discard(old_name)
                 self._bg_enqueue(new_name)
         ci = self._canvas_items.get((sec_type, index))
@@ -2135,6 +2175,9 @@ class MainWindow(QMainWindow):
             old_png.rename(new_png)
         except OSError:
             return False
+        # Kill the old-stem CAD sidecars the rename orphaned (regenerated on
+        # demand at the next export).
+        _unlink_render_artifacts(old_png)
 
         images[idx]["name"] = new_name
         images[idx]["filepath"] = str(new_png.resolve())
@@ -2145,6 +2188,45 @@ class MainWindow(QMainWindow):
             # Best-effort: the PNG is already renamed but the JSON write
             # failed. Not worse than an interrupted background render; the
             # next full run/bg-enqueue will resync sections.json from disk.
+            return False
+        return True
+
+    def _drop_render_metadata(self, sec_type: str, name: str) -> bool:
+        """Remove one element's cached render — sections.json entry, PNG and
+        CAD sidecars — so a delete (or a rename that falls back to a full
+        re-render) never leaves an outdated PNG on disk.
+
+        Skips (returns False) while a batch/foreground run is in flight:
+        racing that run's own sections.json write is unsafe, and cli.py's
+        `_cleanup_replaced_pngs` removes the file after the next run anyway."""
+        if not name:
+            return False
+        if name in self._bg_inflight or self._bg_running() or (
+                self._proc and self._proc.state() != QProcess.ProcessState.NotRunning):
+            return False
+        out_dir = self._output_dir()
+        if out_dir is None:
+            return False
+        meta_path = out_dir / "sections.json"
+        if not meta_path.is_file():
+            return False
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return False
+        images = data.get("images", [])
+        idx = next((i for i, img in enumerate(images)
+                    if img.get("type") == sec_type and img.get("name") == name), None)
+        if idx is None:
+            return False
+        entry = images.pop(idx)
+        if entry.get("filepath"):
+            _unlink_render_artifacts(Path(entry["filepath"]))
+        try:
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+        except OSError:
             return False
         return True
 
@@ -2234,6 +2316,7 @@ class MainWindow(QMainWindow):
             except OSError:
                 self._bg_enqueue(name)
                 continue
+            _unlink_render_artifacts(old_png)   # old-stem CAD sidecars
             img["filepath"] = str(new_png.resolve())
             changed = True
 
@@ -2487,7 +2570,12 @@ class MainWindow(QMainWindow):
             for index in sorted(set(indices), reverse=True):
                 if not (0 <= index < len(items)):
                     continue
-                self._bg_discard(items[index].get("name", ""))
+                name = items[index].get("name", "")
+                self._bg_discard(name)
+                # Drop the cached render too — a deleted element's PNG must
+                # not linger on disk or in sections.json (it would otherwise
+                # still appear in exports until the next full run).
+                self._drop_render_metadata(sec_type, name)
                 items.pop(index)
                 ci = self._canvas_items.pop((sec_type, index), None)
                 if ci:
@@ -2500,6 +2588,9 @@ class MainWindow(QMainWindow):
                         new_items[(st, idx)] = item
                 self._canvas_items = new_items
 
+        # Removing an element with a print page shifts every later element's
+        # drawing number: reconcile the cached PNG filenames right away.
+        self._renumber_metadata_only()
         self._show_no_props()
         self._populate_tree()
         self._mark_dirty()
@@ -2551,6 +2642,7 @@ class MainWindow(QMainWindow):
             "cut_point_size": None,
             "clouds":         None,
             "cloud_point_sizes": None,
+            "include_layout": True,
         }
         self._state.setdefault(sec_type + "s", []).append(new_item)
         index = len(self._state[sec_type + "s"]) - 1
@@ -2567,6 +2659,7 @@ class MainWindow(QMainWindow):
             "cell_size": None, "n_voxel_layers": None,
             "render_mode": "xray", "point_size": None, "clouds": None,
             "cloud_point_sizes": None,
+            "include_layout": True,
         }
         self._state.setdefault("plans", []).append(new_plan)
         index = len(self._state["plans"]) - 1
@@ -2933,26 +3026,37 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        las_path = Path(path)
-        _remember_dir(las_path)
+        self._add_cloud_paths([Path(path)])
+
+    def _add_cloud_paths(self, las_paths: list[Path]):
+        """Add cloud files to the project (file-picker or window file drop)."""
+        if not las_paths:
+            return
+        _remember_dir(las_paths[0])
 
         # First add with no project yet: ask where to save the TOML so the preview
         # can be cached in its sections folder and paths can be made relative.
         if not self._ensure_saved_location():
             return
 
-        stored = self._store_cloud_path(las_path)
-
         clouds = self._state.setdefault("clouds", [])
-        if any(Path(c.get("path", "")).name == las_path.name
-               and c.get("path") == stored for c in clouds):
-            return  # already present
-        clouds.append({"name": self._unique_item_name("clouds", las_path.name), "path": stored})
-        self._bg_cancel(requeue=True)   # renders should now include the new cloud
+        added: list[str] = []
+        for las_path in las_paths:
+            stored = self._store_cloud_path(las_path)
+            if any(Path(c.get("path", "")).name == las_path.name
+                   and c.get("path") == stored for c in clouds):
+                continue  # already present
+            clouds.append({"name": self._unique_item_name("clouds", las_path.name),
+                           "path": stored})
+            added.append(clouds[-1]["name"])
+        if not added:
+            return
+        self._bg_cancel(requeue=True)   # renders should now include the new clouds
         self._rebuild_cloud_panel()
         self._mark_dirty()
         self._save()
-        self._status.showMessage(f"Added cloud '{clouds[-1]['name']}' — rendering preview…")
+        label = f"'{added[0]}'" if len(added) == 1 else f"{len(added)} clouds"
+        self._status.showMessage(f"Added cloud {label} — rendering preview…")
         # Adding a cloud makes the cached preview stale; there is no more manual
         # "Generate preview" button, so re-render it now.
         self._regenerate_preview()
@@ -3772,37 +3876,48 @@ class MainWindow(QMainWindow):
         self._regen_act.setEnabled(False)
         self._reset_project_view(dirty=True)
 
-    # ── drag-and-drop a project file to open it ─────────────────────────────────
+    # ── drag-and-drop: a .toml opens the project, cloud files are added ─────────
 
     @staticmethod
-    def _dropped_toml(event) -> Optional[Path]:
-        """The first local ``.toml`` file in a drag event, or None."""
+    def _dropped_files(event) -> tuple[Optional[Path], list[Path]]:
+        """(first local ``.toml``, all local cloud files) in a drag event."""
+        toml: Optional[Path] = None
+        clouds: list[Path] = []
         md = event.mimeData()
-        if not md.hasUrls():
-            return None
-        for url in md.urls():
-            if url.isLocalFile():
+        if md.hasUrls():
+            for url in md.urls():
+                if not url.isLocalFile():
+                    continue
                 p = Path(url.toLocalFile())
-                if p.suffix.lower() == ".toml":
-                    return p
-        return None
+                suffix = p.suffix.lower()
+                if suffix == ".toml" and toml is None:
+                    toml = p
+                elif suffix in _CLOUD_SUFFIXES:
+                    clouds.append(p)
+        return toml, clouds
 
     def dragEnterEvent(self, event):
-        if self._dropped_toml(event) is not None:
+        toml, clouds = self._dropped_files(event)
+        if toml is not None or clouds:
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self, event):
-        path = self._dropped_toml(event)
-        if path is None:
+        toml, clouds = self._dropped_files(event)
+        if toml is not None:
+            # A project file wins over any cloud files in the same drop:
+            # opening it replaces the state the clouds would be added to.
+            event.acceptProposedAction()
+            if not self._prompt_save_if_dirty():
+                return
+            _remember_dir(toml)
+            self._load_file(toml)
+        elif clouds:
+            event.acceptProposedAction()
+            self._add_cloud_paths(clouds)
+        else:
             event.ignore()
-            return
-        event.acceptProposedAction()
-        if not self._prompt_save_if_dirty():
-            return
-        _remember_dir(path)
-        self._load_file(path)
 
     def _is_rendering(self) -> bool:
         """True while a foreground generate/export or the background render

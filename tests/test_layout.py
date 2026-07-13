@@ -6,7 +6,9 @@ macro output byte-for-byte across the layout.py refactor.  They must only be
 regenerated for a deliberate, reviewed change to the macro template or layout
 (sanctioned updates so far: the headless-guard change of increment C; the
 v0.24.0 removal of the page background image + Print Frame helpers; the
-v0.25.0 Annotations layer + plan-datum origin north symbol).
+v0.25.0 Annotations layer + plan-datum origin north symbol; the v0.26.0
+10 pt print text — DrawViewDraft FontSize 8→7.06, LineSpacing 4.2 added,
+3D tag_h 200→350).
 """
 
 import json

@@ -176,35 +176,49 @@ def test_unset_georeference_fields_emit_no_keys(tmp_path):
 
 # ── LV95 / metres paste parsing (pure helpers, no widgets) ───────────────────
 
-from cloud2section.gui import _parse_lv95_pair, _parse_meters  # noqa: E402
+from cloud2section.gui import _parse_lv95_coords, _parse_meters  # noqa: E402
 
 
-def test_parse_lv95_pair_space_separated():
-    assert _parse_lv95_pair("2802006.9 1132282.5") == (2802006.9, 1132282.5)
+def test_parse_lv95_coords_space_separated():
+    assert _parse_lv95_coords("2802006.9 1132282.5") == (2802006.9, 1132282.5, None)
 
 
-def test_parse_lv95_pair_apostrophes_and_comma():
-    assert _parse_lv95_pair("2'759'473.91, 1'190'848.12") == (2759473.91, 1190848.12)
+def test_parse_lv95_coords_apostrophes_and_comma():
+    assert _parse_lv95_coords("2'759'473.91, 1'190'848.12") == (2759473.91, 1190848.12, None)
 
 
-def test_parse_lv95_pair_typographic_apostrophe():
-    assert _parse_lv95_pair("2’802’006.9 1’132’282.5") == (2802006.9, 1132282.5)
+def test_parse_lv95_coords_typographic_apostrophe():
+    assert _parse_lv95_coords("2’802’006.9 1’132’282.5") == (2802006.9, 1132282.5, None)
 
 
-def test_parse_lv95_pair_swapped_order_detected_by_magnitude():
-    assert _parse_lv95_pair("1132282.5 2802006.9") == (2802006.9, 1132282.5)
+def test_parse_lv95_coords_swapped_order_detected_by_magnitude():
+    assert _parse_lv95_coords("1132282.5 2802006.9") == (2802006.9, 1132282.5, None)
 
 
-def test_parse_lv95_pair_single_number():
-    assert _parse_lv95_pair("2600123.5") == (2600123.5, None)
+def test_parse_lv95_coords_single_number():
+    assert _parse_lv95_coords("2600123.5") == (2600123.5, None, None)
 
 
-def test_parse_lv95_pair_garbage():
-    assert _parse_lv95_pair("hello") == (None, None)
+def test_parse_lv95_coords_garbage():
+    assert _parse_lv95_coords("hello") == (None, None, None)
 
 
-def test_parse_lv95_pair_non_lv95_pair_kept_positional():
-    assert _parse_lv95_pair("12.5 42.0") == (12.5, 42.0)
+def test_parse_lv95_coords_non_lv95_pair_kept_positional():
+    assert _parse_lv95_coords("12.5 42.0") == (12.5, 42.0, None)
+
+
+def test_parse_lv95_coords_triple_with_altitude():
+    assert _parse_lv95_coords("2753295.017,1179893.654,797.223") == (
+        2753295.017, 1179893.654, 797.223)
+
+
+def test_parse_lv95_coords_triple_swapped_order():
+    assert _parse_lv95_coords("1179893.654 2753295.017 797.223") == (
+        2753295.017, 1179893.654, 797.223)
+
+
+def test_parse_lv95_coords_non_lv95_triple_kept_positional():
+    assert _parse_lv95_coords("12.5 42.0 7.0") == (12.5, 42.0, 7.0)
 
 
 def test_parse_meters_unit_suffixes():
