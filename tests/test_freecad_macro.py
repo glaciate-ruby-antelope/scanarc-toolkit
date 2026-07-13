@@ -609,6 +609,38 @@ def test_zero_north_emits_no_declination(project_dir):
     assert "_site.Declination" not in text
 
 
+# ── plan-datum north symbol + Annotations layer ──────────────────────────────
+
+def test_plan_datums_carry_north_angle_verticals_do_not(project_dir):
+    """Every plan's datum call bakes in the title-block north angle (the
+    origin north symbol); facade/section datums never get one."""
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    text = render_macro(layout, proj=_fake_proj(north_deg=12.5))
+    datum_calls = [l for l in text.splitlines()
+                   if l.startswith("_datum = _upsert_datum_pair(")]
+    plans = [l for l in datum_calls if "'EGDatum'" in l or "'1OGDatum'" in l]
+    verticals = [l for l in datum_calls if "'nordDatum'" in l or "'AADatum'" in l]
+    assert len(plans) == 2 and len(verticals) == 2
+    assert all("north_deg=12.5" in l for l in plans)
+    assert all("north_deg" not in l for l in verticals)
+
+
+def test_plan_datum_north_symbol_defaults_to_plus_y(project_dir):
+    """No proj at all still emits the symbol (it marks the rotation origin),
+    pointing project +Y (north_deg=0.0)."""
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    text = render_macro(layout)
+    assert "'EGDatum'" in text
+    assert text.count("north_deg=0.0") == 2          # the two plans
+
+
+def test_annotations_layer_created(project_dir):
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    text = render_macro(layout)
+    assert ("_layer_annotations = _upsert_layer('Annotations', "
+            "(0.0, 0.0, 0.0), 2.0, 'Solid')") in text
+
+
 # ── per-kind template variants on pages ──────────────────────────────────────
 
 def test_pages_use_per_kind_template_variants(project_dir):

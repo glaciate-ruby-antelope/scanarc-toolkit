@@ -5,7 +5,8 @@ generate_macro() (v0.9.6, layout math inlined in freecad_macro.py) and pin the
 macro output byte-for-byte across the layout.py refactor.  They must only be
 regenerated for a deliberate, reviewed change to the macro template or layout
 (sanctioned updates so far: the headless-guard change of increment C; the
-v0.24.0 removal of the page background image + Print Frame helpers).
+v0.24.0 removal of the page background image + Print Frame helpers; the
+v0.25.0 Annotations layer + plan-datum origin north symbol).
 """
 
 import json

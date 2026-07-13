@@ -820,6 +820,9 @@ Consumers, all reading the same four `Project` fields:
   `proj`; `proj=None` keeps the previous ungeoreferenced output, and the
   extra metre unit is NOT added to the project's unit assignment (length
   unit stays mm). Output still passes `ifcopenshell.validate` clean.
+- **Plan-datum north symbol** — every plan's `<name> Datum` compound also
+  carries a north arrow at the project origin, rotated by `north_deg` (see
+  "Datum objects merged into one per element" below).
 - **Print-page north sign** — see the next section.
 
 ## Per-page SVG template variants: north sign + scale bars (v0.23.0)
@@ -1026,11 +1029,27 @@ macro against an `.FCStd` built by an older version creates the new `<name>
 Datum` object but leaves the old `<name> Datum A`/`<name> Datum B` pair
 orphaned — delete the old pair once, by hand, after upgrading.
 
+**Plan datums additionally carry a north symbol at the project origin** —
+`_upsert_datum_pair`'s `north_deg` kwarg (emitted for plans only, `0.0` when
+the title block's Site north angle is unset; `None` = no symbol for
+facades/sections) bakes `_north_symbol` shapes into the same compound: a
+100 mm-radius ring around a snappable centre vertex at (0, 0) plus a needle
+(500 mm shaft + 2 barbs), all within a 500×500 mm box, rotated so the needle
+points at true north (`Shape.rotate` about +Z by `-north_deg` — FreeCAD is
+CCW-positive, `north_deg` clockwise from +Y). Plans keep real-world XY in
+the flat layout, so the origin is FreeCAD (0, 0) on every plan: the centre
+vertex is the rotation point for orienting a duplicated plan Level to north
+(Draft Rotate around it until the needle points up). The symbol sits at
+`_Z_FLAT_MM + _Z_LINE_LIFT_MM` (the `{z_lift}` header substitution) — the
+origin usually lies ON the opaque plan image, same lift trick as the Z0
+line. Macro-only, like the datum merge: `layout.py` and the DXF/IFC
+exporters are untouched.
+
 ## Standard Draft::Layer set
 
 Every generated macro run also creates (get-or-create by Label, idempotent)
-five `Draft::Layer` objects, unconditionally — regardless of `page_template`:
-`Datum`, `Line-dashed`, `Line-thin`, `Line-thick`, `Line-grey`
+six `Draft::Layer` objects, unconditionally — regardless of `page_template`:
+`Datum`, `Line-dashed`, `Line-thin`, `Line-thick`, `Line-grey`, `Annotations`
 (`freecad_macro._STANDARD_LAYERS`, black except `Line-grey` at `#C0C0C0`,
 `Line-thick` at 6 px vs. 2 px for the others, `Line-dashed`'s `DrawStyle` set
 to `Dashed`). These exist so that DXF export (see the standalone
@@ -1039,10 +1058,11 @@ layers instead of one random layer per object on import into another CAD —
 FreeCAD's own DXF exporter reads `Draft::Layer` group membership, not line
 style, to decide an object's DXF layer.
 
-The four `Line-*` layers are created empty — they're for the user to file
-their own hand-traced content into as they draw (FreeCAD's "Move to layer"
-tree action), already carrying the right color/width/style so content drawn
-while one is active previews correctly. (Until v0.24.0 the auto-generated
+The four `Line-*` layers and `Annotations` (same kind of empty user layer,
+for text/dimension content rather than linework) are created empty — they're
+for the user to file their own hand-traced content into as they draw
+(FreeCAD's "Move to layer" tree action), already carrying the right
+color/width/style so content drawn while one is active previews correctly. (Until v0.24.0 the auto-generated
 `<name> Print Frame` was filed onto **Line-grey** — that object no longer
 exists; see "Page background image + Print Frame: REMOVED".)
 `Datum` is different: cloud2section
@@ -1677,7 +1697,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.24.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.25.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin
 

@@ -307,14 +307,42 @@ def _upsert_text(key, label, text, x, y, z, tag_h=200.0):
     return obj
 
 
-def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm=800.0):
+def _north_symbol(z_mm, north_deg):
+    """North arrow at the project origin (0, 0): a ring around a snappable
+    centre vertex plus a needle, fitting a 500x500 mm box. The centre vertex
+    marks the rotation point for orienting a duplicated plan Level to true
+    north (Draft Rotate around it until the needle points up); the needle
+    points at true north. north_deg is degrees CLOCKWISE from project +Y
+    (the Title block dialog's Site angle); Shape.rotate is CCW-positive
+    about +Z, hence the sign flip."""
+    o = FreeCAD.Vector(0.0, 0.0, z_mm)
+    shapes = [
+        Part.makeCircle(100.0, o),
+        Part.makeLine(FreeCAD.Vector(0.0, -250.0, z_mm), FreeCAD.Vector(0.0, 250.0, z_mm)),
+        Part.makeLine(FreeCAD.Vector(0.0, 250.0, z_mm), FreeCAD.Vector(-70.0, 150.0, z_mm)),
+        Part.makeLine(FreeCAD.Vector(0.0, 250.0, z_mm), FreeCAD.Vector(70.0, 150.0, z_mm)),
+        Part.Vertex(o),
+    ]
+    if north_deg % 360.0 != 0.0:
+        for sh in shapes:
+            sh.rotate(o, FreeCAD.Vector(0, 0, 1), -north_deg)
+    return shapes
+
+
+def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm=800.0,
+                       north_deg=None):
     """Both datum crosses (Datum A + Datum B) as ONE object -- two black crosses
     (each one horizontal + one vertical line through its centre), each with its
     own centre vertex as an independently snappable point. Each line is
     2*arm_mm long. Snap to a centre via endpoint snap (its vertex) or the
     lines' intersection. Kept as two full crosses (not just two points) so the
     Move-A/Rotate-B alignment workflow and the |A-B| separation guarantee are
-    unaffected by merging what used to be two separate objects."""
+    unaffected by merging what used to be two separate objects.
+
+    north_deg (plans only, never None there) additionally bakes a north
+    symbol at the project origin into the same compound -- lifted one notch
+    above the opaque plan image (same trick as the Z0 Level line), since the
+    origin usually lies ON the plan."""
     def _cross(cx, cy):
         c = FreeCAD.Vector(cx, cy, cz_mm)
         hx = FreeCAD.Vector(arm_mm, 0, 0)
@@ -322,10 +350,13 @@ def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm=80
         return [Part.makeLine(c.sub(hx), c.add(hx)),
                 Part.makeLine(c.sub(vy), c.add(vy)),
                 Part.Vertex(c)]
+    shapes = _cross(ax_mm, ay_mm) + _cross(bx_mm, by_mm)
+    if north_deg is not None:
+        shapes += _north_symbol(cz_mm + 1.0, north_deg)
     obj = doc.getObject(name)
     if obj is None:
         obj = doc.addObject("Part::Feature", name)
-    obj.Shape = Part.Compound(_cross(ax_mm, ay_mm) + _cross(bx_mm, by_mm))
+    obj.Shape = Part.Compound(shapes)
     obj.Label = label
     if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
         try:
@@ -513,6 +544,7 @@ _layer_dashed = _upsert_layer('Line-dashed', (0.0, 0.0, 0.0), 2.0, 'Dashed')
 _layer_thin = _upsert_layer('Line-thin', (0.0, 0.0, 0.0), 2.0, 'Solid')
 _layer_thick = _upsert_layer('Line-thick', (0.0, 0.0, 0.0), 6.0, 'Solid')
 _layer_grey = _upsert_layer('Line-grey', (0.752941, 0.752941, 0.752941), 2.0, 'Solid')
+_layer_annotations = _upsert_layer('Annotations', (0.0, 0.0, 0.0), 2.0, 'Solid')
 
 # ── Type groups under the Building (Plans / Facades / Sections)
 _folder_plans = _upsert_group('FolderPlans', 'Plans')
@@ -545,7 +577,7 @@ _nest(_folder_sections, _level)
 # ── EG
 _level, _level_created = _upsert_level('EG', 'EG', 'EG', storey=True, plan_number=None, plan_name='EG')
 _img = _upsert_plane('EGImage', 'EG Image', '/nonexistent/proj/sections/EG.png', 1000.000, 2000.000, -100.0, 8000.000, 6000.000)
-_datum = _upsert_datum_pair('EGDatum', 'EG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0)
+_datum = _upsert_datum_pair('EGDatum', 'EG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0, north_deg=0.0)
 _assign_layer(_layer_datum, _datum)
 _nest(_level, _img, _datum)
 _nest(_folder_plans, _level)
@@ -553,7 +585,7 @@ _nest(_folder_plans, _level)
 # ── 1. OG
 _level, _level_created = _upsert_level('1OG', '1. OG', '1. OG', storey=True, plan_number=None, plan_name='1. OG')
 _img = _upsert_plane('1OGImage', '1. OG Image', '/nonexistent/proj/sections/1. OG.png', 1200.000, 2100.000, -100.0, 7000.000, 5500.000)
-_datum = _upsert_datum_pair('1OGDatum', '1. OG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0)
+_datum = _upsert_datum_pair('1OGDatum', '1. OG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0, north_deg=0.0)
 _assign_layer(_layer_datum, _datum)
 _nest(_level, _img, _datum)
 _nest(_folder_plans, _level)

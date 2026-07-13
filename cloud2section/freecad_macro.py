@@ -98,11 +98,13 @@ _DEFAULT_DRAFT_LINE_WIDTH = 0.05
 
 # Standard Draft::Layer set created once, up front, in every generated macro
 # -- ready-made containers the user files their own traced content into as
-# they draw (FreeCAD's own "Move to layer" tree action), plus a "Datum"
-# layer cloud2section auto-assigns its own reference geometry to (datum
-# crosses, section lines, the Z0 Level line, and a floor plan's own section
-# tick-marks/letter-tags) -- these carry no drawing-style meaning of their
-# own, so they're grouped by identity rather than by line width/style.
+# they draw (FreeCAD's own "Move to layer" tree action; "Annotations" is the
+# same kind of empty user layer, for text/dimension content rather than
+# linework), plus a "Datum" layer cloud2section auto-assigns its own
+# reference geometry to (datum crosses, section lines, the Z0 Level line,
+# and a floor plan's own section tick-marks/letter-tags) -- these carry no
+# drawing-style meaning of their own, so they're grouped by identity rather
+# than by line width/style.
 def _rgb01(hexcode: str) -> tuple[float, float, float]:
     return tuple(round(int(hexcode[i:i + 2], 16) / 255, 6) for i in (0, 2, 4))
 
@@ -118,6 +120,7 @@ _STANDARD_LAYERS = [
     ("Line-thin",   _LINE_BLACK_RGB, 2.0, "Solid"),
     ("Line-thick",  _LINE_BLACK_RGB, 6.0, "Solid"),
     ("Line-grey",   _LINE_GREY_RGB,  2.0, "Solid"),
+    ("Annotations", _LINE_BLACK_RGB, 2.0, "Solid"),
 ]
 
 # Generated-macro local variable name holding each standard layer object,
@@ -130,6 +133,7 @@ _LAYER_VARS = {
     "Line-thin":   "_layer_thin",
     "Line-thick":  "_layer_thick",
     "Line-grey":   "_layer_grey",
+    "Annotations": "_layer_annotations",
 }
 
 # Section-line markers on a floor plan's "To print" layout (see "Section-line
@@ -640,14 +644,42 @@ def _upsert_text(key, label, text, x, y, z, tag_h={tag_h}):
     return obj
 
 
-def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm={datum_r}):
+def _north_symbol(z_mm, north_deg):
+    """North arrow at the project origin (0, 0): a ring around a snappable
+    centre vertex plus a needle, fitting a 500x500 mm box. The centre vertex
+    marks the rotation point for orienting a duplicated plan Level to true
+    north (Draft Rotate around it until the needle points up); the needle
+    points at true north. north_deg is degrees CLOCKWISE from project +Y
+    (the Title block dialog's Site angle); Shape.rotate is CCW-positive
+    about +Z, hence the sign flip."""
+    o = FreeCAD.Vector(0.0, 0.0, z_mm)
+    shapes = [
+        Part.makeCircle(100.0, o),
+        Part.makeLine(FreeCAD.Vector(0.0, -250.0, z_mm), FreeCAD.Vector(0.0, 250.0, z_mm)),
+        Part.makeLine(FreeCAD.Vector(0.0, 250.0, z_mm), FreeCAD.Vector(-70.0, 150.0, z_mm)),
+        Part.makeLine(FreeCAD.Vector(0.0, 250.0, z_mm), FreeCAD.Vector(70.0, 150.0, z_mm)),
+        Part.Vertex(o),
+    ]
+    if north_deg % 360.0 != 0.0:
+        for sh in shapes:
+            sh.rotate(o, FreeCAD.Vector(0, 0, 1), -north_deg)
+    return shapes
+
+
+def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm={datum_r},
+                       north_deg=None):
     """Both datum crosses (Datum A + Datum B) as ONE object -- two black crosses
     (each one horizontal + one vertical line through its centre), each with its
     own centre vertex as an independently snappable point. Each line is
     2*arm_mm long. Snap to a centre via endpoint snap (its vertex) or the
     lines' intersection. Kept as two full crosses (not just two points) so the
     Move-A/Rotate-B alignment workflow and the |A-B| separation guarantee are
-    unaffected by merging what used to be two separate objects."""
+    unaffected by merging what used to be two separate objects.
+
+    north_deg (plans only, never None there) additionally bakes a north
+    symbol at the project origin into the same compound -- lifted one notch
+    above the opaque plan image (same trick as the Z0 Level line), since the
+    origin usually lies ON the plan."""
     def _cross(cx, cy):
         c = FreeCAD.Vector(cx, cy, cz_mm)
         hx = FreeCAD.Vector(arm_mm, 0, 0)
@@ -655,10 +687,13 @@ def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm={d
         return [Part.makeLine(c.sub(hx), c.add(hx)),
                 Part.makeLine(c.sub(vy), c.add(vy)),
                 Part.Vertex(c)]
+    shapes = _cross(ax_mm, ay_mm) + _cross(bx_mm, by_mm)
+    if north_deg is not None:
+        shapes += _north_symbol(cz_mm + {z_lift}, north_deg)
     obj = doc.getObject(name)
     if obj is None:
         obj = doc.addObject("Part::Feature", name)
-    obj.Shape = Part.Compound(_cross(ax_mm, ay_mm) + _cross(bx_mm, by_mm))
+    obj.Shape = Part.Compound(shapes)
     obj.Label = label
     if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
         try:
@@ -928,6 +963,7 @@ def render_macro(
         _MACRO_HEADER
         .replace("{datum_r}", f"{layout.arm:.1f}")
         .replace("{tag_h}", f"{_SECTION_TAG_HEIGHT_MM:.1f}")
+        .replace("{z_lift}", f"{_Z_LINE_LIFT_MM:.1f}")
     )
     lines  = [header]
 
@@ -1075,9 +1111,14 @@ def render_macro(
             f"{img.cx:.3f}, {img.cy:.3f}, {img.cz:.1f}, "
             f"{img.xsize:.3f}, {img.ysize:.3f})"
         )
+        # Plans additionally get a north symbol at the project origin baked
+        # into their Datum compound (plans keep real-world XY, so the origin
+        # is at FreeCAD (0,0) on every plan) -- oriented by the title block's
+        # Site north angle, pointing project +Y when it is unset.
+        north_arg = f", north_deg={north_deg!r}" if el.kind == "plan" else ""
         lines.append(
             f"_datum = _upsert_datum_pair({repr(base + 'Datum')}, {repr(el.name + ' Datum')}, "
-            f"{da.cx:.3f}, {da.cy:.3f}, {db.cx:.3f}, {db.cy:.3f}, {da.cz:.1f})"
+            f"{da.cx:.3f}, {da.cy:.3f}, {db.cx:.3f}, {db.cy:.3f}, {da.cz:.1f}{north_arg})"
         )
         lines.append(f"_assign_layer({_LAYER_VARS['Datum']}, _datum)")
         if sl is None:
