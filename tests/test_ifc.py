@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 ifcopenshell = pytest.importorskip("ifcopenshell")
+import ifcopenshell.validate                  # noqa: E402
 
 from click.testing import CliRunner          # noqa: E402
 from PIL import Image                         # noqa: E402
@@ -36,6 +37,23 @@ def _write(project_dir) -> Path:
     warnings = write_ifc(layout, out)
     assert warnings == []
     return out
+
+
+def test_ifc_accepts_transparent_la_mode_png(project_dir):
+    """A transparent_background project renders 'LA' (xray) / 'RGBA'
+    (surface) PNGs instead of 'L'/'RGB'. write_ifc references the PNG by URL
+    (IfcImageTexture.URLReference) -- it never decodes pixels -- so this
+    should be a total non-issue, but confirm end to end rather than assume."""
+    png = project_dir / "sections" / "nord.png"
+    Image.new("LA", (4, 3), (255, 128)).save(png)
+    out = _write(project_dir)
+    f = ifcopenshell.open(out)
+    textures = f.by_type("IfcImageTexture")
+    assert any(png.name in t.URLReference for t in textures)
+
+    logger = ifcopenshell.validate.json_logger()
+    ifcopenshell.validate.validate(f, logger)
+    assert logger.statements == []
 
 
 def test_ifc_hierarchy(project_dir):

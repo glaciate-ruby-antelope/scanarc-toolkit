@@ -279,6 +279,7 @@ def generate_xray(
     padding_m: float = 0.0,
     clip_percentile: float = 0.001,
     v_clip: tuple[float, float] | None = None,
+    transparent: bool = False,
 ) -> tuple[Image.Image, float, float, float, float]:
     """
     Generate an X-ray orthographic image from a point cloud projection.
@@ -296,10 +297,21 @@ def generate_xray(
         n_voxel_layers: number of depth voxel layers for accumulation
         v_clip        : optional (v_min, v_max) filter on the in-plane vertical
                         coordinate (drops outliers without copying the cloud)
+        transparent   : if True, output mode='LA' -- white ink (L=255) whose
+                        alpha channel carries the same density value normally
+                        used for lightness (dense=opaque white, empty=alpha 0)
+                        instead of black-on-white. White, not black: the only
+                        reason to want transparency is dark-mode CAD viewing,
+                        and black ink would vanish against a dark canvas
+                        exactly where it's densest. There is no blending/
+                        anti-aliasing anywhere in this rasterizer (each pixel
+                        is one continuous density value, not a compositing
+                        result), so this is a lossless reinterpretation of
+                        the same data, not an approximation.
 
     Returns:
-        img           : PIL Image, mode='L', 8-bit greyscale
-                        White = empty, dark = dense (like pencil on paper)
+        img           : PIL Image, mode='L' (opaque, black-on-white) or 'LA'
+                        (transparent, white ink alpha=density) if `transparent`
                         Row 0 = top of image = maximum v (up or north)
         u_min, u_max  : extent of the image in u direction (metres)
         v_min, v_max  : extent of the image in v direction (metres)
@@ -365,12 +377,27 @@ def generate_xray(
     else:
         acc_norm = accumulation
 
-    # Invert: dense = dark (0), empty = white (255)
     # Flip vertically: row 0 = bottom in numpy but we want row 0 = top in image
     # so that v (height or northing) increases upward when displayed
-    img_data = np.flipud(((1.0 - acc_norm) * 255).astype(np.uint8))
+    acc_norm = np.flipud(acc_norm)
 
-    img = Image.fromarray(img_data, mode="L")
+    if transparent:
+        # Same density value, reinterpreted as opacity instead of lightness --
+        # but the ink must be LIGHT (white), not black: the only reason to
+        # want a transparent PNG is dark-mode CAD viewing, and black ink at
+        # alpha=density would composite as black-on-dark = invisible exactly
+        # where it's densest. White ink (L=255), alpha=density (dense=opaque
+        # white, empty=alpha 0) is legible against a dark canvas; the black-
+        # ink/white-background convention stays for the opaque 'L' case below
+        # (print / light-background viewing).
+        alpha = (acc_norm * 255).astype(np.uint8)
+        img_data = np.full((*alpha.shape, 2), 255, dtype=np.uint8)
+        img_data[..., 1] = alpha
+        img = Image.fromarray(img_data, mode="LA")
+    else:
+        # Invert: dense = dark (0), empty = white (255)
+        img_data = ((1.0 - acc_norm) * 255).astype(np.uint8)
+        img = Image.fromarray(img_data, mode="L")
     return img, u_min, u_max, v_min, v_max
 
 
@@ -578,6 +605,7 @@ def generate_surface(
     auto_cell: bool = False,
     source: np.ndarray | None = None,
     point_size_overrides: dict[int, int] | None = None,
+    transparent: bool = False,
 ) -> tuple[Image.Image, float, float, float, float, float]:
     """
     Depth-buffer surface render: per pixel, keep the point with the highest w
@@ -637,9 +665,19 @@ def generate_surface(
                      default of `1`; an explicit non-`1` `point_size` bypasses
                      this entirely. The per-point footprint growth itself
                      (`_dilate_points`) is depth-aware -- see its docstring.
+        transparent : if True, output mode='RGBA' -- alpha=0 wherever a pixel
+                     has no point (the same mask that would otherwise paint
+                     it white), alpha=255 elsewhere. There is no blending at
+                     the empty/filled boundary (`_dilate_points`/the compose
+                     step below are a hard per-pixel choice, not a soft
+                     compositing result), so this is a lossless conversion,
+                     not an approximation -- a coverage gap still shows as a
+                     hard-edged transparent pinhole, just like it's a hard
+                     white pinhole today.
 
     Returns:
-        img        : PIL Image, mode='RGB', white background
+        img        : PIL Image, mode='RGB' (opaque, white background) or
+                     'RGBA' (transparent) if `transparent`
         u_min, u_max, v_min, v_max : image extents in metres
         cell_size  : the effective pixel size used (may be coarser if auto_cell)
     """
@@ -699,13 +737,24 @@ def generate_surface(
         )
         pix_depth, pix_rgb = _dilate_points(pix_depth, pix_rgb, point_size)
 
-    # Compose: white where still empty (no interior hole-fill, v0.18.0 --
-    # a coverage gap now stays a visible pinhole; see the docstring above).
-    buf = np.where((pix_depth > -np.inf)[:, :, None], pix_rgb, np.uint8(255))
+    has_point = pix_depth > -np.inf
+
+    if transparent:
+        # Alpha=0 where still empty instead of painting it white -- a hard
+        # mask, same as the RGB compose below, just carried as opacity
+        # instead of baked into the color (see the docstring above).
+        alpha = np.where(has_point, np.uint8(255), np.uint8(0))
+        buf = np.dstack([pix_rgb, alpha])
+        mode = "RGBA"
+    else:
+        # Compose: white where still empty (no interior hole-fill, v0.18.0 --
+        # a coverage gap now stays a visible pinhole; see the docstring above).
+        buf = np.where(has_point[:, :, None], pix_rgb, np.uint8(255))
+        mode = "RGB"
 
     # Flip vertically: row 0 = top of image = max v
     img_data = np.flipud(buf)
-    img = Image.fromarray(img_data.astype(np.uint8), mode="RGB")
+    img = Image.fromarray(img_data.astype(np.uint8), mode=mode)
     return img, u_min, u_max, v_min, v_max, cell_size
 
 
@@ -722,9 +771,12 @@ def overlay_section_cut(
     cut_half_width: float = 0.05,
     point_size: int = 3,
 ) -> Image.Image:
-    """Overlay thick black marks at points within cut_half_width of the section plane.
+    """Overlay thick marks at points within cut_half_width of the section plane.
 
     Creates a bold section-cut line effect for architectural cut sections.
+    Black on an opaque ('L'/'RGB') image (light-background convention); white
+    on a transparent ('LA'/'RGBA') image (dark-mode CAD viewing is the only
+    reason to have made it transparent, and a black mark would vanish there).
     """
     # Only points within cut_half_width of the plane are kept (chunked filter).
     u_c, v_c, _, _, _ = _project_filter(
@@ -746,11 +798,18 @@ def overlay_section_cut(
     uf_col = (unique_flat % n_cols).astype(np.int32)
 
     arr = np.array(img)
-    black = np.uint8(0) if img.mode == "L" else np.zeros(3, dtype=np.uint8)
+    # Black+opaque on 'L'/'RGB' (light-background convention); white+opaque
+    # on 'LA'/'RGBA' (dark-mode viewing -- see the docstring above).
+    mark = {
+        "L":    np.uint8(0),
+        "LA":   np.array([255, 255], dtype=np.uint8),
+        "RGB":  np.zeros(3, dtype=np.uint8),
+        "RGBA": np.array([255, 255, 255, 255], dtype=np.uint8),
+    }[img.mode]
     half = point_size // 2
     for dr in range(-half, half + 1):
         for dc in range(-half, half + 1):
             r = np.clip(uf_row + dr, 0, n_rows - 1)
             c = np.clip(uf_col + dc, 0, n_cols - 1)
-            arr[r, c] = black
+            arr[r, c] = mark
     return Image.fromarray(arr, img.mode)

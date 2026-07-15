@@ -10,11 +10,13 @@ output_dir  = "output"            # relative to this TOML file (default: "output
 cell_size   = 0.005               # metres per pixel, default 5 mm
 slab_depth  = 0.30                # metres, default 30 cm (facades/sections only)
 n_voxel_layers = 64               # accumulation depth resolution
+# transparent_background = true   # PNG alpha instead of white/opaque (dark-mode CAD viewing)
 
 # Optional: TechDraw print page per element (see freecad_macro.py). Omit
 # page_template entirely to skip page generation (default, fully backward compatible).
 # All fields below are edited via the GUI's File > Title block info dialog.
 page_template   = "template.svg"  # relative to this TOML; A3-landscape SVG w/ freecad:editable fields
+# page_template   = "<built-in>"  # or: use the ScanArc template shipped inside cloud2section itself
 project_code    = "MYH"           # 3-letter code; short Building BIM object label + plan-number prefix
 project_title   = "My House"      # title-block "Project name" field (independent of `name` above)
 building_name   = "My House"      # title-block "Building name" field
@@ -68,6 +70,7 @@ clouds   = ["photo"]   # render from only the sparse photogrammetry cloud
 
 import tomllib
 from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
 from typing import Optional
 
@@ -81,6 +84,23 @@ PLAN_TYPES = (
 # Print-page scale choices. First entry is the default. Drives both the
 # title-block "Scale" text and the DraftView's numeric Scale (1/N).
 SCALE_OPTIONS = ("1:100", "1:50")
+
+# Sentinel `page_template` value meaning "use the ScanArc title-block SVG
+# shipped inside cloud2section itself" instead of a project-local file path.
+# The template's `freecad:editable` field names (see freecad_macro.py's "What
+# ends up on the SVG template") are version-locked to this app's macro
+# generation code, so bundling it removes an entire class of "someone linked
+# a stale/wrong copy" bugs and needs no per-machine path-remap at all -- it
+# resolves fresh from whatever cloud2section version is currently installed,
+# every load. A project that wants a genuinely custom template still stores
+# a real (TOML-relative) path here, unaffected.
+BUILTIN_TEMPLATE_SENTINEL = "<built-in>"
+
+
+def bundled_template_path() -> Path:
+    """Absolute path to the ScanArc title-block SVG template shipped inside
+    the installed cloud2section package."""
+    return Path(str(resources.files("cloud2section") / "resources" / "ScanArc_Template_A3.svg"))
 
 # GUI dropdown presets (mm) for the project-wide `cell_size` (pixel size).
 # `cell_size` itself stays a free float in the TOML/dataclass -- these are
@@ -153,6 +173,7 @@ class Project:
     render_mode:    str = "xray"   # project-level default: "xray" or "surface"
     point_size:     int = 1        # project-level default pixels per point
     padding:        float = 0.0    # extra absolute margin (m); on top of the 10% proportional margin
+    transparent_background: bool = False   # PNG alpha instead of white/opaque (dark-mode CAD viewing)
     page_template:   Optional[Path] = None   # SVG TechDraw title-block template, resolved absolute
     project_code:    str = ""              # 3-letter code; short Building BIM object label
     project_street:  str = ""
@@ -400,7 +421,12 @@ def load_project(toml_path: Path) -> Project:
         render_mode=proj.get("render_mode", "xray"),
         point_size=int(proj.get("point_size", 1)),
         padding=float(proj.get("padding", 0.0)),
-        page_template=(base / proj["page_template"]).resolve() if proj.get("page_template") else None,
+        transparent_background=bool(proj.get("transparent_background", False)),
+        page_template=(
+            bundled_template_path() if proj.get("page_template") == BUILTIN_TEMPLATE_SENTINEL
+            else (base / proj["page_template"]).resolve() if proj.get("page_template")
+            else None
+        ),
         project_code=proj.get("project_code", ""),
         project_street=proj.get("project_street", ""),
         project_town=proj.get("project_town", ""),

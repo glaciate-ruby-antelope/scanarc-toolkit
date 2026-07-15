@@ -496,6 +496,7 @@ def _process_vertical(
     cloud_point_sizes: dict[str, int] | None = None,
     name_to_idx: dict[str, int] | None = None,
     file_stem: str | None = None,
+    transparent: bool = False,
 ) -> dict:
     """
     Generate section image for a vertical section (facade or cut).
@@ -535,6 +536,7 @@ def _process_vertical(
             auto_cell=True,
             source=source,
             point_size_overrides=overrides,
+            transparent=transparent,
         )
     else:
         img, u_min_m, u_max_m, v_min_m, v_max_m = generate_xray(
@@ -545,6 +547,7 @@ def _process_vertical(
             w_max=w_max,
             n_voxel_layers=n_voxel_layers,
             padding_m=padding_m,
+            transparent=transparent,
         )
 
     if apply_cut_overlay and cut_point_size > 0:
@@ -611,6 +614,7 @@ def _process_plan(
     source: np.ndarray | None = None,
     name_to_idx: dict[str, int] | None = None,
     file_stem: str | None = None,
+    transparent: bool = False,
 ) -> dict:
     """
     Generate section image for a horizontal plan section.
@@ -644,6 +648,7 @@ def _process_plan(
             auto_cell=True,
             source=source,
             point_size_overrides=overrides,
+            transparent=transparent,
         )
     else:
         img, u_min, u_max, v_min, v_max = generate_xray(
@@ -654,6 +659,7 @@ def _process_plan(
             w_max=plan.z_top,
             n_voxel_layers=n_voxel_layers,
             padding_m=padding_m,
+            transparent=transparent,
         )
 
     png_path = output_dir / f"{file_stem or plan.name}.png"
@@ -807,6 +813,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
                 clouds         = sec.clouds,
                 cloud_point_sizes = sec.cloud_point_sizes,
                 file_stem      = _numbered_stem(sec_type, sec.name),
+                transparent    = proj.transparent_background,
             )
             if sec_type == "section":
                 kw["apply_cut_overlay"] = True
@@ -830,6 +837,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
             padding_m      = proj.padding,
             clouds         = plan.clouds,
             file_stem      = _numbered_stem("plan", plan.name),
+            transparent    = proj.transparent_background,
         ), plan.name))
 
     # ── Resolve worker count ──────────────────────────────────────────────────

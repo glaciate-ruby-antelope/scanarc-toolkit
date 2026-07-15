@@ -10,7 +10,10 @@ v0.25.0 Annotations layer + plan-datum origin north symbol; the v0.26.0
 10 pt print text — DrawViewDraft FontSize 8→7.06, LineSpacing 4.2 added,
 3D tag_h 200→350; the v0.26.1 annotation-scale text fix — tag_h now the
 3.5 mm print em with an explicit ScaleMultiplier=scale-denominator, so a
-session's own annotation scale can no longer double-scale the letter tags).
+session's own annotation scale can no longer double-scale the letter tags;
+the v0.27.1 "10 Plans"/"20 Facades"/"30 Sections" folder-label prefixes, so
+FreeCAD's own alphabetically-sorted "Add to group" menu lists them in that
+order instead of Facades-Plans-Sections).
 """
 
 import json

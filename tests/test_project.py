@@ -3,7 +3,8 @@
 import pytest
 
 from cloud2section.project import (
-    PlanDef, Project, SectionDef, compute_drawing_numbers,
+    BUILTIN_TEMPLATE_SENTINEL, PlanDef, Project, SectionDef,
+    bundled_template_path, compute_drawing_numbers,
     compute_drawing_numbers_from_lists, load_project,
 )
 
@@ -44,6 +45,19 @@ z_bottom = -0.1
 z_top = 1.2
 clouds = ["lidar"]
 """
+
+
+def test_transparent_background_defaults_false(tmp_path):
+    _touch_cloud(tmp_path)
+    proj = load_project(_write(tmp_path, BASIC))
+    assert proj.transparent_background is False
+
+
+def test_transparent_background_parses_true(tmp_path):
+    _touch_cloud(tmp_path)
+    body = BASIC.replace('name = "Test"', 'name = "Test"\ntransparent_background = true')
+    proj = load_project(_write(tmp_path, body))
+    assert proj.transparent_background is True
 
 
 def test_load_basic_project(tmp_path):
@@ -292,6 +306,32 @@ def test_from_lists_matches_project_version():
         facades=[("f1", True), ("f2", False)],
         sections=[("s1", True)],
     ) == compute_drawing_numbers(proj)
+
+
+# ── page_template / built-in template sentinel ──────────────────────────────
+
+def test_page_template_unset_stays_none(tmp_path):
+    _touch_cloud(tmp_path)
+    proj = load_project(_write(tmp_path, BASIC))
+    assert proj.page_template is None
+
+
+def test_page_template_explicit_path_resolves_relative_to_toml(tmp_path):
+    _touch_cloud(tmp_path)
+    (tmp_path / "tpl.svg").write_text("<svg/>", encoding="utf-8")
+    body = BASIC.replace('name = "Test"', 'name = "Test"\npage_template = "tpl.svg"')
+    proj = load_project(_write(tmp_path, body))
+    assert proj.page_template == (tmp_path / "tpl.svg").resolve()
+
+
+def test_page_template_builtin_sentinel_resolves_to_bundled_resource(tmp_path):
+    _touch_cloud(tmp_path)
+    body = BASIC.replace(
+        'name = "Test"', f'name = "Test"\npage_template = "{BUILTIN_TEMPLATE_SENTINEL}"'
+    )
+    proj = load_project(_write(tmp_path, body))
+    assert proj.page_template == bundled_template_path()
+    assert proj.page_template.is_file()
 
 
 # ── LV95 origin / elevation / north fields ──────────────────────────────────

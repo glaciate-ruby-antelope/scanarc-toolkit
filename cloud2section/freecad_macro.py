@@ -76,11 +76,28 @@ from .template_svg import derive_page_templates
 Image.MAX_IMAGE_PIXELS = None
 
 # FreeCAD's Image workbench loads via the same Qt image machinery as QCAD/
-# LibreCAD (see dxf_export._CAD_DECODE_BUDGET) and hits the same ~128 MB
+# LibreCAD (see dxf_export._CAD_DECODE_BUDGET) and hits a similar ~128 MB
 # decoded-image allocation ceiling -- an oversized ImagePlane silently shows
-# as a blank/white rectangle instead of erroring, which is what motivated
-# this budget in the first place. Stay safely under it.
+# as a blank/white rectangle instead of erroring. Stay safely under it.
 _CAD_DECODE_BUDGET = 96 * 1024 * 1024
+
+# Image::ImagePlane is ALSO GPU-textured (Coin3D/OpenInventor SoTexture2),
+# which the byte budget above cannot fully cover -- a real project (v0.26.2)
+# showed two greyscale ("L" mode, 1 byte/px) plan renders at ~74 Mpx and
+# ~80 Mpx (71-76 MB, comfortably under the byte budget) coming back as
+# blank/white rectangles, while four other greyscale renders at 53-62 Mpx
+# displayed fine: a clean split consistent with a **pixel-area** cap around
+# 8192x8192 (a common `GL_MAX_TEXTURE_SIZE`), independent of color mode/
+# bytes-per-pixel -- greyscale packs 4x the pixels of RGB into the same byte
+# count, so it can sail past the byte budget while still exceeding the real
+# GPU texture limit. This pixel check is ADDITIVE to the byte check above,
+# not a replacement for it: every discriminating sample was greyscale (no RGB
+# image was ever observed working un-downsampled above this pixel count, so a
+# texture-area ceiling for RGB specifically remains unverified, and the byte
+# budget already downsamples RGB well before this pixel count in practice) --
+# an oversized image trips either rule. Stay safely under the empirical
+# greyscale boundary.
+_CAD_TEXTURE_PIXEL_BUDGET = 8000 * 8000
 
 # Print scale for every TechDraw page comes from proj.scale (one of
 # project.SCALE_OPTIONS, GUI: Title Block info > Scale) -- fixed per project,
@@ -349,13 +366,14 @@ def _scale_denominator(scale: str) -> int:
 def _decoded_bytes(size: tuple[int, int], mode: str) -> int:
     """Estimate the decoded in-memory size FreeCAD's image loader will allocate."""
     w, h = size
-    return w * h * (1 if mode in ("L", "1") else 4)
+    bpp = {"L": 1, "1": 1, "LA": 2}.get(mode, 4)  # else RGB/RGBA/P etc.: 4
+    return w * h * bpp
 
 
 def _prepare_image(filepath: str, warnings: list[str], owner: str) -> str:
     """Path the macro should reference for this image.
 
-    Returns `filepath` unchanged when it fits the decode budget, or is
+    Returns `filepath` unchanged when it fits both budgets below, or is
     missing/unreadable (`_upsert_plane` already reports that case at macro-
     execution time, so nothing changes here). Otherwise writes (or reuses) a
     downsampled `<stem>_fcview.png` sidecar next to it and returns that path
@@ -368,18 +386,22 @@ def _prepare_image(filepath: str, warnings: list[str], owner: str) -> str:
             size, mode = im.size, im.mode
     except OSError:
         return filepath
-    if _decoded_bytes(size, mode) <= _CAD_DECODE_BUDGET:
+    w, h = size
+    px = w * h
+    byte_scale = min(1.0, (_CAD_DECODE_BUDGET / _decoded_bytes(size, mode)) ** 0.5)
+    px_scale = min(1.0, (_CAD_TEXTURE_PIXEL_BUDGET / px) ** 0.5)
+    scale = min(byte_scale, px_scale)
+    if scale >= 1.0:
         return filepath
-    scale = (_CAD_DECODE_BUDGET / _decoded_bytes(size, mode)) ** 0.5
-    new_size = (max(1, int(size[0] * scale)), max(1, int(size[1] * scale)))
+    new_size = (max(1, int(w * scale)), max(1, int(h * scale)))
     sidecar = src.with_name(src.stem + "_fcview.png")
     if not sidecar.is_file() or sidecar.stat().st_mtime < src.stat().st_mtime:
         with Image.open(src) as im:
             im.resize(new_size, Image.Resampling.LANCZOS).save(sidecar)
     warnings.append(
-        f"{owner}: {src.name} ({size[0]}x{size[1]}) exceeds what FreeCAD's "
-        f"Image workbench can reliably display — macro references a "
-        f"downsampled copy {sidecar.name} ({new_size[0]}x{new_size[1]}); the "
+        f"{owner}: {src.name} ({w}x{h}) exceeds what FreeCAD's Image "
+        f"workbench can reliably display — macro references a downsampled "
+        f"copy {sidecar.name} ({new_size[0]}x{new_size[1]}); the "
         "full-resolution PNG is unchanged."
     )
     return str(sidecar)
@@ -1128,10 +1150,14 @@ def render_macro(
 
     # Plans / Facades / Sections groups under the Building; each Level (one per
     # image) is filed under the group matching its type. Only emit folders present.
+    # Labels carry a "10"/"20"/"30" prefix (mirroring the 100/200/300 per-
+    # element drawing-number ranges) purely so they sort Plans-Facades-
+    # Sections in FreeCAD's own alphabetically-sorted "Add to group"
+    # menu/dropdown -- plain names would sort Facades-Plans-Sections instead.
     _FOLDERS = {
-        "plan":    ("FolderPlans",    "Plans",    "_folder_plans"),
-        "facade":  ("FolderFacades",  "Facades",  "_folder_facades"),
-        "section": ("FolderSections", "Sections", "_folder_sections"),
+        "plan":    ("FolderPlans",    "10 Plans",    "_folder_plans"),
+        "facade":  ("FolderFacades",  "20 Facades",  "_folder_facades"),
+        "section": ("FolderSections", "30 Sections", "_folder_sections"),
     }
     present_types = {el.kind for el in layout.elements}
     lines.append("# ── Type groups under the Building (Plans / Facades / Sections)")
@@ -1223,7 +1249,7 @@ def render_macro(
                 "PlanNr":         plan_nr,
             }
             lines.append(
-                f"_toprint = _upsert_group({repr(toprint_name)}, {repr(el.name + ' To print')})"
+                f"_toprint = _upsert_group({repr(toprint_name)}, {repr(level_label + ' To print')})"
             )
             lines.append("_nest(_level, _toprint)")
             if el.kind == "plan":

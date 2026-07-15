@@ -557,9 +557,9 @@ _layer_grey = _upsert_layer('Line-grey', (0.752941, 0.752941, 0.752941), 2.0, 'S
 _layer_annotations = _upsert_layer('Annotations', (0.0, 0.0, 0.0), 2.0, 'Solid')
 
 # ── Type groups under the Building (Plans / Facades / Sections)
-_folder_facades = _upsert_group('FolderFacades', 'Facades')
+_folder_facades = _upsert_group('FolderFacades', '20 Facades')
 _nest(_building, _folder_facades)
-_folder_sections = _upsert_group('FolderSections', 'Sections')
+_folder_sections = _upsert_group('FolderSections', '30 Sections')
 _nest(_building, _folder_sections)
 
 # ── sud

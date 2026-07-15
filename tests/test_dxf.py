@@ -12,11 +12,21 @@ from PIL import Image
 import cloud2section.dxf_export as dxf_export
 from cloud2section.cli import main as cli_main
 from cloud2section.dxf_export import (
-    write_dxf, write_dxf_split, _sanitize_layer, _layer_names,
+    write_dxf, write_dxf_split, _sanitize_layer, _layer_names, _decoded_bytes,
 )
 from cloud2section.layout import load_layout
 
 DATA = Path(__file__).parent / "data"
+
+
+def test_decoded_bytes_by_mode():
+    # LA (transparent xray) is 2 bytes/px, distinct from L's 1 and RGB/RGBA's 4 --
+    # a bug here would under- or over-estimate the CAD decode budget for
+    # transparent renders specifically.
+    assert _decoded_bytes((10, 10), "L") == 100
+    assert _decoded_bytes((10, 10), "LA") == 200
+    assert _decoded_bytes((10, 10), "RGB") == 400
+    assert _decoded_bytes((10, 10), "RGBA") == 400
 
 
 @pytest.fixture
@@ -60,6 +70,18 @@ def test_dxf_structure(project_dir):
     # 4 datum-cross lines per element + 1 section line per vertical + 1 Z0
     assert len(lines) == 4 * 4 + 2 + 1
     assert len(points) == 2 * 4                # datum centre snap points
+
+
+def test_dxf_accepts_transparent_la_mode_png(project_dir):
+    """A transparent_background project renders 'LA' (xray) / 'RGBA'
+    (surface) PNGs instead of 'L'/'RGB' -- write_dxf must handle those
+    without crashing, same as any other image."""
+    png = project_dir / "sections" / "nord.png"
+    Image.new("LA", (4, 3), (255, 128)).save(png)
+    dxf_path, warnings = _write(project_dir)
+    assert warnings == []
+    doc = ezdxf.readfile(dxf_path)
+    assert len(doc.modelspace().query("IMAGE")) == 4
 
 
 def test_dxf_image_placement_and_relative_path(project_dir):

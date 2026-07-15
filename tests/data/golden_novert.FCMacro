@@ -557,7 +557,7 @@ _layer_grey = _upsert_layer('Line-grey', (0.752941, 0.752941, 0.752941), 2.0, 'S
 _layer_annotations = _upsert_layer('Annotations', (0.0, 0.0, 0.0), 2.0, 'Solid')
 
 # ── Type groups under the Building (Plans / Facades / Sections)
-_folder_plans = _upsert_group('FolderPlans', 'Plans')
+_folder_plans = _upsert_group('FolderPlans', '10 Plans')
 _nest(_building, _folder_plans)
 
 # ── Slab OG

@@ -63,6 +63,21 @@ def test_xray_slab_side_convention():
         )
 
 
+def test_xray_transparent_mode_uses_density_as_alpha():
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    img, *_ = generate_xray(
+        _wall_cloud(), origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0, transparent=True,
+    )
+    assert img.mode == "LA"
+    arr = np.asarray(img)
+    # White ink, not black: dark-mode CAD viewing is the only reason to want
+    # transparency, and black ink would vanish against a dark canvas.
+    assert (arr[..., 0] == 255).all()
+    assert arr[..., 1].max() > 0         # wall pixels are opaque...
+    assert arr[..., 1].min() == 0        # ...margins are fully transparent
+
+
 def test_surface_renders_rgb_and_reports_cell_size():
     origin, u_hat, v_hat, n_hat, _ = _plane()
     cloud = _wall_cloud()
@@ -77,6 +92,22 @@ def test_surface_renders_rgb_and_reports_cell_size():
     # Wall colour must appear; the margin stays white.
     assert (arr == 200).all(axis=2).any()
     assert (arr == 255).all(axis=2).any()
+
+
+def test_surface_transparent_mode_masks_empty_pixels():
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud()
+    colors = np.full((len(cloud), 3), 200, dtype=np.uint8)
+    img, *_ = generate_surface(
+        cloud, colors, origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0, transparent=True,
+    )
+    assert img.mode == "RGBA"
+    arr = np.asarray(img)
+    wall_mask = (arr[..., :3] == 200).all(axis=2)
+    assert wall_mask.any()
+    assert (arr[..., 3][wall_mask] == 255).all()      # wall pixels opaque
+    assert (arr[..., 3][~wall_mask] == 0).all()        # margin fully transparent
 
 
 def test_surface_depth_buffer_keeps_frontmost():
@@ -245,6 +276,26 @@ def test_overlay_section_cut_marks_plane_points():
         u_min, v_min, cell_size=0.05,
     )
     assert (np.asarray(out) == 0).any()          # bold black cut pixels
+
+
+def test_overlay_section_cut_stays_opaque_on_transparent_image():
+    """A cut mark must force full opacity (not just add density) -- an
+    overlay that only nudges alpha up would be an easy-to-miss regression."""
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud()
+    img, u_min, _, v_min, _ = generate_xray(
+        cloud, origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0, transparent=True,
+    )
+    before = np.asarray(img)
+    out = overlay_section_cut(
+        img, cloud, origin, u_hat, v_hat, n_hat,
+        u_min, v_min, cell_size=0.05,
+    )
+    after = np.asarray(out)
+    assert (after[..., 0] == 255).all()          # white ink, unaffected by the mark
+    forced_opaque = (before[..., 1] < 255) & (after[..., 1] == 255)
+    assert forced_opaque.any()
 
 
 def test_top_and_side_views_smoke():

@@ -1,7 +1,9 @@
-"""FreeCAD macro export: oversized-image decode-budget sidecar (mirrors the
-DXF `_dxfview.png` protection in tests/test_dxf.py, same root cause -- Qt's
-~128 MB decoded-image allocation ceiling, which FreeCAD's own Image workbench
-shares)."""
+"""FreeCAD macro export: oversized-image sidecar, gated on TWO budgets (an
+image trips either one). The byte budget parallels the DXF `_dxfview.png`
+protection in tests/test_dxf.py (both hit a decoded-byte ceiling). The pixel
+budget is FreeCAD-specific: `Image::ImagePlane` is GPU-textured and hits a
+pixel-*area* ceiling the byte budget alone can't catch for greyscale images
+(see `_CAD_TEXTURE_PIXEL_BUDGET`'s docstring in freecad_macro.py)."""
 
 import json
 from pathlib import Path
@@ -13,10 +15,19 @@ from PIL import Image
 import cloud2section.freecad_macro as freecad_macro
 from cloud2section.freecad_macro import (
     generate_macro, render_macro, _split_postal_city, _section_letter,
+    _decoded_bytes,
 )
 from cloud2section.layout import compute_layout, load_layout
 
 DATA = Path(__file__).parent / "data"
+
+
+def test_decoded_bytes_by_mode():
+    # LA (transparent xray) is 2 bytes/px, distinct from L's 1 and RGB/RGBA's 4.
+    assert _decoded_bytes((10, 10), "L") == 100
+    assert _decoded_bytes((10, 10), "LA") == 200
+    assert _decoded_bytes((10, 10), "RGB") == 400
+    assert _decoded_bytes((10, 10), "RGBA") == 400
 
 
 def _elem(name: str, include_layout: bool = True) -> SimpleNamespace:
@@ -72,7 +83,7 @@ def test_image_within_budget_is_referenced_unchanged(project_dir):
 
 def test_oversized_image_gets_fcview_sidecar(project_dir, monkeypatch):
     # Shrink the budget so the tiny 4x3 test PNG counts as oversized.
-    monkeypatch.setattr(freecad_macro, "_CAD_DECODE_BUDGET", 8)  # bytes
+    monkeypatch.setattr(freecad_macro, "_CAD_TEXTURE_PIXEL_BUDGET", 8)  # px
     out = project_dir / "out.FCMacro"
     warnings = generate_macro(project_dir / "sections" / "sections.json", out)
     assert any("_fcview" in w for w in warnings)
@@ -91,8 +102,19 @@ def test_oversized_image_gets_fcview_sidecar(project_dir, monkeypatch):
         assert im.size == (4, 3)
 
 
+def test_oversized_by_bytes_alone_gets_fcview_sidecar(project_dir, monkeypatch):
+    """A big RGB image can trip the byte budget while staying well under the
+    pixel budget (this is real: 200x200 px RGB is only 40000 px but 160000
+    decoded bytes) -- the two checks are additive, not either/or."""
+    monkeypatch.setattr(freecad_macro, "_CAD_DECODE_BUDGET", 8)  # bytes
+    out = project_dir / "out.FCMacro"
+    warnings = generate_macro(project_dir / "sections" / "sections.json", out)
+    assert any("_fcview" in w for w in warnings)
+    assert (project_dir / "sections" / "nord_fcview.png").is_file()
+
+
 def test_sidecar_reused_when_fresh(project_dir, monkeypatch):
-    monkeypatch.setattr(freecad_macro, "_CAD_DECODE_BUDGET", 8)
+    monkeypatch.setattr(freecad_macro, "_CAD_TEXTURE_PIXEL_BUDGET", 8)
     out = project_dir / "out.FCMacro"
     generate_macro(project_dir / "sections" / "sections.json", out)
     sidecar = project_dir / "sections" / "nord_fcview.png"
@@ -107,7 +129,7 @@ def test_missing_image_file_is_left_unchanged(project_dir, monkeypatch):
     already reports that case at macro-execution time; nothing should change
     here (no crash, no spurious warning, original path preserved) even though
     the (tiny) decode budget makes every other image in the fixture oversized."""
-    monkeypatch.setattr(freecad_macro, "_CAD_DECODE_BUDGET", 8)
+    monkeypatch.setattr(freecad_macro, "_CAD_TEXTURE_PIXEL_BUDGET", 8)
     (project_dir / "sections" / "nord.png").unlink()
     out = project_dir / "out.FCMacro"
     warnings = generate_macro(project_dir / "sections" / "sections.json", out)
@@ -166,7 +188,9 @@ def test_proj_with_page_template_emits_page_and_toprint_group(project_dir):
     # A To-print group (inside the Level) + a page + a live print view per
     # element. The page (and only the page) is filed into the shared "Layout"
     # group, not the Level. No more tracing-guide rectangle (removed).
-    assert "_toprint = _upsert_group('nordToPrint', 'nord To print')" in text
+    # "200" is nord's drawing number (facades start at 200) -- the To-print
+    # group's label carries it, same as the Level label, so both agree.
+    assert "_toprint = _upsert_group('nordToPrint', '200 nord To print')" in text
     assert "_nest(_level, _toprint)" in text
     assert "_nest(_layout, _page)" in text
     assert "_nest(_level, _page)" not in text
@@ -719,14 +743,14 @@ def test_generate_macro_derives_variants_from_real_template(project_dir):
     """End-to-end: generate_macro derives the two variant SVGs into the
     sections folder and the pages reference them instead of the source."""
     real_template = (Path(__file__).parent.parent
-                     / "Templates" / "ScanArc Template-Layout_A3.svg")
+                     / "cloud2section" / "resources" / "ScanArc_Template_A3.svg")
     proj = _fake_proj(page_template=real_template, north_deg=20.0)
     out = project_dir / "out.FCMacro"
     warnings = generate_macro(project_dir / "sections" / "sections.json", out,
                               proj=proj)
     assert warnings == []
-    plan_svg = project_dir / "sections" / "ScanArc Template-Layout_A3_plan.svg"
-    elev_svg = project_dir / "sections" / "ScanArc Template-Layout_A3_elev.svg"
+    plan_svg = project_dir / "sections" / "ScanArc_Template_A3_plan.svg"
+    elev_svg = project_dir / "sections" / "ScanArc_Template_A3_elev.svg"
     assert plan_svg.is_file() and elev_svg.is_file()
     text = out.read_text(encoding="utf-8")
     assert repr(str(plan_svg)) in text

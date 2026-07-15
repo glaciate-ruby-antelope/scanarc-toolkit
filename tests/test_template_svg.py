@@ -11,7 +11,7 @@ import pytest
 from cloud2section.template_svg import derive_page_templates
 
 TEMPLATE = (Path(__file__).parent.parent
-            / "Templates" / "ScanArc Template-Layout_A3.svg")
+            / "cloud2section" / "resources" / "ScanArc_Template_A3.svg")
 
 
 @pytest.fixture
@@ -22,8 +22,8 @@ def variants(tmp_path):
 
 
 def test_output_paths_and_names(variants, tmp_path):
-    assert variants["plan"] == tmp_path / "ScanArc Template-Layout_A3_plan.svg"
-    assert variants["other"] == tmp_path / "ScanArc Template-Layout_A3_elev.svg"
+    assert variants["plan"] == tmp_path / "ScanArc_Template_A3_plan.svg"
+    assert variants["other"] == tmp_path / "ScanArc_Template_A3_elev.svg"
     assert variants["plan"].is_file() and variants["other"].is_file()
 
 

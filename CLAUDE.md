@@ -44,13 +44,15 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── dxf_export.py    DXF emitter (ezdxf; combined sheet + per-element split)
 │   ├── ifc_export.py    IFC4 emitter (ifcopenshell; storey per element)
 │   ├── gui.py           PyQt6 main window, TOML I/O, cloud loader thread
-│   └── canvas.py        QGraphicsView canvases + interactive items
+│   ├── canvas.py        QGraphicsView canvases + interactive items
+│   ├── freecad_macros.py bundled ScanArc utility macro install (Window menu)
+│   └── resources/       bundled title-block SVG + utility .FCMacro files (package data;
+│                          single source of truth — see "Exports"/"Print pages" below)
 ├── tests/              ← pytest suite (geometry/projection/project/CLI helpers/GUI TOML I/O/
 │   │                     layout goldens/DXF readback/exports/GUI export+queue)
 │   └── data/           ← layout fixtures + golden .FCMacro files (see test_layout.py)
 ├── example/
 │   └── example_project.toml
-├── Templates/           ← ScanArc A3-landscape TechDraw template (see "Print pages" below)
 └── TestProject/        ← live test project (not committed)
 ```
 
@@ -329,6 +331,122 @@ size column is hidden while the element's render mode is xray
 whole group hides when neither column has anything to show. Unchecking a
 cloud disables (greys) its point-size field without clearing a stored value.
 
+### Transparent PNGs for dark-mode CAD viewing (`transparent_background`, v0.27.0)
+
+`[project] transparent_background = true` (default `false`, project-level
+only, no per-element override, no GUI control yet — TOML-only, same category
+as `padding`) makes every render carry a genuine alpha channel instead of an
+opaque white/colour background — for viewing in a CAD application's dark
+theme, where an opaque white PNG shows up as a stark white box.
+
+**No blending/anti-aliasing anywhere in this rasterizer** was the key fact
+that made this safe to add: every render is a hard per-pixel choice (xray:
+one continuous density value per pixel; surface: one winner point or nothing,
+`np.where`) — never a compositing result blended against an assumed white
+canvas. So converting to alpha is a lossless reinterpretation of the same
+data, not an approximation; there is no "antialiased edge fringe" failure
+mode to worry about.
+
+- **`generate_xray(..., transparent=True)`** → mode `'LA'`. The same density
+  value normally inverted into greyscale lightness becomes the alpha channel
+  instead (dense=opaque, empty=alpha 0) — but the ink is **white** (`L=255`),
+  not black. This is not arbitrary: the only reason to want a transparent
+  render is dark-mode viewing, and black ink at alpha=density would
+  composite as black-on-dark exactly where it's densest — invisible. Opaque
+  (`transparent=False`) renders keep the original black-ink/white-background
+  convention, for light-background/print viewing.
+- **`generate_surface(..., transparent=True)`** → mode `'RGBA'`. Real
+  captured point colours are untouched (nothing to "invert" here — a photo's
+  colour is correct on any background); only the "still empty" fallback
+  (previously painted white) becomes alpha=0. Hard mask, zero fringe, same
+  reasoning as above.
+- **`overlay_section_cut`** mirrors the same white-on-transparent /
+  black-on-opaque split (a `mode → colour` lookup table), so the bold cut
+  mark stays visible against either background instead of vanishing into a
+  dark canvas.
+- **`freecad_macro.py`/`dxf_export.py`'s `_decoded_bytes()`** (the CAD
+  byte-decode budget, see "Exports" below) needed a real `"LA": 2` bytes/px
+  case — before this it fell into the generic 4-bytes/px bucket, which is
+  *safe* (over-conservative) but wrong, since `LA` is genuinely 2 bytes/px
+  like a mode-correct estimate should be.
+
+**A single white-ink render works on either background, via FreeCAD's own
+Shape Appearance colour** — confirmed empirically: `Image::ImagePlane`'s
+texture is modulated by the object's Diffuse/Ambient/Specular/Emissive
+colour (a GL_MODULATE-style multiply against the PNG's RGB, alpha
+untouched), so setting those to black re-tints a white-ink image to black
+live, no re-render needed. This is exactly what `ScanArcLightDark` (below)
+automates — the reason `transparent_background` only ever needs to bake in
+**one** ink colour (white) rather than generating both light and dark
+variants per element.
+
+## Bundled ScanArc FreeCAD utility macros (`freecad_macros.py`, v0.27.0)
+
+Three **standalone** utility macros — fixed scripts a user runs from
+FreeCAD's own Macro menu against an already-built document, as opposed to
+`freecad_macro.py`'s per-project generated `.FCMacro` — are shipped *inside*
+the cloud2section package itself (`cloud2section/resources/*.FCMacro`,
+`[tool.setuptools.package-data]` in `pyproject.toml`; confirmed present in a
+real built wheel, not just the editable dev install — same bundling pattern
+as the built-in SVG title-block template, see "Built-in template" above):
+
+- **`ScanArcExportPDF.FCMacro`** — combine every TechDraw page in the active
+  document into one ordered PDF (was `Templates/ExportAllPagesPDF.FCMacro`).
+- **`ScanArcExportDXF.FCMacro`** — export each element's hand-traced content
+  to its own DXF (was `Templates/ExportFloorDXF.FCMacro`).
+- **`ScanArcLightDark.FCMacro`** (new) — flips BOTH transparent xray
+  renders AND the user's own traced linework layers between light/dark
+  ink in one action, since both have the identical invisibility problem on
+  the "wrong" background:
+  - **Images**: every `Image::ImagePlane` whose source PNG is genuinely
+    monochrome + has an alpha channel (i.e. a `transparent_background` xray
+    render — checked via `QImage.allGray()` + `hasAlphaChannel()`, so
+    real-colour surface-mode facade photos are left alone) gets its Shape
+    Appearance (Diffuse/Ambient/Specular/Emissive) set to black or white.
+  - **Layers**: the standard `Draft::Layer` set `freecad_macro.py` creates
+    (`_STANDARD_LAYERS`: Datum, Line-dashed, Line-thin, Line-thick,
+    Line-grey, Annotations) starts out black (Line-grey at `#C0C0C0`) — just
+    as invisible on a dark canvas as the image ink would be. **`LineColor`/
+    `ShapeColor`/`OverrideLineColorChildren` are `ViewObject` properties on a
+    Draft::Layer, not Data properties** (confirmed via FreeCAD's own Python
+    console against a real generated document — an assumption here would
+    have been wrong, since `obj.LineColor` doesn't exist at all; it's
+    `obj.ViewObject.LineColor`), and `LineColor` is a 4-tuple `(r, g, b, a)`,
+    not 3. The macro matches each layer's *current* `ViewObject.LineColor`/
+    `ShapeColor` against known theme-ink pairs (black↔white, `#C0C0C0`↔
+    `#404040` for Line-grey) and only flips a match — a layer the user
+    deliberately gave a custom color (e.g. a red "Fill-concrete" layer) is
+    left alone, same "don't touch what was never ours" principle as the
+    image side. Also sets `ViewObject.OverrideLineColorChildren`/
+    `OverrideShapeAppearanceChildren` (if present on that FreeCAD version)
+    so the change actually reaches geometry already filed into the layer,
+    not just newly drawn content.
+
+  Explicit user choice ("light background" / "dark background" buttons),
+  not automatic theme detection — FreeCAD theme-detection APIs aren't stable
+  enough across versions to trust blindly, and a wrong silent guess
+  (invisible linework) is worse than one click.
+
+`cloud2section/resources/*.FCMacro` is the only copy of each macro on disk —
+the old `Templates/` folder (originally symlinks into these same files) was
+removed as redundant once the macros were bundled into the package and
+reachable via Window → Install ScanArc Macros to FreeCAD.
+
+**Installing into FreeCAD**: `freecad_macros.find_freecad_macro_dir()` does
+NOT guess FreeCAD's macro directory path (it's version-specific and differs
+between a native install and the Flatpak — e.g. Flatpak's own data dir is
+`~/.var/app/org.freecad.FreeCAD/data/FreeCAD/v1-1/Macro`, where the `v1-1`
+segment changes every FreeCAD release and would silently break a hardcoded
+guess). Instead it shells out to `freecadcmd -c "import FreeCAD; print(FreeCAD.getUserMacroDir(True))"`
+— fast, no GUI/display needed — trying a native `freecadcmd` on PATH first,
+then `flatpak run --command=freecadcmd org.freecad.FreeCAD`. `install_macros(dir)`
+copies all three into that directory, overwriting any existing copy (safe to
+re-run any time; always syncs to whatever version shipped with the current
+cloud2section install). **GUI**: Window > Install ScanArc Macros to FreeCAD
+(`MainWindow._install_freecad_macros`) wires this up with status-bar +
+message-box feedback; a missing FreeCAD install or a write failure reports
+clearly rather than silently doing nothing.
+
 ## Recommended project folder layout
 
 ```
@@ -380,14 +498,19 @@ datum set.
 ```
 Site
  └ Building (<project name>)
-    ├ Plans      (group, FolderPlans)    → one Level per plan
-    ├ Facades    (group, FolderFacades)  → one Level per facade
-    ├ Sections   (group, FolderSections) → one Level per section
-    └ Layout     (group)                 → one Page per printed element
+    ├ 10 Plans      (group, FolderPlans)    → one Level per plan
+    ├ 20 Facades    (group, FolderFacades)  → one Level per facade
+    ├ 30 Sections   (group, FolderSections) → one Level per section
+    └ Layout        (group)                 → one Page per printed element
 ```
 
-`Plans`/`Facades`/`Sections` are plain `App::DocumentObjectGroup`s (emitted
-only for types present). `Layout` (only emitted when `page_template` is set)
+`10 Plans`/`20 Facades`/`30 Sections` (v0.27.1: the `"10"`/`"20"`/`"30"`
+prefix is new — mirrors the 100/200/300 per-element drawing-number ranges,
+and exists purely so FreeCAD's own alphabetically-sorted "Add to group"
+menu/dropdown lists them in that order instead of Facades-Plans-Sections)
+are plain `App::DocumentObjectGroup`s (emitted only for types present;
+`_FOLDERS` in `freecad_macro.py`). `Layout` (only emitted when
+`page_template` is set)
 holds every element's `<name> Page` (see "Pages live in a shared Layout group"
 below) and is filed under `Building` **last**, so it always sits at the bottom.
 Each **element** (plan, facade or section) is an **Arch Level**
@@ -556,13 +679,22 @@ by `freecad_macro` for back-compat. Three emitters consume a `Layout`:
   paths are deliberately nonexistent, matching how `_prepare_image` passes
   that case through unchanged. Regenerate goldens ONLY for a deliberate,
   reviewed macro-template/layout change — never to make a refactor pass.
-  **Decode budget:** FreeCAD's own `Image::ImagePlane` loads through the same
-  Qt image machinery as QCAD/LibreCAD and hits the identical ~128 MB
-  decoded-image ceiling — an oversized image doesn't error, it silently
-  renders as a **blank/white rectangle**. `_prepare_image` (module-local,
-  `_CAD_DECODE_BUDGET = 96 MB`, deliberately duplicated from `dxf_export.py`'s
-  own copy) writes a downsampled `<name>_fcview.png` sidecar (mtime-cached)
-  when oversized, and the macro references that instead; the full-resolution
+  **Decode budget:** `Image::ImagePlane` is **GPU-textured**
+  (Coin3D/OpenInventor `SoTexture2`) — a fundamentally different pipeline
+  from `dxf_export`'s QCAD/LibreCAD consumer, which rasterizes via plain
+  QPainter/QImage. **Do not assume they share a ceiling** — an earlier version
+  did (byte-based, copied from `dxf_export._CAD_DECODE_BUDGET`) and it under-
+  protected greyscale renders: real project data (v0.26.2) showed two
+  greyscale ("L" mode, 1 byte/px) plan renders at ~74 Mpx and ~80 Mpx coming
+  back as blank/white rectangles in FreeCAD while four other renders — both
+  RGB and greyscale, 53–62 Mpx — displayed fine, a clean split at ~8192×8192
+  px (a common `GL_MAX_TEXTURE_SIZE`) independent of color mode/bytes-per-
+  pixel. A byte budget alone can't catch this: greyscale packs 4× the pixels
+  of RGB into the same byte count, so it can sail past the real GPU limit
+  while still measuring "safe" in bytes. `_prepare_image` (module-local,
+  `_CAD_TEXTURE_PIXEL_BUDGET = 8000×8000 px`) now gates on total pixel count
+  instead, and writes a downsampled `<name>_fcview.png` sidecar (mtime-cached)
+  when oversized, the macro referencing that instead; the full-resolution
   PNG is untouched. `generate_macro`/`render_macro` return sidecar warnings
   (`list[str]`), printed by both `cli.py` call sites (`run`, `export macro`)
   as `[WARNING] …` to stderr. A missing/unreadable source PNG is left
@@ -637,14 +769,16 @@ are one-shot snapshots — re-export after changes.
 Every element (plan, facade, section) can additionally get its own
 **TechDraw page** in the generated macro, bound to an A3-landscape SVG
 title-block template with its editable text fields filled in — the
-company's own `Templates/ScanArc Template-Layout_A3.svg` is the reference
-template. This is opt-in and fully backward compatible: a project that
+company's own `cloud2section/resources/ScanArc_Template_A3.svg` is the
+reference template, bundled into the package itself (see "Built-in template"
+below). This is opt-in and fully backward compatible: a project that
 doesn't set `page_template` gets byte-identical per-element macro output to
 before this feature existed.
 
 **TOML fields** (all optional, all under `[project]`; see the schema above):
-`page_template` (path to the SVG template, relative to the TOML — its
-presence is what turns page generation on at all), `project_code` (3-letter
+`page_template` (path to the SVG template, relative to the TOML, **or** the
+sentinel `"<built-in>"` — its presence is what turns page generation on at
+all), `project_code` (3-letter
 code; short Building BIM object label + first field of the composite
 drawing-number text), `project_title`, `building_name`, `project_street`,
 `project_town`, `owner_name`, `owner_address1`, `owner_address2`, `plan_type`
@@ -660,6 +794,26 @@ gets a page at all; `page_template` alone is not sufficient. **Upgrading an
 existing project that already had `page_template` set generates zero pages**
 until `include_layout` is explicitly checked per element (GUI: "Include
 layout" checkbox in each Facade/Section/Plan's props panel).
+
+**Built-in template (`page_template = "<built-in>"`, v0.26.2).** The ScanArc
+title-block SVG is shipped inside the package itself
+(`cloud2section/resources/ScanArc_Template_A3.svg`, packaged via
+`[tool.setuptools.package-data]` in `pyproject.toml` — confirmed present in a
+real built wheel, not just the editable dev install) — a project doesn't
+have to link an external file at all. `project.BUILTIN_TEMPLATE_SENTINEL` is the literal
+string `"<built-in>"`; `load_project` special-cases it to
+`project.bundled_template_path()` (via `importlib.resources`) instead of
+resolving it against the TOML folder. The GUI's Title Block dialog has a
+**"Use built-in"** button next to **Browse…** that writes the sentinel into
+`page_template` directly (`_on_use_builtin_template`, `gui.py`). Because the
+sentinel re-resolves fresh from whatever cloud2section version is currently
+installed, it needs no per-machine `path_remap.json` entry the way an
+external template path would — the template travels with the app, not the
+project. Everything downstream (`derive_page_templates`, the `_plan`/`_elev`
+variant SVGs written into the project's own sections folder) is unaffected —
+the bundled path is only ever *read* at generation time, never embedded as a
+path that has to remain valid on another machine. A project that wants a
+genuinely custom template still sets a real TOML-relative path, unchanged.
 
 **`project_title`/`building_name` are deliberately independent of
 `proj.name`.** `proj.name`/`state["project"]["name"]` is the file-facing
@@ -742,7 +896,12 @@ removed entirely in favour of the explicit dropdown.)
 
 **Per-element macro objects** (only emitted when `page_template` is set AND
 that element's `include_layout=True`), nested inside that element's Level: a
-`<name> To print` `App::DocumentObjectGroup` that starts **empty** —
+`<name> To print` `App::DocumentObjectGroup` — labelled `<level_label> To
+print` (v0.27.1: the same `<number> <name>` label the element's own Level
+carries, e.g. `"203 Ostfassade To print"`, not just `"Ostfassade To print"`,
+so the print-content group is identifiable by its drawing number too — a
+plain name-only label is the fallback when the element has no number, same
+as the Level) — that starts **empty** —
 deliberately *not* auto-populated from the render. The user drafts/traces the
 drawing by hand over the rendered PNG and files their own Draft/Sketch
 content into this group; the macro's job is only to get a filled-in
@@ -894,10 +1053,10 @@ person touching pages):
 - `DrawViewImage` (if ever reintroduced) renders the bitmap at
   `(pixels × Scale) / 10` mm; `Width`/`Height` do NOT resize the bitmap.
 
-`Templates/ExportAllPagesPDF.FCMacro` no longer asks about background
+`ScanArcExportPDF.FCMacro` no longer asks about background
 images: it silently hides any leftover `DrawViewImage` (old documents) for
 the export and restores their Visibility after. Likewise
-`Templates/ExportFloorDXF.FCMacro` no longer prompts about including the
+`ScanArcExportDXF.FCMacro` no longer prompts about including the
 `Image::ImagePlane` — it is always excluded (it has no exportable Shape, so
 the DXF could only ever contain an empty no-op entry).
 
@@ -1058,7 +1217,7 @@ six `Draft::Layer` objects, unconditionally — regardless of `page_template`:
 (`freecad_macro._STANDARD_LAYERS`, black except `Line-grey` at `#C0C0C0`,
 `Line-thick` at 6 px vs. 2 px for the others, `Line-dashed`'s `DrawStyle` set
 to `Dashed`). These exist so that DXF export (see the standalone
-`Templates/ExportFloorDXF.FCMacro` below) maps objects to real named DXF
+`ScanArcExportDXF.FCMacro` below) maps objects to real named DXF
 layers instead of one random layer per object on import into another CAD —
 FreeCAD's own DXF exporter reads `Draft::Layer` group membership, not line
 style, to decide an object's DXF layer.
@@ -1090,7 +1249,7 @@ Label lookup is enough.
 `App::GeometryPython`, never the legacy `Arch::BuildingPart` TypeId** — the
 real type only shows up as `obj.Proxy.Type == "BuildingPart"`
 (`ArchBuildingPart.BuildingPart.__init__` sets `self.Type = "BuildingPart"`).
-This bit `Templates/ExportFloorDXF.FCMacro`'s `_iter_floor_levels`, which
+This bit `ScanArcExportDXF.FCMacro`'s `_iter_floor_levels`, which
 filtered on `o.TypeId == "Arch::BuildingPart"` and so always found zero
 floors on current FreeCAD, even against a document cloud2section's own
 generated macro built correctly (Levels present, `IfcType` genuinely set to
@@ -1771,7 +1930,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.26.1** (pyproject.toml carries the same version — keep in sync)
+Current: **0.27.1** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin
 

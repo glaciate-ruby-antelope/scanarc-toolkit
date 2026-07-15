@@ -69,7 +69,8 @@ def _layer_names(layout: Layout) -> dict[str, str]:
 def _decoded_bytes(size: tuple[int, int], mode: str) -> int:
     """Estimate the decoded in-memory size a CAD will allocate."""
     w, h = size
-    return w * h * (1 if mode in ("L", "1") else 4)
+    bpp = {"L": 1, "1": 1, "LA": 2}.get(mode, 4)  # else RGB/RGBA/P etc.: 4
+    return w * h * bpp
 
 
 def _prepare_image(filepath: str, warnings: list[str],

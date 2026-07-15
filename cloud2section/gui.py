@@ -34,8 +34,9 @@ from PyQt6.QtWidgets import (
 )
 
 from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
+from .freecad_macros import find_freecad_macro_dir, install_macros
 from .project import (
-    CELL_SIZE_OPTIONS_MM, PLAN_TYPES, SCALE_OPTIONS,
+    BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, PLAN_TYPES, SCALE_OPTIONS,
     compute_drawing_numbers_from_lists,
 )
 from .projection import _DEFAULT_SURFACE_POINT_SIZE
@@ -202,6 +203,10 @@ def _write_toml(state: dict, path: Path) -> None:
     # padding has no GUI control; preserve a hand-edited value across saves.
     if p.get("padding"):
         lines.append(f"padding        = {_fmt_float(p['padding'], 4)}")
+    # transparent_background has no GUI control yet (prototype); preserve a
+    # hand-edited value across saves, same as padding above.
+    if p.get("transparent_background"):
+        lines.append("transparent_background = true")
     # Print-page template + title-block fields: only emitted when set
     # (File > Title block info), so untouched projects gain no new keys.
     if p.get("page_template"):
@@ -374,6 +379,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "render_mode":    proj.get("render_mode", "xray"),
             "point_size":     int(proj.get("point_size", 1)),
             "padding":        float(proj.get("padding", 0.0)),
+            "transparent_background": bool(proj.get("transparent_background", False)),
             "page_template":  proj.get("page_template", ""),
             "project_code":   proj.get("project_code", ""),
             "project_street": proj.get("project_street", ""),
@@ -412,6 +418,7 @@ def _default_state() -> dict:
             "name": "", "output_dir": "sections",
             "cell_size": 0.005, "slab_depth": 0.30, "n_voxel_layers": 64,
             "render_mode": "xray", "point_size": 1, "padding": 0.0,
+            "transparent_background": False,
             "page_template": "", "project_code": "", "project_street": "", "project_town": "",
             "owner_name": "", "owner_address1": "", "owner_address2": "",
             "project_title": "", "building_name": "", "plan_type": PLAN_TYPES[0],
@@ -971,9 +978,12 @@ class TitleBlockDialog(QDialog):
         tmpl_row = QHBoxLayout()
         self._template_edit = QLineEdit()
         self._template_edit.setReadOnly(True)
+        tmpl_builtin_btn = QPushButton("Use built-in")
+        tmpl_builtin_btn.clicked.connect(self._on_use_builtin_template)
         tmpl_browse_btn = QPushButton("Browse…")
         tmpl_browse_btn.clicked.connect(self._on_browse_template)
         tmpl_row.addWidget(self._template_edit)
+        tmpl_row.addWidget(tmpl_builtin_btn)
         tmpl_row.addWidget(tmpl_browse_btn)
         drawing_form.addRow("Template SVG:", tmpl_row)
 
@@ -1063,6 +1073,11 @@ class TitleBlockDialog(QDialog):
         stored = main._store_cloud_path(new_path)
         self._pending["page_template"] = stored
         self._template_edit.setText(stored)
+        self._template_edit.setCursorPosition(0)
+
+    def _on_use_builtin_template(self):
+        self._pending["page_template"] = BUILTIN_TEMPLATE_SENTINEL
+        self._template_edit.setText(BUILTIN_TEMPLATE_SENTINEL)
         self._template_edit.setCursorPosition(0)
 
     def _on_save(self):
@@ -1749,6 +1764,16 @@ class MainWindow(QMainWindow):
         info_act.triggered.connect(self._show_project_info)
         wm.addAction(info_act)
         wm.addSeparator()
+        install_macros_act = QAction("Install ScanArc Macros to FreeCAD", self)
+        install_macros_act.setToolTip(
+            "Copy ScanArcExportPDF, ScanArcExportDXF and ScanArcLightDark\n"
+            "into FreeCAD's own user Macro folder so they show up in its\n"
+            "Macro menu. Safe to re-run any time — always overwrites with\n"
+            "the version bundled in this cloud2section install."
+        )
+        install_macros_act.triggered.connect(self._install_freecad_macros)
+        wm.addAction(install_macros_act)
+        wm.addSeparator()
         about_act = QAction("About cloud2section", self)
         about_act.triggered.connect(self._show_about)
         wm.addAction(about_act)
@@ -1990,6 +2015,34 @@ class MainWindow(QMainWindow):
         self._titleblock_dlg.show()
         self._titleblock_dlg.raise_()
         self._titleblock_dlg.activateWindow()
+
+    def _install_freecad_macros(self):
+        macro_dir = find_freecad_macro_dir()
+        if macro_dir is None:
+            QMessageBox.warning(
+                self, "Install ScanArc Macros",
+                "Couldn't find FreeCAD's user Macro directory automatically "
+                "(neither a native `freecadcmd` nor the Flatpak "
+                "`org.freecad.FreeCAD` responded). Is FreeCAD installed?"
+            )
+            return
+        try:
+            installed = install_macros(macro_dir)
+        except OSError as e:
+            QMessageBox.critical(
+                self, "Install ScanArc Macros",
+                f"Failed to write to {macro_dir}:\n\n{e}"
+            )
+            return
+        self.statusBar().showMessage(
+            f"Installed {len(installed)} macro(s) to {macro_dir}", 8000
+        )
+        QMessageBox.information(
+            self, "Install ScanArc Macros",
+            "Installed:\n" + "\n".join(installed) + f"\n\ninto:\n{macro_dir}\n\n"
+            "They'll show up under Macro > Macros... in FreeCAD the next "
+            "time you open (or refresh) that dialog."
+        )
 
     # ── tree ──────────────────────────────────────────────────────────────────
 

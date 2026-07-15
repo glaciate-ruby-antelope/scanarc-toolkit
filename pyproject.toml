@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloud2section"
-version = "0.26.1"
+version = "0.27.1"
 description = "Generate X-ray orthographic sections from LiDAR point clouds, with FreeCAD import"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -28,3 +28,6 @@ cloud2section-ui = "cloud2section.gui:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
+
+[tool.setuptools.package-data]
+cloud2section = ["resources/*.svg", "resources/*.FCMacro"]
