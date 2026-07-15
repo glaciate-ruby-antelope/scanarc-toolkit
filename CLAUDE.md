@@ -331,13 +331,20 @@ size column is hidden while the element's render mode is xray
 whole group hides when neither column has anything to show. Unchecking a
 cloud disables (greys) its point-size field without clearing a stored value.
 
-### Transparent PNGs for dark-mode CAD viewing (`transparent_background`, v0.27.0)
+### Transparent PNGs for dark-mode CAD viewing (`transparent_background`, v0.27.0; GUI control v0.28.0)
 
 `[project] transparent_background = true` (default `false`, project-level
-only, no per-element override, no GUI control yet — TOML-only, same category
-as `padding`) makes every render carry a genuine alpha channel instead of an
-opaque white/colour background — for viewing in a CAD application's dark
-theme, where an opaque white PNG shows up as a stark white box.
+only, no per-element override — same category as `padding`) makes every
+render carry a genuine alpha channel instead of an opaque white/colour
+background — for viewing in a CAD application's dark theme, where an opaque
+white PNG shows up as a stark white box. **GUI**: a "Transparent background"
+checkbox in the Clouds panel (`gui.py`'s `_transparent_bg_cb`, right below
+the Cell size dropdown — same project-wide-setting treatment) toggles
+`state["project"]["transparent_background"]`; `_on_transparent_bg_changed`
+enqueues every element for background re-render, same as a cell-size change,
+since every already-rendered PNG was produced with the old background mode.
+Before this the field was TOML-only with no way to turn it on short of
+hand-editing the TOML.
 
 **No blending/anti-aliasing anywhere in this rasterizer** was the key fact
 that made this safe to add: every render is a hard per-pixel choice (xray:
@@ -392,6 +399,12 @@ as the built-in SVG title-block template, see "Built-in template" above):
 
 - **`ScanArcExportPDF.FCMacro`** — combine every TechDraw page in the active
   document into one ordered PDF (was `Templates/ExportAllPagesPDF.FCMacro`).
+  Suggested default filename is date-prefixed (v0.28.0):
+  `"YYYY-MM-DD <document>.pdf"` next to the open `.FCStd` (or in the user's
+  home folder if the document was never saved) — so repeated exports of the
+  same project sort chronologically in a file browser instead of silently
+  overwriting the previous day's PDF. Still just a suggestion in the save
+  dialog; the user can rename it before saving.
 - **`ScanArcExportDXF.FCMacro`** — export each element's hand-traced content
   to its own DXF (was `Templates/ExportFloorDXF.FCMacro`).
 - **`ScanArcLightDark.FCMacro`** (new) — flips BOTH transparent xray
@@ -430,7 +443,9 @@ as the built-in SVG title-block template, see "Built-in template" above):
 `cloud2section/resources/*.FCMacro` is the only copy of each macro on disk —
 the old `Templates/` folder (originally symlinks into these same files) was
 removed as redundant once the macros were bundled into the package and
-reachable via Window → Install ScanArc Macros to FreeCAD.
+reachable via File → Macro → Install ScanArc Macros to FreeCAD… (moved out of
+Window in v0.28.0 — Macro now groups with the other File-menu generation
+actions instead of the miscellaneous Window menu).
 
 **Installing into FreeCAD**: `freecad_macros.find_freecad_macro_dir()` does
 NOT guess FreeCAD's macro directory path (it's version-specific and differs
@@ -442,10 +457,27 @@ guess). Instead it shells out to `freecadcmd -c "import FreeCAD; print(FreeCAD.g
 then `flatpak run --command=freecadcmd org.freecad.FreeCAD`. `install_macros(dir)`
 copies all three into that directory, overwriting any existing copy (safe to
 re-run any time; always syncs to whatever version shipped with the current
-cloud2section install). **GUI**: Window > Install ScanArc Macros to FreeCAD
-(`MainWindow._install_freecad_macros`) wires this up with status-bar +
-message-box feedback; a missing FreeCAD install or a write failure reports
+cloud2section install). **GUI**: File > Macro > Install ScanArc Macros to
+FreeCAD… (`MainWindow._install_freecad_macros`) wires this up with status-bar
++ message-box feedback; a missing FreeCAD install or a write failure reports
 clearly rather than silently doing nothing.
+
+**Flatpak sandbox escape (v0.28.0 fix — real bug, not hypothetical):**
+cloud2section itself ships as a Flatpak (see "Packaging" below), and from
+inside that sandbox `shutil.which("freecadcmd")`/`shutil.which("flatpak")`
+never find anything — the sandbox's own PATH doesn't carry host binaries, and
+spawning a nested flatpak from inside a sandbox is blocked outright without
+escaping first. The old code always fell through to "Couldn't find FreeCAD's
+user Macro directory" even with FreeCAD installed and working on the host.
+`find_freecad_macro_dir()` now checks `_in_flatpak()` (`/.flatpak-info`
+exists or `FLATPAK_ID` is set) and, when sandboxed, prefixes every candidate
+with `flatpak-spawn --host` and probes by actually **running** the command on
+the host (`_probe`), never `shutil.which` — same escape pattern the removed
+`.FCStd`-export feature's `freecad_export.py` used. The Flatpak manifest
+(`packaging/flatpak/com.scanarc.Cloud2Section.yaml`) needs
+`--talk-name=org.freedesktop.Flatpak` for `flatpak-spawn --host` to work at
+all; without it this still fails inside a real Flatpak build even with the
+code fix. The native (non-sandboxed) discovery path is unchanged.
 
 ## Recommended project folder layout
 
@@ -682,24 +714,35 @@ by `freecad_macro` for back-compat. Three emitters consume a `Layout`:
   **Decode budget:** `Image::ImagePlane` is **GPU-textured**
   (Coin3D/OpenInventor `SoTexture2`) — a fundamentally different pipeline
   from `dxf_export`'s QCAD/LibreCAD consumer, which rasterizes via plain
-  QPainter/QImage. **Do not assume they share a ceiling** — an earlier version
-  did (byte-based, copied from `dxf_export._CAD_DECODE_BUDGET`) and it under-
-  protected greyscale renders: real project data (v0.26.2) showed two
-  greyscale ("L" mode, 1 byte/px) plan renders at ~74 Mpx and ~80 Mpx coming
-  back as blank/white rectangles in FreeCAD while four other renders — both
-  RGB and greyscale, 53–62 Mpx — displayed fine, a clean split at ~8192×8192
-  px (a common `GL_MAX_TEXTURE_SIZE`) independent of color mode/bytes-per-
-  pixel. A byte budget alone can't catch this: greyscale packs 4× the pixels
-  of RGB into the same byte count, so it can sail past the real GPU limit
-  while still measuring "safe" in bytes. `_prepare_image` (module-local,
-  `_CAD_TEXTURE_PIXEL_BUDGET = 8000×8000 px`) now gates on total pixel count
-  instead, and writes a downsampled `<name>_fcview.png` sidecar (mtime-cached)
-  when oversized, the macro referencing that instead; the full-resolution
-  PNG is untouched. `generate_macro`/`render_macro` return sidecar warnings
-  (`list[str]`), printed by both `cli.py` call sites (`run`, `export macro`)
-  as `[WARNING] …` to stderr. A missing/unreadable source PNG is left
-  completely alone here — `_upsert_plane` reports that at macro-execution
-  time inside FreeCAD itself.
+  QPainter/QImage, and hits a pixel-*area* ceiling (`GL_MAX_TEXTURE_SIZE`,
+  ~8192×8192 px) the byte budget alone can't catch: real project data
+  (v0.26.2) showed two greyscale ("L" mode, 1 byte/px) plan renders at ~74
+  Mpx and ~80 Mpx coming back as blank/white rectangles in FreeCAD while four
+  other renders — both RGB and greyscale, 53–62 Mpx — displayed fine, a clean
+  split at ~8192×8192 px independent of color mode/bytes-per-pixel
+  (greyscale packs 4× the pixels of RGB into the same byte count, so it can
+  sail past a byte-only budget while still exceeding the real GPU limit).
+  **Shared with `dxf_export` (v0.28.0):** `layout.prepare_cad_image` now
+  applies **both** budgets (`_CAD_DECODE_BUDGET` = 96 MB, `_CAD_TEXTURE_PIXEL_BUDGET`
+  = 8000×8000 px) for **both** consumers and writes a single
+  `<name>_cadview.png` sidecar (mtime-cached), used by the macro AND the DXF
+  exporters — before this, each consumer wrote its own near-identical
+  downsampled copy (`_fcview.png` / `_dxfview.png`) whenever both budgets
+  happened to bind at the same scale (routine for RGB renders, where the
+  byte budget always binds first). Using the **stricter combined** budget for
+  DXF too is safe, not a regression of the greyscale bug above: DXF only
+  ever receives an image that's *at most* as downsampled as its own
+  byte-only requirement would produce, so it never gets something it
+  couldn't already display — the merge can only make an image smaller than
+  strictly necessary for DXF, never under-protect it. `generate_macro`/
+  `render_macro` return sidecar warnings (`list[str]`), printed by both
+  `cli.py` call sites (`run`, `export macro`) as `[WARNING] …` to stderr. A
+  missing/unreadable source PNG is left completely alone here —
+  `_upsert_plane` reports that at macro-execution time inside FreeCAD
+  itself. `cli._unlink_render_artifacts`/`gui._drop_render_metadata` (and
+  the rename/renumber paths) sweep `_cadview.png` plus the pre-merge legacy
+  `_fcview.png`/`_dxfview.png` names, so sidecars written by a
+  pre-v0.28.0 install don't become permanent orphans.
 - **`dxf_export.write_dxf(layout, dxf_path)`** — the combined sheet: DXF
   R2010, `$INSUNITS=4` (mm), one layer per element + a `Z0` layer. Images are
   `IMAGE`/`IMAGEDEF` entities referencing the PNGs **relative to the DXF
@@ -709,13 +752,12 @@ by `freecad_macro` for back-compat. Three emitters consume a `Layout`:
   reference. **CAD decode budget:** Qt-based CADs (QCAD, LibreCAD) silently
   refuse raster images whose decoded size exceeds Qt's ~128 MB allocation
   limit (verified with a headless QCAD probe — why large facade/section
-  images showed nothing while small plan images displayed). `_prepare_image`
-  estimates decoded size (1 B/px greyscale, 4 B/px colour) and above
-  `_CAD_DECODE_BUDGET` (96 MB) writes a downsampled `<name>_dxfview.png`
-  sidecar. `PIL.Image.MAX_IMAGE_PIXELS` is disabled in this module (our
-  renders routinely exceed PIL's decompression-bomb limit). FreeCAD's own DXF
-  *importer* ignores IMAGE entities entirely — inherent to FreeCAD; use the
-  macro for FreeCAD.
+  images showed nothing while small plan images displayed) — now via the
+  shared `layout.prepare_cad_image` (see above), writing a downsampled
+  `<name>_cadview.png` sidecar above budget. `PIL.Image.MAX_IMAGE_PIXELS` is
+  disabled in `layout.py` (our renders routinely exceed PIL's
+  decompression-bomb limit). FreeCAD's own DXF *importer* ignores IMAGE
+  entities entirely — inherent to FreeCAD; use the macro for FreeCAD.
 - **`dxf_export.write_dxf_split(layout, out_dir)`** — one DXF per element
   next to the PNGs, image referenced by **basename only** (matches
   PointCab's per-slice exports). Verticals are in element-local coordinates —
@@ -723,6 +765,14 @@ by `freecad_macro` for back-compat. Three emitters consume a `Layout`:
   anchor `(anchor_x, anchor_y) = (fp1_x, image_zero)` is stored on
   `ElementLayout` for this translation). Plans keep real-world XY, no Z0
   line. `export dxf` writes sheet + split by default; `--no-split` opts out.
+  **Filename carries the drawing number (v0.28.0):** each split file's name
+  is derived from its own rendered PNG's basename stem
+  (`Path(el.image.filepath).stem`, sanitized) rather than the bare element
+  name — so a numbered project (`page_template` set) writes e.g.
+  `"202 Südfassade.dxf"`, matching that element's Level label in the
+  FreeCAD macro and its PNG filename; an unnumbered project (no
+  `page_template`) is unaffected, since the PNG stem there already equals
+  the plain element name.
 - **`ifc_export.write_ifc(layout, ifc_path)`** — IFC4 via **ifcopenshell**
   (core dep; written directly — the FreeCAD 1.1 Flatpak ships only a disabled
   IfcOpenShell stub, so routing through freecadcmd was rejected). Hierarchy
@@ -805,7 +855,20 @@ string `"<built-in>"`; `load_project` special-cases it to
 `project.bundled_template_path()` (via `importlib.resources`) instead of
 resolving it against the TOML folder. The GUI's Title Block dialog has a
 **"Use built-in"** button next to **Browse…** that writes the sentinel into
-`page_template` directly (`_on_use_builtin_template`, `gui.py`). Because the
+`page_template` directly (`_on_use_builtin_template`, `gui.py`). **Default
+for new GUI projects (v0.28.0):** `gui._default_state()`'s `page_template`
+is `BUILTIN_TEMPLATE_SENTINEL`, not blank — File > New project starts
+already wired to the built-in template (equivalent to one click of "Use
+built-in"), so an element only needs its own "Include layout" checkbox
+before it gets a printed page; nothing further to configure in the common
+case. This does mean drawing-number filenames (see "Per-element opt-in and
+plan numbering" below) apply from project creation, even before any element
+opts into a layout — every rendered PNG gets a numbered filename (the 900+
+shelf range) rather than a plain name, by the same existing design that
+already numbers every render once *any* `page_template` is set. CLI
+`cloud2section init` is unaffected — a fresh CLI-created TOML still omits
+`page_template` entirely (fully backward compatible, unnumbered filenames)
+unless the user adds it by hand. Because the
 sentinel re-resolves fresh from whatever cloud2section version is currently
 installed, it needs no per-machine `path_remap.json` entry the way an
 external template path would — the template travels with the app, not the
@@ -896,13 +959,15 @@ removed entirely in favour of the explicit dropdown.)
 
 **Per-element macro objects** (only emitted when `page_template` is set AND
 that element's `include_layout=True`), nested inside that element's Level: a
-`<name> To print` `App::DocumentObjectGroup` — labelled `<level_label> To
-print` (v0.27.1: the same `<number> <name>` label the element's own Level
-carries, e.g. `"203 Ostfassade To print"`, not just `"Ostfassade To print"`,
-so the print-content group is identifiable by its drawing number too — a
-plain name-only label is the fallback when the element has no number, same
-as the Level) — that starts **empty** —
-deliberately *not* auto-populated from the render. The user drafts/traces the
+`<name> To print` `App::DocumentObjectGroup` — labelled `"<number> to print"`
+(v0.28.0, e.g. `"203 to print"`; simplified from the earlier `"<number>
+<name> To print"`, e.g. `"203 Ostfassade To print"` — the element name is
+redundant here since the group already sits inside that element's own,
+name-carrying Level, so the shorter form reads better in the tree). `number`
+is always set within this block (`include_layout=True` guarantees a
+100/200/300-range number — see "Per-element opt-in and plan numbering"
+below), so there is no name-only fallback here, unlike the Level's own label.
+The group starts **empty** — deliberately *not* auto-populated from the render. The user drafts/traces the
 drawing by hand over the rendered PNG and files their own Draft/Sketch
 content into this group; the macro's job is only to get a filled-in
 title-block page — with a live view of that group already on it — ready and
@@ -1348,8 +1413,9 @@ re-rendered in the background so images are (mostly) ready at export time.
   mechanisms, all restricted to `.png` files directly inside the output dir:
   - `cli._cleanup_replaced_pngs` (every `run`, before the new sections.json
     is written): deletes files the previous sections.json referenced that
-    the new image list no longer does, plus their `_fcview`/`_dxfview`
-    sidecars (`_unlink_render_artifacts`, deliberately duplicated in gui.py).
+    the new image list no longer does, plus their `_cadview.png` sidecars
+    (`_unlink_render_artifacts`, deliberately duplicated in gui.py — also
+    sweeps the pre-v0.28.0 `_fcview`/`_dxfview` legacy names).
   - `gui._drop_render_metadata(sec_type, name)`: element delete and the
     rename fallback (re-render path) remove the entry + PNG + sidecars
     immediately, so a deleted element also disappears from exports without
@@ -1372,6 +1438,28 @@ re-rendered in the background so images are (mostly) ready at export time.
 - **Quit confirmation while rendering**: `closeEvent` asks "Quit anyway and
   interrupt it?" before the usual unsaved-changes prompt whenever a
   foreground or background subprocess is actually running.
+- **Cancel kills the whole process GROUP, not just the direct child**
+  (v0.28.0 fix — real report: "cancel doesn't really cancel, more images
+  appear after clicking cancel"). `cloud2section run --jobs 0` ("Process
+  all") forks a `ProcessPoolExecutor` of worker processes — real OS children
+  of the spawned `python -m cloud2section run` process, not of the GUI. A
+  plain `QProcess.kill()` only SIGKILLs that one direct child; empirically
+  confirmed a QProcess-spawned child shares the GUI's OWN process group by
+  default (no new group for free), so `os.killpg()` on it would kill the GUI
+  too — an already-forked worker was simply orphaned and kept rendering to
+  completion, writing its PNG well after Cancel. Fix, verified end-to-end
+  with a real fork+kill test: `gui._spawn_env()` sets
+  `CLOUD2SECTION_GUI_SUBPROCESS=1` on every subprocess the GUI spawns (the
+  foreground `_proc`, the background queue's `_bg_proc`, and `_export_proc`);
+  `__main__.py` sees that env var and calls `os.setsid()` before running,
+  making the process (and everything it later forks) the leader of a NEW
+  process group distinct from the GUI's; `gui._kill_process_tree(proc)`
+  (used by both `_cancel_generate` and `_bg_cancel`) then
+  `os.killpg(proc.processId(), SIGKILL)`s that whole group instead of just
+  `proc.kill()`. A plain terminal `python -m cloud2section run` never sets
+  the env var, so interactive Ctrl+C is unaffected (`setsid()` would
+  otherwise detach the process from the terminal's own process group,
+  breaking that).
 
 ## Per-machine path remap
 
@@ -1920,17 +2008,45 @@ Distribution is via **Flatpak** — `packaging/flatpak/`. App ID
 `cloud2section-<version>.flatpak` bundle installable on any distro. Deps are
 pip-installed from PyPI manylinux wheels at build time (no runtime network).
 Sandbox uses `--filesystem=host` because the generated `.FCMacro` embeds
-absolute image paths and the app reads/writes clouds anywhere. GUI is the
+absolute image paths and the app reads/writes clouds anywhere, plus
+`--talk-name=org.freedesktop.Flatpak` (v0.28.0) so File > Macro > Install
+ScanArc Macros to FreeCAD… can escape the sandbox via `flatpak-spawn --host`
+to locate a host FreeCAD install (see "Flatpak sandbox escape" under
+"Bundled ScanArc FreeCAD utility macros" above). GUI is the
 `command` (`cloud2section-ui`); CLI via `flatpak run --command=cloud2section
 …`. The desktop/icon/metainfo basenames must equal the app ID.
 `build-flatpak.sh` reads the version from `__init__.py`.
+
+**Rebuilding keeps the app content current — the AppStream metadata used to
+not (v0.28.0 fix).** `flatpak list`/GNOME Software display the version from
+the exported AppStream `<releases>` list in
+`com.scanarc.Cloud2Section.metainfo.xml`, NOT from the actual installed
+binary — that list was hand-authored and had gone untouched since v0.13.0
+while ~15 versions of real feature work shipped after it, so a routine
+`build-flatpak.sh` rebuild always installed current app content (confirmed:
+the app's own About dialog, which reads `__version__` directly, was always
+correct) while `flatpak list` kept reporting v0.13.0 regardless. `build-
+flatpak.sh` now runs `packaging/flatpak/sync_metainfo.py` first, which
+inserts a `<release version="…" date="…">` entry for the CURRENT
+`__version__` as the first child of `<releases>` (AppStream's expected
+descending-by-version order) — idempotent, so re-running a build without a
+version bump is a no-op. The entry's description is best-effort, derived
+from this repo's own commit convention (a version-bump commit subject is
+`"feat: v<version> — <summary>"`, found via `git log --grep`); if no such
+commit exists yet (version bumped in-tree but not committed), the entry is
+inserted bare (`<release version="…" date="…" />`, no `<description>` —
+AppStream doesn't require one) rather than guessing at content, and stays
+bare even after a later commit adds the matching message (the idempotency
+check only looks at whether *a* release entry for that version already
+exists, not whether it has a description) — in practice this only bites the
+rare version bumped mid-session and rebuilt before committing.
 
 For local dev use an editable venv install (`pip install -e ".[gui]"`).
 
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.27.1** (pyproject.toml carries the same version — keep in sync)
+Current: **0.28.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin
 

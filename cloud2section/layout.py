@@ -4,7 +4,8 @@ Flat 2D layout computation shared by every exporter (FCMacro, DXF, IFC).
 Reads the ``sections.json`` metadata produced by ``cloud2section run`` and
 computes the absolute placement (in mm, flat XY) of every primitive the
 exporters emit: image planes, datum crosses, per-element section lines and the
-global Z0 Level line.  Pure Python — no FreeCAD, no ezdxf, no Qt.
+global Z0 Level line.  Pure Python (plus Pillow, only for the shared CAD-image
+sidecar prep below) — no FreeCAD, no ezdxf, no Qt.
 
 The three-band layout itself (plans at real-world XY; datums + section lines;
 images above their datum columns, sharing one Z=0 level) is documented in
@@ -18,6 +19,12 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
+
+from PIL import Image
+
+# Our renders are large but trusted local files; PIL's decompression-bomb
+# limit (~89 MP) is below a routine 2 mm/px facade render.
+Image.MAX_IMAGE_PIXELS = None
 
 
 _Z_FLAT_MM            =  -100.0   # Z=-10 cm for all flat images
@@ -299,3 +306,74 @@ def compute_layout(meta: dict) -> Layout:
 
     return Layout(project=proj_name, elements=elements, z0_line=z0_line,
                   arm=arm, cross_offset=cross_offset)
+
+
+# ── Shared CAD-safe image sidecar (used by both dxf_export and freecad_macro) ──
+#
+# Two independent consumers used to each write their own near-identical
+# downsampled copy of an oversized render: dxf_export.py's `_dxfview.png`
+# (QCAD/LibreCAD's Qt image-decode allocation ceiling, ~128 MB) and
+# freecad_macro.py's `_fcview.png` (the same byte ceiling PLUS an additional
+# GPU-texture pixel-area ceiling, since Image::ImagePlane is Coin3D-textured,
+# not QPainter-rasterized like the DXF consumers). In practice these two
+# scales coincided constantly (any RGB render hits the byte ceiling before
+# the pixel ceiling, so both consumers computed the identical target size)
+# and produced two duplicate files.
+#
+# Using the STRICTER combined budget (`min(byte_scale, px_scale)`) for BOTH
+# consumers and writing ONE shared `<stem>_cadview.png` sidecar is safe, not
+# just simpler: a smaller-than-strictly-necessary image still comfortably
+# fits under DXF's own (looser) byte budget, so DXF never receives anything
+# it couldn't already display. This does not reintroduce the greyscale
+# under-protection bug documented in freecad_macro.py's history (that bug was
+# using the byte-only budget for the *pixel-sensitive* GPU consumer; here the
+# pixel-aware budget is used for both, which can only be more conservative).
+_CAD_DECODE_BUDGET = 96 * 1024 * 1024
+_CAD_TEXTURE_PIXEL_BUDGET = 8000 * 8000
+
+
+def _decoded_bytes(size: tuple[int, int], mode: str) -> int:
+    """Estimate the decoded in-memory size a CAD/FreeCAD image loader will allocate."""
+    w, h = size
+    bpp = {"L": 1, "1": 1, "LA": 2}.get(mode, 4)  # else RGB/RGBA/P etc.: 4
+    return w * h * bpp
+
+
+def prepare_cad_image(filepath: str, warnings: list[str],
+                      owner: str) -> tuple[str, tuple[int, int]] | None:
+    """Path + pixel size of the image a CAD/FreeCAD-macro consumer should
+    reference, downsampling into a shared sidecar when the render exceeds
+    either budget above.
+
+    Returns ``(filepath, size)`` unchanged when the image fits both budgets;
+    writes (or reuses -- mtime-cached) a downsampled ``<stem>_cadview.png``
+    sidecar next to it otherwise and returns that instead (the full-
+    resolution PNG is never touched). Returns ``None`` if `filepath` is
+    missing/unreadable -- callers differ on how to handle that (dxf_export
+    falls back to the sections.json pixel size and still writes a reference;
+    freecad_macro leaves an already-good ImagePlane alone and lets
+    `_upsert_plane` report the problem at macro-execution time)."""
+    src = Path(filepath)
+    try:
+        with Image.open(src) as im:
+            size, mode = im.size, im.mode
+    except OSError:
+        return None
+    w, h = size
+    px = w * h
+    byte_scale = min(1.0, (_CAD_DECODE_BUDGET / _decoded_bytes(size, mode)) ** 0.5)
+    px_scale = min(1.0, (_CAD_TEXTURE_PIXEL_BUDGET / px) ** 0.5)
+    scale = min(byte_scale, px_scale)
+    if scale >= 1.0:
+        return filepath, size
+    new_size = (max(1, int(w * scale)), max(1, int(h * scale)))
+    sidecar = src.with_name(src.stem + "_cadview.png")
+    if not sidecar.is_file() or sidecar.stat().st_mtime < src.stat().st_mtime:
+        with Image.open(src) as im:
+            im.resize(new_size, Image.Resampling.LANCZOS).save(sidecar)
+    warnings.append(
+        f"{owner}: {src.name} ({w}x{h}) exceeds what most CADs/FreeCAD can "
+        f"reliably display — references a downsampled copy {sidecar.name} "
+        f"({new_size[0]}x{new_size[1]}); the full-resolution PNG is unchanged."
+    )
+    return str(sidecar), new_size

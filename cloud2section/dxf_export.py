@@ -19,8 +19,9 @@ Everything is flat 2D at z=0, in millimetres ($INSUNITS=4), DXF R2010.
 
 CAD image-size limit: Qt-based CADs (QCAD, LibreCAD) silently refuse raster
 images whose *decoded* size exceeds the Qt image-allocation limit (~128 MB —
-e.g. a 12000×6000 RGB PNG). ``_prepare_image`` therefore writes a downsampled
-``<name>_dxfview.png`` sidecar next to the original when a render exceeds the
+e.g. a 12000×6000 RGB PNG). ``layout.prepare_cad_image`` (shared with
+``freecad_macro.py`` — see its docstring) therefore writes a downsampled
+``<name>_cadview.png`` sidecar next to the original when a render exceeds the
 budget, and the DXF references the sidecar instead (the full-resolution PNG
 stays untouched for FreeCAD/print use).
 """
@@ -31,16 +32,8 @@ import os
 from pathlib import Path
 
 import ezdxf
-from PIL import Image
 
-from .layout import ElementLayout, Layout
-
-# Our renders are large but trusted local files; PIL's decompression-bomb
-# limit (~89 MP) is below a routine 5 mm/px facade render.
-Image.MAX_IMAGE_PIXELS = None
-
-# Stay safely under Qt's ~128 MB decoded-image allocation limit.
-_CAD_DECODE_BUDGET = 96 * 1024 * 1024
+from .layout import ElementLayout, Layout, prepare_cad_image
 
 # Characters DXF table names must not contain (plus backtick for safety).
 _DXF_BAD = set('<>/\\":;?*|=`')
@@ -66,44 +59,6 @@ def _layer_names(layout: Layout) -> dict[str, str]:
     return result
 
 
-def _decoded_bytes(size: tuple[int, int], mode: str) -> int:
-    """Estimate the decoded in-memory size a CAD will allocate."""
-    w, h = size
-    bpp = {"L": 1, "1": 1, "LA": 2}.get(mode, 4)  # else RGB/RGBA/P etc.: 4
-    return w * h * bpp
-
-
-def _prepare_image(filepath: str, warnings: list[str],
-                   owner: str) -> tuple[str, tuple[int, int]] | None:
-    """Path + pixel size of the image the DXF should reference.
-
-    Returns the original PNG when it fits the CAD decode budget; otherwise
-    writes (or reuses) a downsampled ``<stem>_dxfview.png`` sidecar next to it
-    and returns that. None if the file is missing/unreadable."""
-    src = Path(filepath)
-    try:
-        with Image.open(src) as im:
-            size, mode = im.size, im.mode
-            if _decoded_bytes(size, mode) <= _CAD_DECODE_BUDGET:
-                return filepath, size
-            scale = (_CAD_DECODE_BUDGET / _decoded_bytes(size, mode)) ** 0.5
-            new_size = (max(1, int(size[0] * scale)),
-                        max(1, int(size[1] * scale)))
-            sidecar = src.with_name(src.stem + "_dxfview.png")
-            if (not sidecar.is_file()
-                    or sidecar.stat().st_mtime < src.stat().st_mtime):
-                im.resize(new_size, Image.Resampling.LANCZOS).save(sidecar)
-            warnings.append(
-                f"{owner}: {src.name} ({size[0]}x{size[1]}) exceeds what most "
-                f"CADs can display — DXF references a downsampled copy "
-                f"{sidecar.name} ({new_size[0]}x{new_size[1]}); the full-"
-                "resolution PNG is unchanged."
-            )
-            return str(sidecar), new_size
-    except OSError:
-        return None
-
-
 def _new_doc():
     doc = ezdxf.new("R2010")
     doc.header["$INSUNITS"] = 4          # millimetres
@@ -118,7 +73,7 @@ def _add_element(msp, doc, el: ElementLayout, layer: str, arm: float,
 
     # ── image (external raster reference, path relative to the DXF) ─────────
     img = el.image
-    prepared = _prepare_image(img.filepath, warnings, el.name)
+    prepared = prepare_cad_image(img.filepath, warnings, el.name)
     if prepared is None:
         warnings.append(
             f"{el.name}: image not found or unreadable: {img.filepath} "
@@ -212,7 +167,14 @@ def write_dxf_split(layout: Layout,
             msp.add_line((x1, 0, 0), (x2, 0, 0),
                          dxfattribs={"layer": "Z0", "lineweight": 25})
 
-        path = out_dir / f"{layer}.dxf"
+        # Filename mirrors the element's own rendered PNG (basename stem) --
+        # that already carries the drawing-number prefix when the project
+        # numbers filenames (e.g. "202 Südfassade.png" -> "202 Südfassade.dxf"),
+        # matching the Level label in the FreeCAD macro. Falls back to the
+        # sanitized DXF layer name (== the plain element name) only if the
+        # image path is somehow unusable as a filename.
+        stem = _sanitize_layer(Path(el.image.filepath).stem) or layer
+        path = out_dir / f"{stem}.dxf"
         doc.saveas(path)
         written.append(path)
 

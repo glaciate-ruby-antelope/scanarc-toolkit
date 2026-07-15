@@ -26,6 +26,11 @@ def win(app, tmp_path):
     w = MainWindow()
     w._toml_path = tmp_path / "Proj.toml"
     w._state["project"]["name"] = "My House"
+    # This file's staleness/export-readiness matrix is orthogonal to the
+    # built-in-template-by-default feature (see gui._default_state) and
+    # fixtures write plain unnumbered PNG filenames throughout -- opt out of
+    # numbering explicitly so `_stale_export_names` compares apples to apples.
+    w._state["project"]["page_template"] = ""
     w._state["facades"] = [_facade("nord")]
     w._state["plans"] = [_plan("EG")]
     w._write_current()

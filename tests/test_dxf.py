@@ -9,12 +9,12 @@ import pytest
 from click.testing import CliRunner
 from PIL import Image
 
-import cloud2section.dxf_export as dxf_export
+import cloud2section.layout as layout_mod
 from cloud2section.cli import main as cli_main
 from cloud2section.dxf_export import (
-    write_dxf, write_dxf_split, _sanitize_layer, _layer_names, _decoded_bytes,
+    write_dxf, write_dxf_split, _sanitize_layer, _layer_names,
 )
-from cloud2section.layout import load_layout
+from cloud2section.layout import load_layout, _decoded_bytes
 
 DATA = Path(__file__).parent / "data"
 
@@ -158,16 +158,41 @@ def test_dxf_split_per_element(project_dir):
     assert "Z0" not in {ly.dxf.name for ly in doc.layers}
 
 
-def test_oversized_image_gets_dxfview_sidecar(project_dir, monkeypatch):
-    # Shrink the budget so the tiny test PNG counts as oversized.
-    monkeypatch.setattr(dxf_export, "_CAD_DECODE_BUDGET", 8)  # bytes
+def test_dxf_split_filename_carries_drawing_number(project_dir):
+    """A numbered project (page_template set) renders PNGs as "<number>
+    <name>.png" -- the per-element split DXF must reuse that same stem
+    (e.g. "202 Südfassade.dxf"), matching the Level label the FreeCAD macro
+    assigns, instead of a bare element-name filename."""
+    meta_path = project_dir / "sections" / "sections.json"
+    meta = json.loads(meta_path.read_text())
+    old_png = project_dir / "sections" / "nord.png"
+    numbered_png = project_dir / "sections" / "202 Südfassade.png"
+    old_png.rename(numbered_png)
+    for img in meta["images"]:
+        if img["name"] == "nord":
+            img["filepath"] = str(numbered_png)
+    meta_path.write_text(json.dumps(meta))
+
+    layout = load_layout(meta_path)
+    written, warnings = write_dxf_split(layout, project_dir / "sections")
+    assert warnings == []
+    names = {p.name for p in written}
+    assert "202 Südfassade.dxf" in names
+    assert "nord.dxf" not in names
+
+
+def test_oversized_image_gets_cadview_sidecar(project_dir, monkeypatch):
+    # Shrink the shared budget (layout.py) so the tiny test PNG counts as
+    # oversized -- dxf_export now delegates to layout.prepare_cad_image, so
+    # the budget constants monkeypatched must live on that module.
+    monkeypatch.setattr(layout_mod, "_CAD_DECODE_BUDGET", 8)  # bytes
     dxf_path, warnings = _write(project_dir)
-    assert any("_dxfview" in w for w in warnings)
-    sidecar = project_dir / "sections" / "nord_dxfview.png"
+    assert any("_cadview" in w for w in warnings)
+    sidecar = project_dir / "sections" / "nord_cadview.png"
     assert sidecar.is_file()
     doc = ezdxf.readfile(dxf_path)
     files = {i.image_def.dxf.filename for i in doc.modelspace().query("IMAGE")}
-    assert "sections/nord_dxfview.png" in files
+    assert "sections/nord_cadview.png" in files
     with Image.open(sidecar) as im:
         assert im.size[0] < 4                     # downscaled from 4x3
 

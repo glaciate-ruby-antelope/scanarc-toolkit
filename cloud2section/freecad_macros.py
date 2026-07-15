@@ -15,6 +15,7 @@ FreeCAD's-Macro-folder step.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from importlib import resources
@@ -31,6 +32,21 @@ def bundled_macro_path(name: str) -> Path:
     """Absolute path to one of the bundled utility macros shipped inside
     the installed cloud2section package."""
     return Path(str(resources.files("cloud2section") / "resources" / name))
+
+
+def _in_flatpak() -> bool:
+    return Path("/.flatpak-info").exists() or bool(os.environ.get("FLATPAK_ID"))
+
+
+def _probe(cmd: list[str]) -> bool:
+    """True if cmd runs successfully (short probe, output discarded)."""
+    try:
+        return subprocess.run(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=30,
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def _query_freecad_macro_dir(freecad_cmd: list[str]) -> Path | None:
@@ -60,7 +76,32 @@ def find_freecad_macro_dir() -> Path | None:
     """Locate FreeCAD's user Macro directory: try a native `freecadcmd` on
     PATH first, then the Flatpak (`org.freecad.FreeCAD`) install. Returns
     None if neither responds -- the caller should tell the user to locate it
-    manually rather than guess and silently write to the wrong place."""
+    manually rather than guess and silently write to the wrong place.
+
+    When cloud2section itself is running inside a Flatpak sandbox (it is --
+    see packaging/flatpak/), neither `freecadcmd` nor the `flatpak` CLI is
+    reachable directly: the runtime image doesn't ship them, and even if it
+    did, spawning a nested flatpak from inside a sandbox is blocked without
+    escaping to the host first. `flatpak-spawn --host` (needs the manifest's
+    `--talk-name=org.freedesktop.Flatpak`) runs the same probes/queries on
+    the host instead -- same escape used by the removed .FCStd export
+    feature's freecad_export.py. `shutil.which` is useless for either
+    candidate in the sandboxed branch (it only sees the sandbox's own PATH),
+    so both are probed by actually running them on the host."""
+    if _in_flatpak():
+        host = ["flatpak-spawn", "--host"]
+        if _probe(host + ["sh", "-c", "command -v freecadcmd"]):
+            found = _query_freecad_macro_dir(host + ["freecadcmd"])
+            if found is not None:
+                return found
+        if _probe(host + ["flatpak", "info", "org.freecad.FreeCAD"]):
+            found = _query_freecad_macro_dir(
+                host + ["flatpak", "run", "--command=freecadcmd", "org.freecad.FreeCAD"]
+            )
+            if found is not None:
+                return found
+        return None
+
     if shutil.which("freecadcmd"):
         found = _query_freecad_macro_dir(["freecadcmd"])
         if found is not None:

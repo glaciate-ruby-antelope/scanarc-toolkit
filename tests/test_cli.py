@@ -447,10 +447,12 @@ class TestReconcileNumberedFilenames:
             page_template=Path("tpl.svg"),
         )
         images = self._entries(tmp_path, [("900 nord", "nord")])
-        (tmp_path / "900 nord_fcview.png").write_bytes(b"\x89PNG")
-        (tmp_path / "900 nord_dxfview.png").write_bytes(b"\x89PNG")
+        (tmp_path / "900 nord_cadview.png").write_bytes(b"\x89PNG")
+        (tmp_path / "900 nord_fcview.png").write_bytes(b"\x89PNG")   # pre-merge legacy name
+        (tmp_path / "900 nord_dxfview.png").write_bytes(b"\x89PNG")  # pre-merge legacy name
         _reconcile_numbered_filenames(images, proj)
         assert (tmp_path / "200 nord.png").is_file()
+        assert not (tmp_path / "900 nord_cadview.png").exists()
         assert not (tmp_path / "900 nord_fcview.png").exists()
         assert not (tmp_path / "900 nord_dxfview.png").exists()
 
@@ -472,8 +474,9 @@ class TestCleanupReplacedPngs:
         old_png = tmp_path / "204 nord.png"
         new_png = tmp_path / "204 north.png"
         for p in (old_png, new_png,
-                  tmp_path / "204 nord_fcview.png",
-                  tmp_path / "204 nord_dxfview.png"):
+                  tmp_path / "204 nord_cadview.png",
+                  tmp_path / "204 nord_fcview.png",   # pre-merge legacy name
+                  tmp_path / "204 nord_dxfview.png"):  # pre-merge legacy name
             p.write_bytes(b"\x89PNG")
         meta = tmp_path / "sections.json"
         self._write_meta(meta, [old_png])
@@ -481,6 +484,7 @@ class TestCleanupReplacedPngs:
                        "filepath": str(new_png)}]
         _cleanup_replaced_pngs(meta, new_images, tmp_path)
         assert not old_png.exists()
+        assert not (tmp_path / "204 nord_cadview.png").exists()
         assert not (tmp_path / "204 nord_fcview.png").exists()
         assert not (tmp_path / "204 nord_dxfview.png").exists()
         assert new_png.is_file()

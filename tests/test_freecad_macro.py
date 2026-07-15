@@ -1,9 +1,11 @@
 """FreeCAD macro export: oversized-image sidecar, gated on TWO budgets (an
-image trips either one). The byte budget parallels the DXF `_dxfview.png`
-protection in tests/test_dxf.py (both hit a decoded-byte ceiling). The pixel
-budget is FreeCAD-specific: `Image::ImagePlane` is GPU-textured and hits a
-pixel-*area* ceiling the byte budget alone can't catch for greyscale images
-(see `_CAD_TEXTURE_PIXEL_BUDGET`'s docstring in freecad_macro.py)."""
+image trips either one). The byte budget parallels the DXF `_cadview.png`
+protection in tests/test_dxf.py (both hit a decoded-byte ceiling, and both
+now go through the same shared `layout.prepare_cad_image`/`<stem>_cadview.png`
+sidecar). The pixel budget is FreeCAD-specific: `Image::ImagePlane` is
+GPU-textured and hits a pixel-*area* ceiling the byte budget alone can't
+catch for greyscale images (see `_CAD_TEXTURE_PIXEL_BUDGET`'s docstring in
+freecad_macro.py) -- applied to both consumers now, see layout.py."""
 
 import json
 from pathlib import Path
@@ -13,6 +15,7 @@ import pytest
 from PIL import Image
 
 import cloud2section.freecad_macro as freecad_macro
+import cloud2section.layout as layout_mod
 from cloud2section.freecad_macro import (
     generate_macro, render_macro, _split_postal_city, _section_letter,
     _decoded_bytes,
@@ -78,23 +81,25 @@ def test_image_within_budget_is_referenced_unchanged(project_dir):
     assert warnings == []
     text = out.read_text(encoding="utf-8")
     assert "nord.png" in text
-    assert "_fcview" not in text
+    assert "_cadview" not in text
 
 
-def test_oversized_image_gets_fcview_sidecar(project_dir, monkeypatch):
-    # Shrink the budget so the tiny 4x3 test PNG counts as oversized.
-    monkeypatch.setattr(freecad_macro, "_CAD_TEXTURE_PIXEL_BUDGET", 8)  # px
+def test_oversized_image_gets_cadview_sidecar(project_dir, monkeypatch):
+    # Shrink the shared budget (layout.py) so the tiny 4x3 test PNG counts
+    # as oversized -- freecad_macro now delegates to layout.prepare_cad_image,
+    # so the budget constants monkeypatched must live on that module.
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 8)  # px
     out = project_dir / "out.FCMacro"
     warnings = generate_macro(project_dir / "sections" / "sections.json", out)
-    assert any("_fcview" in w for w in warnings)
+    assert any("_cadview" in w for w in warnings)
 
-    sidecar = project_dir / "sections" / "nord_fcview.png"
+    sidecar = project_dir / "sections" / "nord_cadview.png"
     assert sidecar.is_file()
     with Image.open(sidecar) as im:
         assert im.size[0] < 4                      # downscaled from 4x3
 
     text = out.read_text(encoding="utf-8")
-    assert "nord_fcview.png" in text
+    assert "nord_cadview.png" in text
     assert repr(str(project_dir / "sections" / "nord.png")) not in text
 
     # The full-resolution original is untouched.
@@ -102,22 +107,22 @@ def test_oversized_image_gets_fcview_sidecar(project_dir, monkeypatch):
         assert im.size == (4, 3)
 
 
-def test_oversized_by_bytes_alone_gets_fcview_sidecar(project_dir, monkeypatch):
+def test_oversized_by_bytes_alone_gets_cadview_sidecar(project_dir, monkeypatch):
     """A big RGB image can trip the byte budget while staying well under the
     pixel budget (this is real: 200x200 px RGB is only 40000 px but 160000
     decoded bytes) -- the two checks are additive, not either/or."""
-    monkeypatch.setattr(freecad_macro, "_CAD_DECODE_BUDGET", 8)  # bytes
+    monkeypatch.setattr(layout_mod, "_CAD_DECODE_BUDGET", 8)  # bytes
     out = project_dir / "out.FCMacro"
     warnings = generate_macro(project_dir / "sections" / "sections.json", out)
-    assert any("_fcview" in w for w in warnings)
-    assert (project_dir / "sections" / "nord_fcview.png").is_file()
+    assert any("_cadview" in w for w in warnings)
+    assert (project_dir / "sections" / "nord_cadview.png").is_file()
 
 
 def test_sidecar_reused_when_fresh(project_dir, monkeypatch):
-    monkeypatch.setattr(freecad_macro, "_CAD_TEXTURE_PIXEL_BUDGET", 8)
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 8)
     out = project_dir / "out.FCMacro"
     generate_macro(project_dir / "sections" / "sections.json", out)
-    sidecar = project_dir / "sections" / "nord_fcview.png"
+    sidecar = project_dir / "sections" / "nord_cadview.png"
     mtime_1 = sidecar.stat().st_mtime
 
     generate_macro(project_dir / "sections" / "sections.json", out)
@@ -129,15 +134,15 @@ def test_missing_image_file_is_left_unchanged(project_dir, monkeypatch):
     already reports that case at macro-execution time; nothing should change
     here (no crash, no spurious warning, original path preserved) even though
     the (tiny) decode budget makes every other image in the fixture oversized."""
-    monkeypatch.setattr(freecad_macro, "_CAD_TEXTURE_PIXEL_BUDGET", 8)
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 8)
     (project_dir / "sections" / "nord.png").unlink()
     out = project_dir / "out.FCMacro"
     warnings = generate_macro(project_dir / "sections" / "sections.json", out)
     assert not any("nord" in w for w in warnings)
-    assert not (project_dir / "sections" / "nord_fcview.png").is_file()
+    assert not (project_dir / "sections" / "nord_cadview.png").is_file()
     text = out.read_text(encoding="utf-8")
     assert "nord.png" in text
-    assert "nord_fcview" not in text
+    assert "nord_cadview" not in text
 
 
 def test_render_macro_warnings_param_is_optional(project_dir):
@@ -189,8 +194,9 @@ def test_proj_with_page_template_emits_page_and_toprint_group(project_dir):
     # element. The page (and only the page) is filed into the shared "Layout"
     # group, not the Level. No more tracing-guide rectangle (removed).
     # "200" is nord's drawing number (facades start at 200) -- the To-print
-    # group's label carries it, same as the Level label, so both agree.
-    assert "_toprint = _upsert_group('nordToPrint', '200 nord To print')" in text
+    # group's label is just "<number> to print" (v0.28.0 -- no element name,
+    # unlike the Level label, which still carries it).
+    assert "_toprint = _upsert_group('nordToPrint', '200 to print')" in text
     assert "_nest(_level, _toprint)" in text
     assert "_nest(_layout, _page)" in text
     assert "_nest(_level, _page)" not in text

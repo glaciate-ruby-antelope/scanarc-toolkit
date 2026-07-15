@@ -217,12 +217,14 @@ def test_drop_render_metadata_removes_entry_png_and_sidecars(win):
     lingers in the sections folder or in later exports."""
     png = _write_facade_sections_json(win, "nord")
     out = win._output_dir()
-    (out / "nord_fcview.png").write_bytes(b"\x89PNG")
-    (out / "nord_dxfview.png").write_bytes(b"\x89PNG")
+    (out / "nord_cadview.png").write_bytes(b"\x89PNG")
+    (out / "nord_fcview.png").write_bytes(b"\x89PNG")   # pre-merge legacy name
+    (out / "nord_dxfview.png").write_bytes(b"\x89PNG")  # pre-merge legacy name
 
     assert win._drop_render_metadata("facade", "nord")
 
     assert not png.exists()
+    assert not (out / "nord_cadview.png").exists()
     assert not (out / "nord_fcview.png").exists()
     assert not (out / "nord_dxfview.png").exists()
     data = json.loads((out / "sections.json").read_text())
@@ -332,12 +334,17 @@ def test_foreground_done_all_clears_everything(win):
         def arguments(self):
             return ["-m", "cloud2section", "run", "x.toml"]
 
+        def state(self):
+            from PyQt6.QtCore import QProcess
+            return QProcess.ProcessState.NotRunning
+
     win._proc = FakeProc()
     try:
         win._on_proc_done(0, None)
         # _bg_dirty ends up empty, so _on_proc_done's own _bg_maybe_start()
-        # call is a no-op (guarded by `if self._bg_dirty:`) -- FakeProc is
-        # never asked for .state(), unlike the "still dirty" tests above/below.
+        # call is a no-op (guarded by `if self._bg_dirty:`). _renumber_metadata_only
+        # still runs unconditionally and checks .state() (project has a default
+        # page_template, so numbering is active) -- NotRunning lets it proceed.
         assert win._bg_dirty == set() and win._bg_failed == set()
     finally:
         win._proc = None
@@ -511,6 +518,41 @@ def test_refresh_never_fires_the_change_handler(win):
     assert win._bg_dirty == set()
 
 
+# ── Transparent background checkbox (Clouds panel, v0.28.0) ────────────────
+
+def test_transparent_bg_cb_defaults_unchecked(win):
+    win._rebuild_cloud_panel()
+    assert win._transparent_bg_cb.isChecked() is False
+
+
+def test_checking_transparent_bg_updates_state_and_enqueues_everything(win):
+    win._rebuild_cloud_panel()
+    win._bg_dirty.clear()
+    win._transparent_bg_cb.setChecked(True)
+    assert win._state["project"]["transparent_background"] is True
+    assert win._bg_dirty == {"nord", "sud"}
+    assert win._dirty is True
+
+
+def test_unchecking_transparent_bg_is_a_noop_when_already_false(win):
+    win._rebuild_cloud_panel()
+    win._bg_dirty.clear()
+    win._dirty = False
+    win._transparent_bg_cb.setChecked(False)   # already the default
+    assert win._bg_dirty == set()
+    assert win._dirty is False
+
+
+def test_transparent_bg_refresh_never_fires_the_change_handler(win):
+    """Loading/rebuilding the panel must only ever *display* the stored
+    value, never enqueue a re-render just from opening a project."""
+    win._state["project"]["transparent_background"] = True
+    win._bg_dirty.clear()
+    win._rebuild_cloud_panel()
+    assert win._transparent_bg_cb.isChecked() is True
+    assert win._bg_dirty == set()
+
+
 # ── reorder auto-renumber (metadata-only, no re-render) ──────────────────────
 
 def _write_numbered_sections_json(win, entries):
@@ -562,6 +604,7 @@ def test_reorder_renames_numbered_pngs_without_rerender(win):
 def test_reorder_without_template_touches_nothing(win):
     """Numbering is off without a page_template — plain-name filenames can't
     drift, so a reorder must not rename or enqueue anything."""
+    win._state["project"]["page_template"] = ""   # override the built-in default
     out = _write_numbered_sections_json(win, [("nord", "nord"), ("sud", "sud")])
     win._populate_tree()
     win._on_tree_reordered("facade", 0, 2)
@@ -706,6 +749,7 @@ def test_freshly_drawn_precision_is_not_stale(win):
     """A canvas-drawn element keeps full float precision in memory while the
     render reads the 4-decimal TOML value -- that difference (max 5e-5) must
     NOT count as stale, or every new element re-renders on every export."""
+    win._state["project"]["page_template"] = ""   # isolate from number-mismatch staleness
     win._state["facades"][0]["p2"] = [10.00003, 0.0]     # unsaved precision
     _write_facade_sections_json(win, "nord")             # rendered at 10.0
     win._state["facades"] = win._state["facades"][:1]

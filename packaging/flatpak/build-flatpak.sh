@@ -23,6 +23,13 @@ BUNDLE="$PROJECT_ROOT/cloud2section-$VERSION.flatpak"
 
 echo "=== cloud2section Flatpak builder (v$VERSION) ==="
 
+# Keep the AppStream <releases> list (what `flatpak list`/GNOME Software show
+# as "the version") in sync with __version__ -- otherwise every rebuild keeps
+# reporting whatever version was last hand-written into the metainfo.xml,
+# even though the actual installed app content (and its own About dialog) is
+# current. Idempotent: no-op when this version is already recorded.
+python3 "$SCRIPT_DIR/sync_metainfo.py"
+
 if ! command -v flatpak-builder >/dev/null 2>&1; then
     echo "ERROR: flatpak-builder not found. Install it with:"
     echo "  sudo dnf install -y flatpak-builder"

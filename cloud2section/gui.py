@@ -17,11 +17,14 @@ import copy
 import json
 import os
 import re
+import signal
 import sys
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QDate, QLocale, QProcess, QSettings, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import (
+    Qt, QDate, QLocale, QProcess, QProcessEnvironment, QSettings, QThread, QTimer, pyqtSignal,
+)
 from PyQt6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
@@ -113,6 +116,49 @@ def _effective_slab(sec: dict, sec_type: str) -> tuple[float, float]:
     return float(w_front), float(w_back)
 
 
+# ── subprocess spawning: killable process GROUPS, not just the direct child ────
+#
+# `cloud2section run --jobs 0` forks a ProcessPoolExecutor of worker processes
+# (see cli.py) -- real OS children of the "python -m cloud2section run" process
+# the GUI spawns via QProcess, NOT of the GUI itself. A plain QProcess.kill()
+# only SIGKILLs that one direct child; any worker already mid-render at that
+# moment is orphaned and keeps running to completion, writing its PNG to disk
+# well after the user clicked Cancel (real report: "cancel doesn't really
+# cancel, more images appear afterward"). By default a QProcess child shares
+# the GUI's own process group (verified empirically -- it does NOT get a new
+# one for free), so os.killpg() on that group would kill the GUI too.
+#
+# Fix: `_spawn_env()` sets an env var only GUI-launched subprocesses carry;
+# `__main__.py` sees it and calls `os.setsid()` before running -- making that
+# subprocess (and everything it later forks, since children inherit their
+# parent's process group unless they change it themselves) the leader of a
+# NEW process group, distinct from the GUI's own. `_kill_process_tree()` then
+# targets that whole group. A plain terminal `python -m cloud2section run` is
+# unaffected (env var unset -> no setsid), so interactive Ctrl+C still works
+# exactly as before for direct CLI use.
+_GUI_SUBPROCESS_ENV = "CLOUD2SECTION_GUI_SUBPROCESS"
+
+
+def _spawn_env() -> QProcessEnvironment:
+    env = QProcessEnvironment.systemEnvironment()
+    env.insert(_GUI_SUBPROCESS_ENV, "1")
+    return env
+
+
+def _kill_process_tree(proc: QProcess) -> None:
+    """Kill `proc` and, on POSIX, its whole process group (see above) --
+    catches already-forked ProcessPoolExecutor workers a plain proc.kill()
+    would orphan. Best-effort: a group that's already gone, or a platform
+    without process groups, just falls back to the plain kill."""
+    pid = proc.processId()
+    if pid and hasattr(os, "killpg"):
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    proc.kill()
+
+
 # ── TOML I/O ──────────────────────────────────────────────────────────────────
 
 def _fmt_float(v: float, decimals: int = 4) -> str:
@@ -125,9 +171,12 @@ _CLOUD_SUFFIXES = (".las", ".laz", ".e57")
 
 def _unlink_render_artifacts(png_path: Path) -> None:
     """Best-effort delete of one render PNG plus its CAD-decode sidecars
-    (`<stem>_fcview.png` / `<stem>_dxfview.png`) — deliberately duplicated
-    from cli.py's copy (same policy as _prepare_image's budget constant)."""
+    (`<stem>_cadview.png`, plus the pre-merge legacy `_fcview`/`_dxfview`
+    names so old sidecars don't become permanent orphans) — deliberately
+    duplicated from cli.py's copy (same policy as prepare_cad_image's
+    budget constants)."""
     for victim in (png_path,
+                   png_path.with_name(png_path.stem + "_cadview.png"),
                    png_path.with_name(png_path.stem + "_fcview.png"),
                    png_path.with_name(png_path.stem + "_dxfview.png")):
         try:
@@ -203,8 +252,8 @@ def _write_toml(state: dict, path: Path) -> None:
     # padding has no GUI control; preserve a hand-edited value across saves.
     if p.get("padding"):
         lines.append(f"padding        = {_fmt_float(p['padding'], 4)}")
-    # transparent_background has no GUI control yet (prototype); preserve a
-    # hand-edited value across saves, same as padding above.
+    # Transparent background (Clouds panel checkbox, v0.28.0): only emitted
+    # when set, so untouched projects gain no new key, same as padding above.
     if p.get("transparent_background"):
         lines.append("transparent_background = true")
     # Print-page template + title-block fields: only emitted when set
@@ -419,7 +468,14 @@ def _default_state() -> dict:
             "cell_size": 0.005, "slab_depth": 0.30, "n_voxel_layers": 64,
             "render_mode": "xray", "point_size": 1, "padding": 0.0,
             "transparent_background": False,
-            "page_template": "", "project_code": "", "project_street": "", "project_town": "",
+            # Built-in ScanArc title-block template by default (see
+            # project.BUILTIN_TEMPLATE_SENTINEL) -- a brand-new project gets
+            # print pages ready to go without a trip to the Title Block
+            # dialog's "Use built-in" button. Per-element include_layout
+            # still defaults False, so nothing prints until the user opts an
+            # element in.
+            "page_template": BUILTIN_TEMPLATE_SENTINEL,
+            "project_code": "", "project_street": "", "project_town": "",
             "owner_name": "", "owner_address1": "", "owner_address2": "",
             "project_title": "", "building_name": "", "plan_type": PLAN_TYPES[0],
             "drawn_by": "", "drawn_date": _today_ddmmyyyy(), "scale": SCALE_OPTIONS[0],
@@ -1686,6 +1742,17 @@ class MainWindow(QMainWindow):
         fm.addSeparator()
         self._export_menu = fm.addMenu("Export")
         fm.addSeparator()
+        macro_menu = fm.addMenu("Macro")
+        install_macros_act = QAction("Install ScanArc Macros to FreeCAD…", self)
+        install_macros_act.setToolTip(
+            "Copy ScanArcExportPDF, ScanArcExportDXF and ScanArcLightDark\n"
+            "into FreeCAD's own user Macro folder so they show up in its\n"
+            "Macro menu. Safe to re-run any time — always overwrites with\n"
+            "the version bundled in this cloud2section install."
+        )
+        install_macros_act.triggered.connect(self._install_freecad_macros)
+        macro_menu.addAction(install_macros_act)
+        fm.addSeparator()
         qa = QAction("Quit", self); qa.setShortcut(QKeySequence.StandardKey.Quit)
         qa.triggered.connect(self.close); fm.addAction(qa)
 
@@ -1763,16 +1830,6 @@ class MainWindow(QMainWindow):
         info_act = QAction("Project Information", self)
         info_act.triggered.connect(self._show_project_info)
         wm.addAction(info_act)
-        wm.addSeparator()
-        install_macros_act = QAction("Install ScanArc Macros to FreeCAD", self)
-        install_macros_act.setToolTip(
-            "Copy ScanArcExportPDF, ScanArcExportDXF and ScanArcLightDark\n"
-            "into FreeCAD's own user Macro folder so they show up in its\n"
-            "Macro menu. Safe to re-run any time — always overwrites with\n"
-            "the version bundled in this cloud2section install."
-        )
-        install_macros_act.triggered.connect(self._install_freecad_macros)
-        wm.addAction(install_macros_act)
         wm.addSeparator()
         about_act = QAction("About cloud2section", self)
         about_act.triggered.connect(self._show_about)
@@ -1864,6 +1921,20 @@ class MainWindow(QMainWindow):
         self._cell_size_combo.currentTextChanged.connect(self._on_cell_size_changed)
         cell_hl.addWidget(self._cell_size_combo, 1)
         clouds_lay.addWidget(cell_row)
+
+        # Project-wide transparent-background toggle (TOML transparent_background,
+        # v0.27.0 -- previously TOML-only with no GUI control at all).
+        self._transparent_bg_cb = QCheckBox("Transparent background")
+        self._transparent_bg_cb.setToolTip(
+            "Render every PNG with a real alpha channel (white ink) instead "
+            "of an opaque white background, for viewing in a CAD app's dark "
+            "theme -- FreeCAD's Shape Appearance can then re-tint the white "
+            "ink to black for a light background (see the bundled "
+            "ScanArcLightDark macro). Changing this marks every "
+            "facade/section/plan for re-render."
+        )
+        self._transparent_bg_cb.toggled.connect(self._on_transparent_bg_changed)
+        clouds_lay.addWidget(self._transparent_bg_cb)
 
         clouds_lay.addStretch(1)   # keep rows pinned to the top if given extra height
         side_split.addWidget(clouds_box)
@@ -2906,6 +2977,29 @@ class MainWindow(QMainWindow):
         self._cloud_sep.setVisible(bool(self._state.get("clouds")))
         self._refresh_props_clouds()
         self._refresh_cell_size_combo()
+        self._refresh_transparent_bg_cb()
+
+    def _refresh_transparent_bg_cb(self):
+        """Sync the Transparent background checkbox to state, without firing
+        _on_transparent_bg_changed (would otherwise re-mark/re-enqueue
+        everything just from loading a project)."""
+        cur = bool(self._state.get("project", {}).get("transparent_background", False))
+        self._transparent_bg_cb.blockSignals(True)
+        self._transparent_bg_cb.setChecked(cur)
+        self._transparent_bg_cb.blockSignals(False)
+
+    def _on_transparent_bg_changed(self, checked: bool):
+        """User toggled the project-wide transparent-background setting.
+        Every already-rendered image was produced with the old background
+        mode (opaque white vs. real alpha), so enqueue the whole project --
+        same treatment as a cell-size change (see _on_cell_size_changed)."""
+        proj = self._state.setdefault("project", {})
+        if bool(proj.get("transparent_background", False)) == checked:
+            return
+        proj["transparent_background"] = checked
+        self._mark_dirty()
+        for name in self._element_names():
+            self._bg_enqueue(name)
 
     def _refresh_cell_size_combo(self):
         """Sync the Cell size combo's displayed value to state, without firing
@@ -3248,6 +3342,7 @@ class MainWindow(QMainWindow):
         self._log_win.append(f"\n▶ cloud2section run {self._toml_path.name} {' '.join(extra)}\n")
         self._proc = QProcess()
         self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self._proc.setProcessEnvironment(_spawn_env())   # see _kill_process_tree
         self._proc.readyReadStandardOutput.connect(self._on_proc_output)
         self._proc.finished.connect(self._on_proc_done)
         self._proc.errorOccurred.connect(self._on_proc_error)
@@ -3277,7 +3372,7 @@ class MainWindow(QMainWindow):
 
     def _cancel_generate(self):
         if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
-            self._proc.kill()
+            _kill_process_tree(self._proc)
         self._progress_dlg.hide()
         self._set_generating(False)
         self._log_win.append("\n✗ Cancelled\n")
@@ -3416,6 +3511,7 @@ class MainWindow(QMainWindow):
         """Create and start the queue's QProcess (overridable for tests)."""
         proc = QProcess()
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        proc.setProcessEnvironment(_spawn_env())   # see _kill_process_tree
         proc.readyReadStandardOutput.connect(self._bg_on_output)
         proc.finished.connect(self._bg_on_done)
         proc.errorOccurred.connect(self._bg_on_error)
@@ -3476,7 +3572,7 @@ class MainWindow(QMainWindow):
                     sig.disconnect()
                 except TypeError:
                     pass
-            self._bg_proc.kill()
+            _kill_process_tree(self._bg_proc)
         self._bg_proc = None
         if requeue:
             self._bg_dirty |= self._bg_inflight
@@ -3639,6 +3735,7 @@ class MainWindow(QMainWindow):
         self._export_proc = QProcess()
         self._export_proc.setProcessChannelMode(
             QProcess.ProcessChannelMode.MergedChannels)
+        self._export_proc.setProcessEnvironment(_spawn_env())
         self._export_proc.readyReadStandardOutput.connect(self._on_export_output)
         self._export_proc.finished.connect(
             lambda code, _st, k=kind, t=target: self._on_export_done(code, k, t))

@@ -234,8 +234,12 @@ def _merge_images(fresh_images: list[dict], meta_path: Path, proj) -> list[dict]
 
 def _unlink_render_artifacts(png_path: Path) -> None:
     """Best-effort delete of one render PNG plus its CAD-decode sidecars
-    (`<stem>_fcview.png` / `<stem>_dxfview.png`, see freecad_macro/dxf_export)."""
+    (`<stem>_cadview.png`, see layout.prepare_cad_image -- shared by
+    freecad_macro/dxf_export since v0.28.0; `_fcview`/`_dxfview` are the
+    pre-merge legacy names, still swept here so pre-existing sidecars from
+    older cloud2section versions don't become permanent orphans)."""
     for victim in (png_path,
+                   png_path.with_name(png_path.stem + "_cadview.png"),
                    png_path.with_name(png_path.stem + "_fcview.png"),
                    png_path.with_name(png_path.stem + "_dxfview.png")):
         try:
@@ -967,7 +971,7 @@ def export_dxf(project_file: Path, output: Path | None, split: bool):
     DXF per element inside the sections folder, with the image referenced by
     basename and verticals in element-local coordinates (P1 at X=0, Z=0 at
     Y=0).  Images too large for most CADs to display are automatically
-    referenced through a downsampled <name>_dxfview.png sidecar.  Unlike the
+    referenced through a downsampled <name>_cadview.png sidecar.  Unlike the
     FreeCAD macro, DXF exports are one-shot snapshots: re-export after
     changing sections.
     """
