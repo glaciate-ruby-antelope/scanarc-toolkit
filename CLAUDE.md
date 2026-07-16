@@ -396,7 +396,17 @@ the cloud2section package itself (`cloud2section/resources/*.FCMacro`,
 real built wheel, not just the editable dev install — same bundling pattern
 as the built-in SVG title-block template, see "Built-in template" above).
 They stay bundled here deliberately — they must remain consistent with the
-layers and document structure the generated macro creates:
+layers and document structure the generated macro creates (**that
+consistency has already broken once**: v0.28.0 shortened the to-print group
+label from `"<n> <name> To print"` to `"<n> to print"` — lowercase t — and
+`ScanArcExportDXF`'s `_is_toprint_group` still matched only the capital-T
+suffix, so every element's traced content silently fell out of the export
+as an "unsupported type: DocumentObjectGroup" skip (real report, v0.30.0
+fix: the suffix match is now case-insensitive, covering both label
+vintages). When touching a label/structure the generated macro emits, grep
+the resources macros for it.) Both exporters show a `_ProgressBar`
+(QProgressDialog, no cancel, stepped per element/page — v0.30.0) so FreeCAD
+no longer looks frozen on big documents:
 
 - **`ScanArcExportPDF.FCMacro`** — combine every TechDraw page in the active
   document into one ordered PDF (was `Templates/ExportAllPagesPDF.FCMacro`).
@@ -407,7 +417,13 @@ layers and document structure the generated macro creates:
   overwriting the previous day's PDF. Still just a suggestion in the save
   dialog; the user can rename it before saving.
 - **`ScanArcExportDXF.FCMacro`** — export each element's hand-traced content
-  to its own DXF (was `Templates/ExportFloorDXF.FCMacro`).
+  to its own DXF (was `Templates/ExportFloorDXF.FCMacro`). An object whose
+  Shape is completely **empty** (null / no vertices — a leftover failed
+  Draft operation, e.g. an errored Offset) is skipped with an explicit
+  "nothing is missing from the DXF" report message (v0.30.0), distinct from
+  the genuinely-invalid-shape skip that points at Part > Check geometry —
+  a real project's report showed four such leftovers and read as data loss
+  when nothing was actually lost.
 - **`ScanArcLightDark.FCMacro`** (new) — flips BOTH transparent xray
   renders AND the user's own traced linework layers between light/dark
   ink in one action, since both have the identical invisibility problem on
@@ -544,12 +560,15 @@ it as the current container, so any Draft/BIM geometry the user draws
 afterwards is filed inside that Level automatically. Plans are flagged IFC
 `Building Storey`; facades/sections are generic Levels.
 
-Plan Levels contain **1 image + 1 datum**; facade/section Levels contain
-**1 image + 1 datum + 1 section line**. A datum is a single object holding
-**both** Datum A and Datum B as independent black **crosses** (one horizontal
-+ one vertical line through its centre, each 4 m long, with its own centre
-vertex as the snap point). Plans and facades/sections use the identical datum
-representation.
+Every Level contains **1 image + 1 datum object** (v0.30.0 — the separate
+`<name> Section Line` object was merged into the vertical elements' datum
+compound; see "Datum objects merged into one per element" below). A datum is
+a single object holding **both** Datum A and Datum B as independent black
+**crosses** (one horizontal + one vertical line through its centre, each 4 m
+long, with its own centre vertex as the snap point); for facades/sections
+the same compound also carries the **section line** (the P1→P2 pick laid
+horizontal, with snappable endpoint vertices). Plans and facades/sections
+use the identical datum representation.
 
 **Naming** (no underscores anywhere — labels use spaces):
 - Level label = element name, optionally prefixed with its drawing number
@@ -561,11 +580,17 @@ representation.
   name (fallback `Building`)
 - Image (`Image::ImagePlane`) label = `<name> Image` (suffixed so it never
   collides with its same-named parent Level)
-- Datum label = `<name> Datum` (one object, both crosses)
-- Section line label = `<name> Section Line`
+- Datum label = `<name> Datum` (one object: both crosses, plus the section
+  line for facades/sections)
 - Internal Names of the geometry are alphanumeric, no spaces/underscores
-  (`FWImage`, `FWDatum`, `FWSectionLine`); the Z=0 line is `Z0Line` / label
-  `Z0 Level`. Arch container Names (Site/Building/Levels) are FreeCAD-assigned
+  (`FWImage`, `FWDatum`); the Z=0 line is `Z0Line` / label
+  `Z0 Level`. **FreeCAD silently prefixes an internal Name that starts with
+  a digit with `_`** (`"1OGDatum"` → stored as `"_1OGDatum"`, verified on
+  1.1.1) — every lookup in the generated macro therefore goes through
+  `_get_obj(name)`, which falls back to the `_`-mangled form, keeping the
+  upserts idempotent for elements named with a leading digit (e.g. a plan
+  `1. OG`); before v0.30.0 every re-run duplicated those objects.
+  Arch container Names (Site/Building/Levels) are FreeCAD-assigned
   (not controllable), so those objects are upserted by a hidden `C2SKey`
   custom property via `_find_by_key`, which only matches objects carrying an
   `IfcType` property (never the geometry inside a Level) — this is deliberately
@@ -578,8 +603,9 @@ representation.
 
 *Facade/section Levels:* `Image::ImagePlane` (Band 3) + `<name> Datum` (Datum
 A/B are the plan's Datum A/B world points, rigidly mapped into this section's
-frame, Band 2) + `<name> Section Line` (the P1→P2 pick laid horizontal on the
-Band-2 centreline, black, width 3, from P1 at u=0 to P2 at u=pick length).
+frame, Band 2 — plus the section line: the P1→P2 pick laid horizontal on the
+Band-2 centreline, from P1 at u=0 to P2 at u=pick length, in the same
+compound).
 
 The mapping is the rigid transform that lays the section line horizontal
 (`u_hat` → +X, P1 at perp=0). Being rigid, `|A−B|` is identical on the plan and
@@ -607,6 +633,17 @@ layout is computed from ALL images present).
 ### Macro structure (freecad_macro.py)
 
 Helpers in the generated macro:
+- `_get_obj(name)` — `doc.getObject` with a `_`-prefix fallback for
+  digit-leading names (see the FreeCAD name-mangling note under "Naming"
+  above); ALL generated lookups go through it — never call `doc.getObject`
+  directly in emitted code.
+- `_Progress` — a `QProgressDialog` (no cancel button; no-op headless or
+  without a Qt binding) stepped once per element plus a setup and a final
+  recompute step, so FreeCAD no longer looks frozen on big imports
+  (v0.30.0). The same pattern (as `_ProgressBar`) lives in
+  `ScanArcExportDXF`/`ScanArcExportPDF.FCMacro` for their per-element/page
+  export loops. Granularity is between-steps only — a single huge PNG
+  texture load still blocks the event loop inside its step.
 - `_find_by_key(key)` — find an existing Arch container by its hidden
   `C2SKey` custom property; only matches objects with an `IfcType` property.
 - `_find_by_label(label)` — the old Label-matching lookup, migration fallback
@@ -623,11 +660,13 @@ Helpers in the generated macro:
   — `Arch.makeBuildingPart`; `storey=True` sets IfcType `Building Storey` (plans)
 - `_upsert_group(name, label)` — plain `App::DocumentObjectGroup`
 - `_upsert_plane(name, label, filepath, cx, cy, cz, xsize, ysize)` — image plane (flat, no rotation)
-- `_upsert_datum_pair(name, label, ax, ay, bx, by, cz, arm_mm)` — both Datum A
-  and Datum B as black crosses (2 lines each, each 2·arm_mm long) + their own
-  centre vertex, in a single object
+- `_upsert_datum_pair(name, label, ax, ay, bx, by, cz, arm_mm, north_deg=None,
+  section_line=None)` — both Datum A and Datum B as black crosses (2 lines
+  each, each 2·arm_mm long) + their own centre vertex, in a single object;
+  `section_line=(x1, y1, x2, y2)` (facades/sections) bakes the section line
+  into the same compound, `north_deg` (plans) the origin north symbol
 - `_upsert_line(name, label, x1, y1, x2, y2, cz, color, width)` — coloured
-  line (Z0 Level line and per-element section lines)
+  line (Z0 Level line and the plans' section tick-marks)
 - `_upsert_draft_view(name, page, source_group, scale)` — a
   `TechDraw::DrawViewDraft` on the page, `Source=source_group`
 - `_nest(parent, *children)` — file children into a group-like parent via
@@ -1279,6 +1318,24 @@ still consume the two points separately. **Migration note**: re-running the
 macro against an `.FCStd` built by an older version creates the new `<name>
 Datum` object but leaves the old `<name> Datum A`/`<name> Datum B` pair
 orphaned — delete the old pair once, by hand, after upgrading.
+
+**Facade/section datums also carry the section line (v0.30.0, user
+request)** — `_upsert_datum_pair`'s `section_line=(x1, y1, x2, y2)` kwarg
+(verticals only, same XY band-2 coordinates the standalone object used, z =
+the compound's own `cz`) bakes the P1→P2 pick line plus two snappable
+endpoint vertices into the same compound, so every Level holds exactly one
+reference object beside its image, matching plans. The standalone `<name>
+Section Line` object is no longer emitted; the macro emits
+`_remove_obj('<base>SectionLine')` per vertical element, so re-running
+against an older document deletes the legacy object automatically (same
+convention as the PageImage/PrintFrame cleanups — no hand-deletion needed,
+unlike the original Datum A/B merge above). Tradeoff, accepted: the section
+line now renders at the datum object's uniform LineWidth 2 instead of its
+old width 3. `layout.py` still produces `ElementLayout.section_line`
+unchanged (DXF/IFC exporters and the sheet layout consume it as before);
+only the macro emission folds it into the datum call. Verified headless
+(freecadcmd, FreeCAD 1.1.1): vertical datum = 5 edges (2 crosses + line),
+double-run adds zero objects.
 
 **Plan datums additionally carry a north symbol at the project origin** —
 `_upsert_datum_pair`'s `north_deg` kwarg (emitted for plans only, `0.0` when
@@ -2068,7 +2125,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.29.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.30.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin
 

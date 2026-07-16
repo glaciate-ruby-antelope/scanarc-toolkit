@@ -6,9 +6,9 @@
 # Builds a BIM (Arch) hierarchy:
 #   Site
 #    └ Building (<project>)
-#       ├ Plans      (group) → one Level per plan      (image + 2 datums)
-#       ├ Facades    (group) → one Level per facade    (image + 2 datums + line)
-#       └ Sections   (group) → one Level per section   (image + 2 datums + line)
+#       ├ Plans      (group) → one Level per plan      (image + datum object)
+#       ├ Facades    (group) → one Level per facade    (image + datum object
+#       └ Sections   (group) → one Level per section    incl. section line)
 #
 # Each Level is an Arch BuildingPart: double-click it to activate, then draw —
 # your Draft/BIM lines land inside that Level automatically.
@@ -46,6 +46,77 @@ if doc is None:
 # Fit the view only on the first run into a fresh (empty) document -- a
 # re-run updates objects in place and must keep the user's zoom/position.
 _fit_view = not doc.Objects
+
+
+class _Progress:
+    """Progress dialog so FreeCAD doesn't look frozen while the macro loads
+    big images. Updates once per element (loading one huge PNG texture still
+    blocks the event loop -- that's FreeCAD's image plane, not this macro).
+    No cancel button: the macro is idempotent, so aborting buys nothing a
+    re-run wouldn't redo anyway. No-op headless (freecadcmd) or without a
+    Qt binding."""
+
+    def __init__(self, total):
+        self._dlg = None
+        self._i = 0
+        if not (getattr(FreeCAD, "GuiUp", False) and FreeCADGui is not None):
+            return
+        widgets = None
+        for modname in ("PySide6.QtWidgets", "PySide2.QtWidgets", "PySide.QtGui"):
+            try:
+                widgets = __import__(modname, fromlist=["QProgressDialog"])
+                break
+            except ImportError:
+                continue
+        if widgets is None:
+            return
+        try:
+            dlg = widgets.QProgressDialog(
+                "Preparing…", "", 0, total, FreeCADGui.getMainWindow())
+            dlg.setCancelButton(None)
+            dlg.setWindowTitle("cloud2section: import")
+            dlg.setMinimumDuration(0)
+            dlg.setAutoClose(False)
+            dlg.setAutoReset(False)
+            dlg.setValue(0)
+            self._widgets = widgets
+            self._dlg = dlg
+        except Exception:
+            self._dlg = None
+
+    def step(self, text):
+        self._i += 1
+        if self._dlg is None:
+            return
+        try:
+            self._dlg.setLabelText(text)
+            self._dlg.setValue(self._i)
+            self._widgets.QApplication.processEvents()
+        except Exception:
+            pass
+
+    def close(self):
+        if self._dlg is None:
+            return
+        try:
+            self._dlg.close()
+        except Exception:
+            pass
+
+
+def _get_obj(name):
+    """doc.getObject(), tolerant of FreeCAD's silent renaming of internal
+    Names that start with a digit: addObject("Part::Feature", "1OGDatum")
+    (element "1. OG") actually stores the object as "_1OGDatum", so a plain
+    getObject with the requested name finds nothing and every macro re-run
+    would create a duplicate instead of updating in place. The mangling is
+    deterministic (a single "_" prefix), so falling back to it keeps the
+    upserts idempotent -- including for documents that already carry the
+    mangled names from earlier runs."""
+    obj = doc.getObject(name)
+    if obj is None and name and name[0].isdigit():
+        obj = doc.getObject("_" + name)
+    return obj
 
 
 def _find_by_key(key):
@@ -169,7 +240,7 @@ def _upsert_level(key, label, legacy_label, storey=False, plan_number=None, plan
 
 
 def _upsert_group(name, label):
-    obj = doc.getObject(name)
+    obj = _get_obj(name)
     if obj is None:
         obj = doc.addObject("App::DocumentObjectGroup", name)
     obj.Label = label
@@ -236,7 +307,7 @@ def _upsert_plane(name, label, filepath, cx_mm, cy_mm, cz_mm,
     if not os.path.isfile(filepath):
         FreeCAD.Console.PrintError(f"[cloud2section] Image not found: {filepath}\n")
         return None
-    obj = doc.getObject(name)
+    obj = _get_obj(name)
     if obj is None:
         obj = doc.addObject("Image::ImagePlane", name)
     obj.Label     = label
@@ -257,7 +328,7 @@ def _upsert_plane(name, label, filepath, cx_mm, cy_mm, cz_mm,
 def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
                  color=(0.0, 0.0, 0.0), width=2.0):
     """Coloured line between two XY positions."""
-    obj = doc.getObject(name)
+    obj = _get_obj(name)
     if obj is None:
         obj = doc.addObject("Part::Feature", name)
     obj.Shape = Part.makeLine(
@@ -342,7 +413,7 @@ def _north_symbol(z_mm, north_deg):
 
 
 def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm=800.0,
-                       north_deg=None):
+                       north_deg=None, section_line=None):
     """Both datum crosses (Datum A + Datum B) as ONE object -- two black crosses
     (each one horizontal + one vertical line through its centre), each with its
     own centre vertex as an independently snappable point. Each line is
@@ -354,7 +425,13 @@ def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm=80
     north_deg (plans only, never None there) additionally bakes a north
     symbol at the project origin into the same compound -- lifted one notch
     above the opaque plan image (same trick as the Z0 Level line), since the
-    origin usually lies ON the plan."""
+    origin usually lies ON the plan.
+
+    section_line (facades/sections only) is an (x1, y1, x2, y2) tuple baking
+    the element's section line -- the P1->P2 pick laid horizontal on the
+    band-2 centreline -- into the same compound, so each facade/section Level
+    holds ONE reference object (image aside), same as a plan. Its endpoints
+    are independently snappable vertices, like the cross centres."""
     def _cross(cx, cy):
         c = FreeCAD.Vector(cx, cy, cz_mm)
         hx = FreeCAD.Vector(arm_mm, 0, 0)
@@ -365,7 +442,11 @@ def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm=80
     shapes = _cross(ax_mm, ay_mm) + _cross(bx_mm, by_mm)
     if north_deg is not None:
         shapes += _north_symbol(cz_mm + 1.0, north_deg)
-    obj = doc.getObject(name)
+    if section_line is not None:
+        p1 = FreeCAD.Vector(section_line[0], section_line[1], cz_mm)
+        p2 = FreeCAD.Vector(section_line[2], section_line[3], cz_mm)
+        shapes += [Part.makeLine(p1, p2), Part.Vertex(p1), Part.Vertex(p2)]
+    obj = _get_obj(name)
     if obj is None:
         obj = doc.addObject("Part::Feature", name)
     obj.Shape = Part.Compound(shapes)
@@ -433,12 +514,12 @@ def _upsert_page(name, label, template_path, editable_texts):
     Starts with no Views -- the user assembles the actual drawing by hand."""
     template_path = _resolve_path(template_path)
     tmpl_name = name + "Template"
-    tmpl = doc.getObject(tmpl_name)
+    tmpl = _get_obj(tmpl_name)
     if tmpl is None:
         tmpl = doc.addObject("TechDraw::DrawSVGTemplate", tmpl_name)
     tmpl.Template = template_path
     tmpl.Label = label + " Template"
-    page = doc.getObject(name)
+    page = _get_obj(name)
     if page is None:
         page = doc.addObject("TechDraw::DrawPage", name)
     page.Template = tmpl
@@ -492,7 +573,7 @@ def _upsert_draft_view(name, page, source_group, scale, line_width):
     Source/Scale/addView try above so a property glitch here can never again
     skip that essential wiring (the exact failure mode of the Source-as-list
     bug this docstring already warns about)."""
-    view = doc.getObject(name)
+    view = _get_obj(name)
     try:
         if view is None:
             view = doc.addObject("TechDraw::DrawViewDraft", name)
@@ -520,11 +601,11 @@ def _remove_obj(name):
     """Delete a legacy object by internal Name if it exists (cleanup of
     objects older macro versions created and this version no longer emits,
     e.g. the per-page background image views and Print Frames)."""
-    obj = doc.getObject(name)
+    obj = _get_obj(name)
     if obj is None:
         return
     try:
-        doc.removeObject(name)
+        doc.removeObject(obj.Name)
     except Exception:
         pass
 
@@ -545,6 +626,9 @@ def _nest(parent, *children):
             except Exception:
                 pass
 
+
+_progress = _Progress(6)
+_progress.step('Site / Building / layers…')
 
 # ── Site > Building
 _site = _upsert_site('Site', {'Address': '', 'PostalCode': '', 'City': ''})
@@ -568,26 +652,27 @@ _folder_sections = _upsert_group('FolderSections', '30 Sections')
 _nest(_building, _folder_sections)
 
 # ── nord
+_progress.step('nord (1/4)…')
 _level, _level_created = _upsert_level('nord', 'nord', 'nord', storey=False, plan_number=None, plan_name='nord')
 _img = _upsert_plane('nordImage', 'nord Image', '/nonexistent/proj/sections/nord.png', 6120.000, 22760.000, -100.0, 12000.000, 8000.000)
-_datum = _upsert_datum_pair('nordDatum', 'nord Datum', -2200.000, 10120.000, 6440.000, 16760.000, -100.0)
+_datum = _upsert_datum_pair('nordDatum', 'nord Datum', -2200.000, 10120.000, 6440.000, 16760.000, -100.0, section_line=(1120.000, 11440.000, 11120.000, 11440.000))
 _assign_layer(_layer_datum, _datum)
-_sl = _upsert_line('nordSectionLine', 'nord Section Line', 1120.000, 11440.000, 11120.000, 11440.000, -100.0, (0.0, 0.0, 0.0), 3.0)
-_assign_layer(_layer_datum, _sl)
-_nest(_level, _img, _datum, _sl)
+_nest(_level, _img, _datum)
+_remove_obj('nordSectionLine')
 _nest(_folder_facades, _level)
 
 # ── AA
+_progress.step('AA (2/4)…')
 _level, _level_created = _upsert_level('AA', 'AA', 'AA', storey=False, plan_number=None, plan_name='AA')
 _img = _upsert_plane('AAImage', 'AA Image', '/nonexistent/proj/sections/AA.png', 18490.000, 22260.000, -100.0, 11300.000, 6400.000)
-_datum = _upsert_datum_pair('AADatum', 'AA Datum', 13320.000, 16760.000, 19960.000, 8120.000, -100.0)
+_datum = _upsert_datum_pair('AADatum', 'AA Datum', 13320.000, 16760.000, 19960.000, 8120.000, -100.0, section_line=(13640.000, 11440.000, 23640.000, 11440.000))
 _assign_layer(_layer_datum, _datum)
-_sl = _upsert_line('AASectionLine', 'AA Section Line', 13640.000, 11440.000, 23640.000, 11440.000, -100.0, (0.0, 0.0, 0.0), 3.0)
-_assign_layer(_layer_datum, _sl)
-_nest(_level, _img, _datum, _sl)
+_nest(_level, _img, _datum)
+_remove_obj('AASectionLine')
 _nest(_folder_sections, _level)
 
 # ── EG
+_progress.step('EG (3/4)…')
 _level, _level_created = _upsert_level('EG', 'EG', 'EG', storey=True, plan_number=None, plan_name='EG')
 _img = _upsert_plane('EGImage', 'EG Image', '/nonexistent/proj/sections/EG.png', 1000.000, 2000.000, -100.0, 8000.000, 6000.000)
 _datum = _upsert_datum_pair('EGDatum', 'EG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0, north_deg=0.0)
@@ -596,6 +681,7 @@ _nest(_level, _img, _datum)
 _nest(_folder_plans, _level)
 
 # ── 1. OG
+_progress.step('1. OG (4/4)…')
 _level, _level_created = _upsert_level('1OG', '1. OG', '1. OG', storey=True, plan_number=None, plan_name='1. OG')
 _img = _upsert_plane('1OGImage', '1. OG Image', '/nonexistent/proj/sections/1. OG.png', 1200.000, 2100.000, -100.0, 7000.000, 5500.000)
 _datum = _upsert_datum_pair('1OGDatum', '1. OG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0, north_deg=0.0)
@@ -609,7 +695,9 @@ _assign_layer(_layer_datum, _z0)
 _nest(_building, _z0)
 
 
+_progress.step('Finalizing (recompute)…')
 doc.recompute()
+_progress.close()
 if _fit_view and FreeCAD.GuiUp and FreeCADGui is not None:
     try:
         FreeCADGui.activeDocument().activeView().viewTop()

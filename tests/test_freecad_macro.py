@@ -710,6 +710,40 @@ def test_plan_datums_carry_north_angle_verticals_do_not(project_dir):
     assert all("north_deg" not in l for l in verticals)
 
 
+def test_generated_lookups_survive_digit_leading_names(project_dir):
+    """FreeCAD silently renames an internal Name that starts with a digit
+    ("1OGDatum" -> "_1OGDatum"), so a plain doc.getObject(requested-name)
+    finds nothing on re-run and every upsert would duplicate its object
+    (verified empirically on FreeCAD 1.1.1). Every generated lookup must go
+    through the _get_obj helper, which falls back to the "_"-mangled name."""
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    text = render_macro(layout, proj=_fake_proj(page_template="/abs/tpl.svg"))
+    assert "def _get_obj(name):" in text
+    # No generated code may call doc.getObject directly any more -- the only
+    # occurrences left must be inside _get_obj's own body/docstring.
+    helper_body = text.split("def _get_obj(name):")[1].split("\ndef ")[0]
+    assert text.count("doc.getObject") == helper_body.count("doc.getObject")
+
+
+def test_section_line_baked_into_vertical_datum(project_dir):
+    """Facade/section datums carry their section line inside the compound
+    (one reference object per Level, like plans); the old standalone
+    SectionLine object is no longer emitted and gets a legacy cleanup
+    _remove_obj instead. Plans get neither."""
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    text = render_macro(layout)
+    datum_calls = [l for l in text.splitlines()
+                   if l.startswith("_datum = _upsert_datum_pair(")]
+    plans = [l for l in datum_calls if "'EGDatum'" in l or "'1OGDatum'" in l]
+    verticals = [l for l in datum_calls if "'nordDatum'" in l or "'AADatum'" in l]
+    assert len(plans) == 2 and len(verticals) == 2
+    assert all("section_line=(" in l for l in verticals)
+    assert all("section_line" not in l for l in plans)
+    assert "_sl = _upsert_line(" not in text
+    assert "_remove_obj('nordSectionLine')" in text
+    assert "_remove_obj('AASectionLine')" in text
+
+
 def test_plan_datum_north_symbol_defaults_to_plus_y(project_dir):
     """No proj at all still emits the symbol (it marks the rotation origin),
     pointing project +Y (north_deg=0.0)."""

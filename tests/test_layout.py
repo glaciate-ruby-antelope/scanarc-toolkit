@@ -15,7 +15,8 @@ the v0.27.1 "10 Plans"/"20 Facades"/"30 Sections" folder-label prefixes, so
 FreeCAD's own alphabetically-sorted "Add to group" menu lists them in that
 order instead of Facades-Plans-Sections; the v0.29.0 first-run-only
 viewTop/ViewFit gate — `_fit_view = not doc.Objects` — so a re-run keeps the
-user's camera).
+user's camera; the v0.30.0 section-line-into-datum merge + _Progress dialog
++ _get_obj digit-leading-Name lookup fallback).
 """
 
 import json
