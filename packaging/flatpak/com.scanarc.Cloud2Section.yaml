@@ -13,12 +13,6 @@ finish-args:
   # The app reads point clouds and writes outputs anywhere the user picks, and the
   # generated .FCMacro embeds absolute image paths that FreeCAD must later read.
   - --filesystem=host
-  # File > Macro > Install ScanArc Macros to FreeCAD… locates FreeCAD's own user Macro
-  # directory by running `freecadcmd`/`flatpak run --command=freecadcmd
-  # org.freecad.FreeCAD` on the HOST via `flatpak-spawn --host` (freecad_macros.py
-  # find_freecad_macro_dir) -- this sandbox can't see a host freecadcmd or spawn a
-  # nested flatpak without this permission.
-  - --talk-name=org.freedesktop.Flatpak
   # No runtime network access: the app is fully local.
 
 modules:

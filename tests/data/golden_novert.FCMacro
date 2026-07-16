@@ -43,6 +43,9 @@ except Exception as exc:                      # pragma: no cover - runs in FreeC
 doc = FreeCAD.activeDocument()
 if doc is None:
     doc = FreeCAD.newDocument("Sections")
+# Fit the view only on the first run into a fresh (empty) document -- a
+# re-run updates objects in place and must keep the user's zoom/position.
+_fit_view = not doc.Objects
 
 
 def _find_by_key(key):
@@ -570,7 +573,7 @@ _nest(_folder_plans, _level)
 
 
 doc.recompute()
-if FreeCAD.GuiUp and FreeCADGui is not None:
+if _fit_view and FreeCAD.GuiUp and FreeCADGui is not None:
     try:
         FreeCADGui.activeDocument().activeView().viewTop()
         FreeCADGui.SendMsgToActiveView("ViewFit")

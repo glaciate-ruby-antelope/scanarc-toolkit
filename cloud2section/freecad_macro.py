@@ -413,6 +413,9 @@ except Exception as exc:                      # pragma: no cover - runs in FreeC
 doc = FreeCAD.activeDocument()
 if doc is None:
     doc = FreeCAD.newDocument("Sections")
+# Fit the view only on the first run into a fresh (empty) document -- a
+# re-run updates objects in place and must keep the user's zoom/position.
+_fit_view = not doc.Objects
 
 
 def _find_by_key(key):
@@ -917,7 +920,7 @@ def _nest(parent, *children):
 _MACRO_FOOTER = '''\
 
 doc.recompute()
-if FreeCAD.GuiUp and FreeCADGui is not None:
+if _fit_view and FreeCAD.GuiUp and FreeCADGui is not None:
     try:
         FreeCADGui.activeDocument().activeView().viewTop()
         FreeCADGui.SendMsgToActiveView("ViewFit")
@@ -933,7 +936,8 @@ FreeCAD.Console.PrintMessage(
 '''
 
 
-def generate_macro(metadata_path: Path, macro_path: Path, proj=None) -> list[str]:
+def generate_macro(metadata_path: Path, macro_path: Path, proj=None,
+                   persist_anchors: bool = False) -> list[str]:
     """Read sections.json and write a FreeCAD BIM macro to macro_path.
 
     Returns any oversized-image sidecar warnings (see `_prepare_image`).
@@ -943,8 +947,14 @@ def generate_macro(metadata_path: Path, macro_path: Path, proj=None) -> list[str
     `north_deg`; only the matching scale bar anywhere) are derived into the
     sections folder and the pages reference those instead of the source SVG
     (see `template_svg.derive_page_templates`).
+
+    `persist_anchors=True` (the CLI's real call sites) pins the computed
+    layout anchors back into sections.json so later re-renders/exports keep
+    every already-placed object exactly where it is (see
+    `layout.compute_layout`); the default leaves the file untouched (tests
+    run against read-only fixtures).
     """
-    layout = load_layout(metadata_path)
+    layout = load_layout(metadata_path, persist=persist_anchors)
     warnings: list[str] = []
     template_variants = None
     if proj is not None and getattr(proj, "page_template", None):

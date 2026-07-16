@@ -45,7 +45,6 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── ifc_export.py    IFC4 emitter (ifcopenshell; storey per element)
 │   ├── gui.py           PyQt6 main window, TOML I/O, cloud loader thread
 │   ├── canvas.py        QGraphicsView canvases + interactive items
-│   ├── freecad_macros.py bundled ScanArc utility macro install (Window menu)
 │   └── resources/       bundled title-block SVG + utility .FCMacro files (package data;
 │                          single source of truth — see "Exports"/"Print pages" below)
 ├── tests/              ← pytest suite (geometry/projection/project/CLI helpers/GUI TOML I/O/
@@ -387,7 +386,7 @@ automates — the reason `transparent_background` only ever needs to bake in
 **one** ink colour (white) rather than generating both light and dark
 variants per element.
 
-## Bundled ScanArc FreeCAD utility macros (`freecad_macros.py`, v0.27.0)
+## Bundled ScanArc FreeCAD utility macros (v0.27.0; install UI removed v0.29.0)
 
 Three **standalone** utility macros — fixed scripts a user runs from
 FreeCAD's own Macro menu against an already-built document, as opposed to
@@ -395,7 +394,9 @@ FreeCAD's own Macro menu against an already-built document, as opposed to
 the cloud2section package itself (`cloud2section/resources/*.FCMacro`,
 `[tool.setuptools.package-data]` in `pyproject.toml`; confirmed present in a
 real built wheel, not just the editable dev install — same bundling pattern
-as the built-in SVG title-block template, see "Built-in template" above):
+as the built-in SVG title-block template, see "Built-in template" above).
+They stay bundled here deliberately — they must remain consistent with the
+layers and document structure the generated macro creates:
 
 - **`ScanArcExportPDF.FCMacro`** — combine every TechDraw page in the active
   document into one ordered PDF (was `Templates/ExportAllPagesPDF.FCMacro`).
@@ -442,42 +443,23 @@ as the built-in SVG title-block template, see "Built-in template" above):
 
 `cloud2section/resources/*.FCMacro` is the only copy of each macro on disk —
 the old `Templates/` folder (originally symlinks into these same files) was
-removed as redundant once the macros were bundled into the package and
-reachable via File → Macro → Install ScanArc Macros to FreeCAD… (moved out of
-Window in v0.28.0 — Macro now groups with the other File-menu generation
-actions instead of the miscellaneous Window menu).
+removed as redundant once the macros were bundled into the package.
 
-**Installing into FreeCAD**: `freecad_macros.find_freecad_macro_dir()` does
-NOT guess FreeCAD's macro directory path (it's version-specific and differs
-between a native install and the Flatpak — e.g. Flatpak's own data dir is
-`~/.var/app/org.freecad.FreeCAD/data/FreeCAD/v1-1/Macro`, where the `v1-1`
-segment changes every FreeCAD release and would silently break a hardcoded
-guess). Instead it shells out to `freecadcmd -c "import FreeCAD; print(FreeCAD.getUserMacroDir(True))"`
-— fast, no GUI/display needed — trying a native `freecadcmd` on PATH first,
-then `flatpak run --command=freecadcmd org.freecad.FreeCAD`. `install_macros(dir)`
-copies all three into that directory, overwriting any existing copy (safe to
-re-run any time; always syncs to whatever version shipped with the current
-cloud2section install). **GUI**: File > Macro > Install ScanArc Macros to
-FreeCAD… (`MainWindow._install_freecad_macros`) wires this up with status-bar
-+ message-box feedback; a missing FreeCAD install or a write failure reports
-clearly rather than silently doing nothing.
-
-**Flatpak sandbox escape (v0.28.0 fix — real bug, not hypothetical):**
-cloud2section itself ships as a Flatpak (see "Packaging" below), and from
-inside that sandbox `shutil.which("freecadcmd")`/`shutil.which("flatpak")`
-never find anything — the sandbox's own PATH doesn't carry host binaries, and
-spawning a nested flatpak from inside a sandbox is blocked outright without
-escaping first. The old code always fell through to "Couldn't find FreeCAD's
-user Macro directory" even with FreeCAD installed and working on the host.
-`find_freecad_macro_dir()` now checks `_in_flatpak()` (`/.flatpak-info`
-exists or `FLATPAK_ID` is set) and, when sandboxed, prefixes every candidate
-with `flatpak-spawn --host` and probes by actually **running** the command on
-the host (`_probe`), never `shutil.which` — same escape pattern the removed
-`.FCStd`-export feature's `freecad_export.py` used. The Flatpak manifest
-(`packaging/flatpak/com.scanarc.Cloud2Section.yaml`) needs
-`--talk-name=org.freedesktop.Flatpak` for `flatpak-spawn --host` to work at
-all; without it this still fails inside a real Flatpak build even with the
-code fix. The native (non-sandboxed) discovery path is unchanged.
+**There is no in-app installer any more (removed v0.29.0).** The
+File > Macro > Install ScanArc Macros to FreeCAD… menu item and its backing
+module `freecad_macros.py` (freecadcmd-based macro-dir discovery,
+`flatpak-spawn --host` sandbox escape, `install_macros`) were dropped by
+user decision — the feature still didn't work reliably in practice, and the
+user prefers installing the macros into FreeCAD's Macro folder by hand when
+needed. The Flatpak manifest's `--talk-name=org.freedesktop.Flatpak`
+permission existed solely for that discovery path and was removed with it.
+Two lessons from the removed code, kept for the next person tempted to
+rebuild it: FreeCAD's user macro dir must be queried (`freecadcmd -c
+"...getUserMacroDir(True)"`), never guessed (the path is version-specific,
+e.g. the Flatpak's `.../FreeCAD/v1-1/Macro` segment changes every release);
+and from inside a Flatpak sandbox `shutil.which` never finds host binaries —
+every probe must actually run the command on the host via
+`flatpak-spawn --host`, which needs that `--talk-name` permission back.
 
 ## Recommended project folder layout
 
@@ -503,7 +485,11 @@ project folder requires re-running `cloud2section run` to regenerate the macro.
 ## FreeCAD macro — what it generates
 
 All images are imported **flat on the XY plane at Z = -10 cm** (Z = -100 mm).
-The macro finishes by calling `viewTop()` + ViewFit so FreeCAD opens in top view.
+The macro finishes by calling `viewTop()` + ViewFit **only on the first run
+into a fresh (empty) document** (`_fit_view = not doc.Objects`, captured
+before any upserts, v0.29.0) — a re-run updates objects in place and keeps
+the user's zoom/position so they can see what changed (user request: the old
+unconditional ViewFit threw away the working camera on every re-import).
 
 **Layout in the flat plane — three bands (top view, bottom → top in Y):**
 1. **Plans** (Band 1): placed at their real-world XY centre, so the cloud origin
@@ -702,7 +688,41 @@ metadata into a `Layout` of frozen placement primitives (all mm):
 `ElementLayout(name, kind, image: ImagePlacement, datum_a/b: DatumCross,
 section_line: LinePrim|None)` in sections.json order, plus `z0_line` and the
 scaled datum `arm`. The band math and layout constants live here, re-exported
-by `freecad_macro` for back-compat. Three emitters consume a `Layout`:
+by `freecad_macro` for back-compat.
+
+**Sticky layout anchors (v0.29.0) — the world→sheet mapping is pinned once
+computed, in sections.json's top-level `"layout"` key.** A re-rendered image
+routinely comes back with different extents (deeper slab, cell-size change,
+sub-mm float drift), and a from-scratch layout derives its `scale`, band
+zeros and cumulative column X positions from those extents — so a single
+re-render could move content the user had already traced over in FreeCAD
+(real report: extending one section's depth shifted its image so the Z0 line
+no longer crossed it at Z=0, breaking the drawn linework's alignment). The
+first `load_layout(path, persist=True)` — every real CLI export path: `run`'s
+macro, `export macro/dxf/ifc` — writes the computed anchors back into
+sections.json: `scale`, `plan_datums` (the shared corner positions),
+`datum_zero_y`/`image_zero` (band zeros), and `columns` (per-element
+`"<kind>:<name>" → {x, right}`). Stored anchors always win over fresh
+computation, so after the first export **nothing already placed can ever
+move**: a re-rendered image grows/shrinks around its fixed column anchor and
+the fixed `image_zero` (its bottom edge = `image_zero + v_min·1000` still
+maps Z=0 correctly), and only genuinely *new* elements get placed — appended
+to the right of every existing column. Deleted elements' columns are
+deliberately kept (their FreeCAD objects are still in the user's document
+until deleted by hand; a re-added same-name element gets its old spot back);
+a rename patches the column key (`gui._try_rename_metadata_only`); `run`
+carries the key through its wholesale sections.json rewrite. Consequences,
+all accepted in favour of never moving traced-over content: an image that
+grows can close the gap to its neighbour, and reordering elements no longer
+re-flows existing columns (only new elements follow list order). The escape
+hatch is deleting the `"layout"` key from sections.json — the next export
+re-flows the whole sheet from scratch (and FreeCAD objects then move
+accordingly). A meta without the key computes exactly as before the key
+existed, which is what keeps the golden fixtures valid; the default
+`load_layout(path)`/`generate_macro(...)` never write (tests run against
+read-only fixtures).
+
+Three emitters consume a `Layout`:
 
 - **`freecad_macro.render_macro(layout, warnings=None)`** — the .FCMacro
   text (`generate_macro` = `load_layout` + `render_macro`). Output is pinned
@@ -1188,8 +1208,10 @@ Dragging an element to a new tree position (or toggling `include_layout`)
 changes what number `compute_drawing_numbers` assigns — a number change never
 changes pixels, so `gui._renumber_metadata_only()` renames each mismatched
 cached PNG on disk, patches its `sections.json` `filepath`, and re-sorts the
-`images` array to the new project order (the flat-layout band positions
-follow sections.json order at export time), with zero re-rendering. Called
+`images` array to the new project order (before v0.29.0's sticky layout
+anchors, flat-layout band positions followed sections.json order at export
+time; now only *new* elements do — pinned columns stay put), with zero
+re-rendering. Called
 from `_on_tree_reordered`, the props include_layout commit, and `_load_file`
 (a TOML reordered outside the app self-heals on open). Numbering comes from
 `project.compute_drawing_numbers_from_lists` (the dict-friendly core
@@ -1340,17 +1362,18 @@ re-rendered in the background so images are (mostly) ready at export time.
   undo restores) — undo/redo is an accepted gap; the export staleness check
   still catches missing names.
 - **Rename is metadata-only when possible**: a pure rename doesn't need to
-  touch any pixels, but the PNG filename is derived from the element's name
-  and `layout.py`'s column positions are a cumulative sum over every
-  element's rendered width — so a full re-render triggered purely by a
-  rename could come back a fraction of a mm different and shift that
-  element's column and every later one. `_rename_item` tries
-  `_try_rename_metadata_only` first: if `sections.json` has a valid entry+PNG
-  for the old name and the new name doesn't collide, it renames the PNG on
-  disk and patches just the `name`/`filepath` keys in place, keeping every
-  other cached field byte-identical. Falls back to discard+enqueue re-render
-  otherwise (no saved project, no sections.json, no matching entry, name
-  collision, or in-flight batch for either name).
+  touch any pixels, and the PNG filename is derived from the element's name.
+  `_rename_item` tries `_try_rename_metadata_only` first: if `sections.json`
+  has a valid entry+PNG for the old name and the new name doesn't collide,
+  it renames the PNG on disk and patches just the `name`/`filepath` keys in
+  place — plus the element's pinned `"<kind>:<name>"` key in
+  `layout.columns` (v0.29.0 sticky anchors, see "Exports"), without which a
+  renamed element would be treated as new at the next export and jump to the
+  end of the sheet. Falls back to discard+enqueue re-render otherwise (no
+  saved project, no sections.json, no matching entry, name collision, or
+  in-flight batch for either name). (Pre-v0.29.0 this optimization was also
+  what kept a rename from shifting layout columns; the sticky anchors now
+  guarantee that independently.)
 - **On-load staleness check**: `_load_file` enqueues every name in
   `_stale_export_names()`, so a freshly opened project converges to fully
   rendered without a manual Process run. Staleness compares geometry too
@@ -2008,11 +2031,10 @@ Distribution is via **Flatpak** — `packaging/flatpak/`. App ID
 `cloud2section-<version>.flatpak` bundle installable on any distro. Deps are
 pip-installed from PyPI manylinux wheels at build time (no runtime network).
 Sandbox uses `--filesystem=host` because the generated `.FCMacro` embeds
-absolute image paths and the app reads/writes clouds anywhere, plus
-`--talk-name=org.freedesktop.Flatpak` (v0.28.0) so File > Macro > Install
-ScanArc Macros to FreeCAD… can escape the sandbox via `flatpak-spawn --host`
-to locate a host FreeCAD install (see "Flatpak sandbox escape" under
-"Bundled ScanArc FreeCAD utility macros" above). GUI is the
+absolute image paths and the app reads/writes clouds anywhere. (The
+`--talk-name=org.freedesktop.Flatpak` permission added in v0.28.0 was removed
+in v0.29.0 together with the macro-install menu item it served — see
+"Bundled ScanArc FreeCAD utility macros" above.) GUI is the
 `command` (`cloud2section-ui`); CLI via `flatpak run --command=cloud2section
 …`. The desktop/icon/metainfo basenames must equal the app ID.
 `build-flatpak.sh` reads the version from `__init__.py`.
@@ -2046,7 +2068,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.28.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.29.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin
 

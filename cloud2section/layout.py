@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PIL import Image
@@ -111,18 +111,60 @@ class Layout:
     z0_line: LinePrim | None         # None when there are no facades/sections
     arm: float                       # scaled _DATUM_ARM_MM (datum cross half-arm)
     cross_offset: float = 0.0        # scaled _CROSS_OFFSET_MM (Z0-line margin)
+    # Anchors to persist back into sections.json (top-level "layout" key) so
+    # the next compute reuses them -- see the "Sticky anchors" note below.
+    anchors: dict = field(default_factory=dict)
 
 
-def load_layout(metadata_path: Path) -> Layout:
-    """Read sections.json and compute the flat layout."""
+def load_layout(metadata_path: Path, persist: bool = False) -> Layout:
+    """Read sections.json and compute the flat layout.
+
+    With ``persist=True`` (every real CLI export path), the computed anchors
+    (see the "Sticky anchors" note on `compute_layout`) are written back into
+    the file's top-level ``"layout"`` key, so once a document has been built
+    from this layout, later re-renders/exports can never move its content.
+    Deleting that key from sections.json re-flows the whole sheet from
+    scratch (the escape hatch for a layout that has accumulated gaps).
+    """
     with open(metadata_path) as f:
         meta = json.load(f)
-    return compute_layout(meta)
+    layout = compute_layout(meta)
+    if persist and meta.get("layout") != layout.anchors:
+        meta["layout"] = layout.anchors
+        try:
+            with open(metadata_path, "w", encoding="utf-8") as f:
+                json.dump(meta, f, indent=2, ensure_ascii=False)
+        except OSError:
+            pass  # best-effort: an unwritable file only costs stickiness
+    return layout
 
 
 def compute_layout(meta: dict) -> Layout:
-    """Compute absolute mm placements for every image/datum/line primitive."""
+    """Compute absolute mm placements for every image/datum/line primitive.
+
+    Sticky anchors: a re-rendered image routinely comes back with different
+    extents (deeper slab, changed cell size, even sub-mm float drift), and a
+    from-scratch layout derives its scale, band offsets and cumulative column
+    positions from those extents — so a single re-render could shift content
+    the user has already traced over in FreeCAD (real report: extending one
+    section's depth moved its image so the Z0 line no longer crossed it at
+    Z=0).  ``meta["layout"]`` therefore pins, the first time a layout is
+    computed (and persisted -- see `load_layout`): the project ``scale``, the
+    shared plan-datum corners (``plan_datums``), the two band zeros
+    (``datum_zero_y`` / ``image_zero``) and each element's column anchor
+    (``columns``, keyed ``"<kind>:<name>"``, with its right edge so later
+    additions clear it).  Stored anchors always win over fresh computation;
+    only elements without a stored column get placed — appended to the right
+    of every existing column.  Columns of deleted elements are deliberately
+    kept (the macro leaves their FreeCAD objects behind too, and a re-added
+    same-name element gets its old spot back).  The world→sheet mapping is
+    thus immutable once pinned; the tradeoff is that an image that grows may
+    close the gap to its neighbour, and reordering elements no longer
+    re-flows columns.  Delete the ``"layout"`` key to re-flow from scratch.
+    A meta without the key computes exactly as before the key existed.
+    """
     images    = meta["images"]
+    anchors_in = meta.get("layout") if isinstance(meta.get("layout"), dict) else {}
     proj_name = (meta.get("project") or "").strip() or "Building"
     plans     = [img for img in images if img["type"] == "plan"]
     verticals = [img for img in images if img["type"] in ("facade", "section")]
@@ -148,18 +190,31 @@ def compute_layout(meta: dict) -> Layout:
     extents += [v["xsize_mm"] for v in verticals]
     extents += [v["ysize_mm"] for v in verticals]
     char_size = max(extents) if extents else _REF_SIZE_MM
-    scale = max(char_size / _REF_SIZE_MM, _MIN_SCALE)
+    stored_scale = anchors_in.get("scale")
+    if isinstance(stored_scale, (int, float)) and stored_scale > 0:
+        scale = float(stored_scale)
+    else:
+        scale = max(char_size / _REF_SIZE_MM, _MIN_SCALE)
 
     cross_offset = _CROSS_OFFSET_MM * scale
     gap_between  = _GAP_BETWEEN_MM  * scale
     gap_plan     = _GAP_PLAN_MM     * scale
     arm          = _DATUM_ARM_MM    * scale
 
-    # Shared datum positions for every plan group (outset scales with the project)
-    p1x = all_px_min - cross_offset   # bottom-left (Datum A)
-    p1y = all_py_min - cross_offset
-    p2x = all_px_max + cross_offset   # top-right (Datum B)
-    p2y = all_py_max + cross_offset
+    # Shared datum positions for every plan group (outset scales with the
+    # project).  Pinned once plans exist: the user's plan-to-section alignment
+    # workflow snaps onto these crosses, so a later plan re-render (or an
+    # added floor) growing the combined bbox must not move them.
+    stored_pd = anchors_in.get("plan_datums")
+    if (isinstance(stored_pd, list) and len(stored_pd) == 4
+            and all(isinstance(v, (int, float)) for v in stored_pd)):
+        p1x, p1y, p2x, p2y = (float(v) for v in stored_pd)
+    else:
+        stored_pd = None
+        p1x = all_px_min - cross_offset   # bottom-left (Datum A)
+        p1y = all_py_min - cross_offset
+        p2x = all_px_max + cross_offset   # top-right (Datum B)
+        p2y = all_py_max + cross_offset
 
     # ── Three-band layout for facades / sections ─────────────────────────────
     # Viewed from TOP (XY), increasing Y upward, three stacked bands:
@@ -200,7 +255,7 @@ def compute_layout(meta: dict) -> Layout:
         v_hi = max(0.0, pA * 1000 + arm, pB * 1000 + arm)
 
         vert_layout.append({
-            "name": v["name"], "pick_L": pick_L,
+            "name": v["name"], "kind": v["type"], "pick_L": pick_L,
             "u_min": u_min, "u_max": u_max, "v_min": v_min, "v_max": v_max,
             "cz": v["center_mm"][2], "xs": v["xsize_mm"], "ys": v["ysize_mm"],
             "uA": uA, "pA": pA, "uB": uB, "pB": pB,
@@ -208,7 +263,17 @@ def compute_layout(meta: dict) -> Layout:
         })
 
     datum_zero_y = image_zero = z0_x1 = z0_x2 = z0_y = 0.0
-    if vert_layout:
+    stored_dzy = anchors_in.get("datum_zero_y")
+    stored_iz  = anchors_in.get("image_zero")
+    have_stored_bands = (isinstance(stored_dzy, (int, float))
+                         and isinstance(stored_iz, (int, float)))
+    if have_stored_bands:
+        # Band zeros pinned by an earlier layout: the same real-world Z must
+        # keep landing on the same sheet Y forever, whatever any image's
+        # extents have since become.
+        datum_zero_y = float(stored_dzy)
+        image_zero   = float(stored_iz)
+    elif vert_layout:
         # Band 1 top edge: plans + their datum crosses (Datum B is top-right).
         band1_top = max(all_py_max, p2y + arm)
 
@@ -223,10 +288,30 @@ def compute_layout(meta: dict) -> Layout:
         global_img_lo = min(0.0, min(e["v_min"] * 1000 for e in vert_layout))
         image_zero    = band2_top + gap_plan - global_img_lo
 
-        # Assign each column a horizontal anchor fp1_x, left-to-right, spaced by
-        # the full column extent so neither images nor datum crosses overlap.
-        x_cursor = all_px_min
+    if vert_layout:
+        # Assign each column a horizontal anchor fp1_x.  Columns already
+        # pinned in the stored anchors keep their exact position; only new
+        # elements get placed, appended to the right of every existing column
+        # (stored columns of since-deleted elements included -- their FreeCAD
+        # objects are still in the user's document until deleted by hand).
+        # With nothing stored this is the original left-to-right assignment,
+        # spaced by the full column extent so nothing overlaps.
+        stored_cols = anchors_in.get("columns")
+        stored_cols = stored_cols if isinstance(stored_cols, dict) else {}
+        present_keys = {f'{e["kind"]}:{e["name"]}' for e in vert_layout}
+        new_elems = []
+        rights = [float(c["right"]) for k, c in stored_cols.items()
+                  if k not in present_keys and isinstance(c, dict)
+                  and isinstance(c.get("right"), (int, float))]
         for e in vert_layout:
+            c = stored_cols.get(f'{e["kind"]}:{e["name"]}')
+            if isinstance(c, dict) and isinstance(c.get("x"), (int, float)):
+                e["fp1_x"] = float(c["x"])
+                rights.append(e["fp1_x"] + e["right_rel"])
+            else:
+                new_elems.append(e)
+        x_cursor = (max(rights) + gap_between) if rights else all_px_min
+        for e in new_elems:
             e["fp1_x"] = x_cursor - e["left_rel"]
             x_cursor += (e["right_rel"] - e["left_rel"]) + gap_between
 
@@ -304,8 +389,31 @@ def compute_layout(meta: dict) -> Layout:
                            x1=z0_x1, y1=z0_y, x2=z0_x2, y2=z0_y,
                            z=_Z_FLAT_MM + _Z_LINE_LIFT_MM)
 
+    # ── Anchors to persist (the sticky values documented above) ──────────────
+    # Plan datums / band zeros are only pinned once there is content to anchor
+    # them to (real plans / real verticals) -- but once pinned they are always
+    # carried forward, even through a state where that content is temporarily
+    # absent, so nothing ever silently un-pins.
+    anchors_out: dict = {"scale": scale}
+    if stored_pd is not None or plans:
+        anchors_out["plan_datums"] = [p1x, p1y, p2x, p2y]
+    if have_stored_bands or vert_layout:
+        anchors_out["datum_zero_y"] = datum_zero_y
+        anchors_out["image_zero"]   = image_zero
+    prev_cols = anchors_in.get("columns")
+    prev_cols = prev_cols if isinstance(prev_cols, dict) else {}
+    present_col_keys = {f'{e["kind"]}:{e["name"]}' for e in vert_layout}
+    cols_out = {k: v for k, v in prev_cols.items()
+                if k not in present_col_keys and isinstance(v, dict)}
+    for e in vert_layout:
+        cols_out[f'{e["kind"]}:{e["name"]}'] = {
+            "x": e["fp1_x"], "right": e["fp1_x"] + e["right_rel"],
+        }
+    if cols_out:
+        anchors_out["columns"] = cols_out
+
     return Layout(project=proj_name, elements=elements, z0_line=z0_line,
-                  arm=arm, cross_offset=cross_offset)
+                  arm=arm, cross_offset=cross_offset, anchors=anchors_out)
 
 
 # ── Shared CAD-safe image sidecar (used by both dxf_export and freecad_macro) ──

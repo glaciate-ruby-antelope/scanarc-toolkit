@@ -219,27 +219,6 @@ def test_export_macro_has_ctrl_e_shortcut(win):
     assert win._export_macro_act.shortcut().toString() == "Ctrl+E"
 
 
-# ── Install ScanArc Macros to FreeCAD ────────────────────────────────────────
-
-def test_install_macros_reports_missing_freecad(win, monkeypatch):
-    monkeypatch.setattr(gui, "find_freecad_macro_dir", lambda: None)
-    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: None))
-    win._install_freecad_macros()
-    # No status-bar success message when FreeCAD couldn't be located.
-    assert "Installed" not in win.statusBar().currentMessage()
-
-
-def test_install_macros_copies_into_resolved_dir(win, monkeypatch, tmp_path):
-    target = tmp_path / "FreeCAD" / "Macro"
-    monkeypatch.setattr(gui, "find_freecad_macro_dir", lambda: target)
-    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: None))
-    win._install_freecad_macros()
-    from cloud2section.freecad_macros import BUNDLED_MACROS
-    for name in BUNDLED_MACROS:
-        assert (target / name).is_file()
-    assert "Installed 3 macro" in win.statusBar().currentMessage()
-
-
 # ── whole-window drag-and-drop ───────────────────────────────────────────────
 
 class _FakeDragEvent:

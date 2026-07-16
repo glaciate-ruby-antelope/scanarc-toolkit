@@ -904,11 +904,25 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
     # no longer does (must happen before the new file replaces the old).
     _cleanup_replaced_pngs(meta_path, metadata["images"], proj.output_dir)
 
+    # Carry over the pinned flat-layout anchors (top-level "layout" key, see
+    # layout.compute_layout) -- a render rewrites this file wholesale, but the
+    # anchors keep an already-built FreeCAD document's placement stable and
+    # must survive every rewrite.
+    if meta_path.exists():
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                prev_anchors = json.load(f).get("layout")
+        except (OSError, ValueError):
+            prev_anchors = None
+        if isinstance(prev_anchors, dict):
+            metadata["layout"] = prev_anchors
+
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2, ensure_ascii=False)
 
     if not no_macro:
-        macro_warnings = generate_macro(meta_path, macro_path, proj=proj)
+        macro_warnings = generate_macro(meta_path, macro_path, proj=proj,
+                                        persist_anchors=True)
         for w in macro_warnings:
             click.echo(f"  [WARNING] {w}", err=True)
 
@@ -980,7 +994,7 @@ def export_dxf(project_file: Path, output: Path | None, split: bool):
 
     proj, meta_path, base_name = _export_paths(project_file)
     dxf_path = output or project_file.parent / f"{base_name}.dxf"
-    layout = load_layout(meta_path)
+    layout = load_layout(meta_path, persist=True)
     warnings = write_dxf(layout, dxf_path)
     if split:
         written, w2 = write_dxf_split(layout, proj.output_dir)
@@ -1016,7 +1030,7 @@ def export_ifc(project_file: Path, output: Path | None):
 
     proj, meta_path, base_name = _export_paths(project_file)
     ifc_path = output or project_file.parent / f"{base_name}.ifc"
-    warnings = write_ifc(load_layout(meta_path), ifc_path, proj=proj)
+    warnings = write_ifc(load_layout(meta_path, persist=True), ifc_path, proj=proj)
     for w in warnings:
         click.echo(f"  [WARNING] {w}", err=True)
     click.echo(f"✓  IFC → {ifc_path}")
@@ -1033,7 +1047,8 @@ def export_macro(project_file: Path, output: Path | None):
     """Regenerate the .FCMacro from existing images (no rendering)."""
     proj, meta_path, base_name = _export_paths(project_file)
     macro_path = output or project_file.parent / f"{base_name}.FCMacro"
-    warnings = generate_macro(meta_path, macro_path, proj=proj)
+    warnings = generate_macro(meta_path, macro_path, proj=proj,
+                              persist_anchors=True)
     for w in warnings:
         click.echo(f"  [WARNING] {w}", err=True)
     click.echo(f"✓  FreeCAD macro → {macro_path}")

@@ -37,7 +37,6 @@ from PyQt6.QtWidgets import (
 )
 
 from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
-from .freecad_macros import find_freecad_macro_dir, install_macros
 from .project import (
     BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, PLAN_TYPES, SCALE_OPTIONS,
     compute_drawing_numbers_from_lists,
@@ -1742,17 +1741,6 @@ class MainWindow(QMainWindow):
         fm.addSeparator()
         self._export_menu = fm.addMenu("Export")
         fm.addSeparator()
-        macro_menu = fm.addMenu("Macro")
-        install_macros_act = QAction("Install ScanArc Macros to FreeCAD…", self)
-        install_macros_act.setToolTip(
-            "Copy ScanArcExportPDF, ScanArcExportDXF and ScanArcLightDark\n"
-            "into FreeCAD's own user Macro folder so they show up in its\n"
-            "Macro menu. Safe to re-run any time — always overwrites with\n"
-            "the version bundled in this cloud2section install."
-        )
-        install_macros_act.triggered.connect(self._install_freecad_macros)
-        macro_menu.addAction(install_macros_act)
-        fm.addSeparator()
         qa = QAction("Quit", self); qa.setShortcut(QKeySequence.StandardKey.Quit)
         qa.triggered.connect(self.close); fm.addAction(qa)
 
@@ -2087,34 +2075,6 @@ class MainWindow(QMainWindow):
         self._titleblock_dlg.raise_()
         self._titleblock_dlg.activateWindow()
 
-    def _install_freecad_macros(self):
-        macro_dir = find_freecad_macro_dir()
-        if macro_dir is None:
-            QMessageBox.warning(
-                self, "Install ScanArc Macros",
-                "Couldn't find FreeCAD's user Macro directory automatically "
-                "(neither a native `freecadcmd` nor the Flatpak "
-                "`org.freecad.FreeCAD` responded). Is FreeCAD installed?"
-            )
-            return
-        try:
-            installed = install_macros(macro_dir)
-        except OSError as e:
-            QMessageBox.critical(
-                self, "Install ScanArc Macros",
-                f"Failed to write to {macro_dir}:\n\n{e}"
-            )
-            return
-        self.statusBar().showMessage(
-            f"Installed {len(installed)} macro(s) to {macro_dir}", 8000
-        )
-        QMessageBox.information(
-            self, "Install ScanArc Macros",
-            "Installed:\n" + "\n".join(installed) + f"\n\ninto:\n{macro_dir}\n\n"
-            "They'll show up under Macro > Macros... in FreeCAD the next "
-            "time you open (or refresh) that dialog."
-        )
-
     # ── tree ──────────────────────────────────────────────────────────────────
 
     def _build_tree_roots(self):
@@ -2305,6 +2265,14 @@ class MainWindow(QMainWindow):
 
         images[idx]["name"] = new_name
         images[idx]["filepath"] = str(new_png.resolve())
+        # The pinned flat-layout column anchors (layout.compute_layout) are
+        # keyed "<kind>:<name>" -- rename the key too, or the element would be
+        # treated as new at the next export and jump to the end of the sheet.
+        cols = (data.get("layout") or {}).get("columns")
+        if isinstance(cols, dict):
+            old_key = f"{sec_type}:{old_name}"
+            if old_key in cols:
+                cols[f"{sec_type}:{new_name}"] = cols.pop(old_key)
         try:
             with open(meta_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)

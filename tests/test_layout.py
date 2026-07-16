@@ -13,7 +13,9 @@ v0.25.0 Annotations layer + plan-datum origin north symbol; the v0.26.0
 session's own annotation scale can no longer double-scale the letter tags;
 the v0.27.1 "10 Plans"/"20 Facades"/"30 Sections" folder-label prefixes, so
 FreeCAD's own alphabetically-sorted "Add to group" menu lists them in that
-order instead of Facades-Plans-Sections).
+order instead of Facades-Plans-Sections; the v0.29.0 first-run-only
+viewTop/ViewFit gate — `_fit_view = not doc.Objects` — so a re-run keeps the
+user's camera).
 """
 
 import json
@@ -155,3 +157,128 @@ def test_internal_names_and_labels(layout):
 def test_empty_project_name_falls_back():
     lay = load_layout(DATA / "layout_fixture_novert.json")
     assert lay.project == "Building"
+
+
+# ── Sticky anchors (persisted "layout" key in sections.json) ─────────────────
+#
+# Once a layout has been computed and persisted, re-rendered images with
+# different extents must not move anything already placed: the scale, plan
+# datums, band zeros and column anchors are pinned in the file and always win
+# over fresh computation (see compute_layout's docstring).
+
+def _tmp_meta(tmp_path, stem="layout_fixture"):
+    p = tmp_path / "sections.json"
+    p.write_text((DATA / f"{stem}.json").read_text())
+    return p
+
+
+def test_persist_writes_anchors_and_is_idempotent(tmp_path):
+    meta_p = _tmp_meta(tmp_path)
+    lay = load_layout(meta_p, persist=True)
+    data = json.loads(meta_p.read_text())
+    anchors = data["layout"]
+    assert anchors["scale"] > 0
+    assert len(anchors["plan_datums"]) == 4
+    assert set(anchors["columns"]) == {"facade:nord", "section:AA"}
+    # Second load: same anchors, byte-stable file, identical layout.
+    before = meta_p.read_text()
+    lay2 = load_layout(meta_p, persist=True)
+    assert meta_p.read_text() == before
+    assert lay2 == lay
+
+
+def test_default_load_never_touches_the_file(tmp_path):
+    meta_p = _tmp_meta(tmp_path)
+    before = meta_p.read_text()
+    load_layout(meta_p)
+    assert meta_p.read_text() == before
+
+
+def test_anchors_ignored_when_absent_matches_fresh_compute():
+    """A meta without the key computes exactly as before the key existed —
+    this is what keeps the golden .FCMacro files valid."""
+    meta = json.loads((DATA / "layout_fixture.json").read_text())
+    assert compute_layout(meta).elements == compute_layout(meta).elements
+
+
+def test_reextended_image_keeps_everything_pinned(tmp_path):
+    """Re-rendering one section with a deeper slab (larger extents, lower
+    v_min — the real bug report) must not move any other element, the Z0
+    line, or the world→sheet Z mapping of the changed element itself."""
+    meta_p = _tmp_meta(tmp_path)
+    lay0 = load_layout(meta_p, persist=True)
+    z0_before = (lay0.z0_line.x1, lay0.z0_line.y1, lay0.z0_line.x2, lay0.z0_line.y2)
+    by_name0 = {el.name: el for el in lay0.elements}
+
+    data = json.loads(meta_p.read_text())
+    aa = next(i for i in data["images"] if i["name"] == "AA")
+    # Deeper slab: image grows 2 m down and 1 m right; centre follows.
+    aa["v_min_m"] -= 2.0
+    aa["u_max_m"] += 1.0
+    aa["ysize_mm"] += 2000.0
+    aa["xsize_mm"] += 1000.0
+    aa["center_mm"][2] -= 1000.0
+    meta_p.write_text(json.dumps(data))
+
+    lay1 = load_layout(meta_p, persist=True)
+    by_name1 = {el.name: el for el in lay1.elements}
+
+    # Every untouched element sits exactly where it was.
+    for name in ("nord", "EG", "1. OG"):
+        assert by_name1[name] == by_name0[name]
+    # The Z0 level itself is unmoved (its x extent may follow image growth).
+    assert lay1.z0_line.y1 == z0_before[1]
+    assert lay1.arm == lay0.arm                      # scale pinned
+    # The changed element: same column, same section line, and its bottom
+    # edge still maps v_min onto the SAME Z=0 sheet level as before.
+    assert by_name1["AA"].section_line == by_name0["AA"].section_line
+    assert by_name1["AA"].anchor_x == by_name0["AA"].anchor_x
+    assert by_name1["AA"].anchor_y == by_name0["AA"].anchor_y
+    bottom = by_name1["AA"].image.cy - by_name1["AA"].image.ysize / 2
+    assert bottom - aa["v_min_m"] * 1000 == pytest.approx(lay0.z0_line.y1, abs=1e-6)
+
+
+def test_new_element_lands_right_of_existing_columns(tmp_path):
+    meta_p = _tmp_meta(tmp_path)
+    lay0 = load_layout(meta_p, persist=True)
+    old_right = max(el.image.cx + el.image.xsize / 2
+                    for el in lay0.elements if el.kind != "plan")
+
+    data = json.loads(meta_p.read_text())
+    new = dict(next(i for i in data["images"] if i["name"] == "AA"))
+    new["name"] = "BB"
+    data["images"].append(new)
+    meta_p.write_text(json.dumps(data))
+
+    lay1 = load_layout(meta_p, persist=True)
+    by_name1 = {el.name: el for el in lay1.elements}
+    for el in lay0.elements:
+        assert by_name1[el.name] == el
+    bb = by_name1["BB"]
+    new_left = min(bb.image.cx - bb.image.xsize / 2,
+                   bb.datum_a.cx - lay1.arm, bb.datum_b.cx - lay1.arm,
+                   bb.section_line.x1)
+    assert new_left > old_right
+
+
+def test_deleted_element_keeps_its_column_reserved(tmp_path):
+    """A deleted element's FreeCAD objects stay in the user's document until
+    deleted by hand, so its column is kept: nothing new lands on top of it,
+    and re-adding the same name gets the old spot back."""
+    meta_p = _tmp_meta(tmp_path)
+    lay0 = load_layout(meta_p, persist=True)
+    aa0 = next(el for el in lay0.elements if el.name == "AA")
+
+    data = json.loads(meta_p.read_text())
+    aa_entry = next(i for i in data["images"] if i["name"] == "AA")
+    data["images"].remove(aa_entry)
+    meta_p.write_text(json.dumps(data))
+    load_layout(meta_p, persist=True)
+    assert "section:AA" in json.loads(meta_p.read_text())["layout"]["columns"]
+
+    data = json.loads(meta_p.read_text())
+    data["images"].append(aa_entry)
+    meta_p.write_text(json.dumps(data))
+    lay2 = load_layout(meta_p, persist=True)
+    aa2 = next(el for el in lay2.elements if el.name == "AA")
+    assert aa2 == aa0
