@@ -245,3 +245,68 @@ def test_cli_export_without_sections_json(tmp_path):
     assert res.exit_code != 0
     assert "sections.json" in res.output
     assert "cloud2section run" in res.output
+
+
+# ── LV95 origin / Z0 altitude annotations ────────────────────────────────────
+
+def _geo_proj(**overrides):
+    from types import SimpleNamespace
+    defaults = dict(origin_e=2753295.017, origin_n=1179893.654,
+                    origin_elevation=600.0, scale="1:100")
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)
+
+
+def test_dxf_georef_annotations(project_dir):
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    dxf_path = project_dir / "geo.dxf"
+    write_dxf(layout, dxf_path, proj=_geo_proj())
+    msp = ezdxf.readfile(dxf_path).modelspace()
+    mtexts = list(msp.query("MTEXT"))
+    # one origin text per plan (2) + one Z0 altitude text
+    assert len(mtexts) == 3
+    origin = [m for m in mtexts if m.dxf.layer in ("EG", "1. OG")]
+    assert len(origin) == 2
+    for m in origin:
+        assert "E 2'753'295.02" in m.text
+        assert "N 1'179'893.65" in m.text
+        assert "600 m ü. M." in m.text
+        assert m.dxf.char_height == 175.0          # 1.75 mm print em at 1:100
+    z0 = [m for m in mtexts if m.dxf.layer == "Z0"]
+    assert len(z0) == 1
+    assert z0[0].text == "+/- 0.00 = 600 m ü. M."
+
+
+def test_dxf_no_georef_no_mtext(project_dir):
+    dxf_path, _ = _write(project_dir)               # proj=None
+    assert len(ezdxf.readfile(dxf_path).modelspace().query("MTEXT")) == 0
+
+
+def test_dxf_split_georef_annotations(project_dir):
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    write_dxf_split(layout, project_dir / "sections", proj=_geo_proj())
+    # vertical: altitude text above the local Z0 line, no origin text
+    msp = ezdxf.readfile(project_dir / "sections" / "nord.dxf").modelspace()
+    mtexts = list(msp.query("MTEXT"))
+    assert len(mtexts) == 1
+    assert mtexts[0].text == "+/- 0.00 = 600 m ü. M."
+    assert mtexts[0].dxf.layer == "Z0"
+    # plan: origin text near the real-world origin, no Z0 text
+    msp = ezdxf.readfile(project_dir / "sections" / "EG.dxf").modelspace()
+    mtexts = list(msp.query("MTEXT"))
+    assert len(mtexts) == 1
+    assert "E 2'753'295.02" in mtexts[0].text
+    x, y = mtexts[0].dxf.insert.x, mtexts[0].dxf.insert.y
+    assert abs(x - 400.0) < 1e-6 and abs(y - 425.0) < 1e-6   # offset + text_h
+
+
+def test_dxf_partial_georef_only_elevation(project_dir):
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    dxf_path = project_dir / "geo_part.dxf"
+    write_dxf(layout, dxf_path,
+              proj=_geo_proj(origin_e=None, origin_n=None))
+    msp = ezdxf.readfile(dxf_path).modelspace()
+    mtexts = list(msp.query("MTEXT"))
+    assert len(mtexts) == 3
+    for m in mtexts:
+        assert "E " not in m.text and "N " not in m.text

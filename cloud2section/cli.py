@@ -995,9 +995,9 @@ def export_dxf(project_file: Path, output: Path | None, split: bool):
     proj, meta_path, base_name = _export_paths(project_file)
     dxf_path = output or project_file.parent / f"{base_name}.dxf"
     layout = load_layout(meta_path, persist=True)
-    warnings = write_dxf(layout, dxf_path)
+    warnings = write_dxf(layout, dxf_path, proj=proj)
     if split:
-        written, w2 = write_dxf_split(layout, proj.output_dir)
+        written, w2 = write_dxf_split(layout, proj.output_dir, proj=proj)
         warnings += [w for w in w2 if w not in warnings]
     for w in warnings:
         click.echo(f"  [WARNING] {w}", err=True)

@@ -16,8 +16,10 @@
 # each other. Each element's export includes its "<name> To print" content
 # (your own hand-traced Draft/Sketch geometry, plus the section
 # tick-marks/letter-tags cloud2section auto-draws there), anything else
-# filed directly under the Level (e.g. its Section Line), its own Datum
-# object, and the shared Z0 Level reference line. Hidden objects are
+# filed directly under the Level (e.g. a plan's LV95 origin annotation),
+# its own Datum object (which carries the section line for facades/
+# sections), and the shared Z0 Level reference line plus its altitude
+# annotation ("+/- 0.00 = ... m ü. M.") when present. Hidden objects are
 # EXPORTED like visible ones — visibility is a working-state toggle (you
 # typically hide the floors you're not tracing), not a statement about what
 # belongs in the drawing. The rendered Image::ImagePlane is always left out
@@ -35,6 +37,15 @@
 # operation, e.g. an Offset whose recompute errored) is skipped too, but
 # with its own report message — it draws nothing in FreeCAD either, so
 # nothing is actually missing from the DXF.
+#
+# Text sizing: Draft::Text objects (cloud2section's own origin/Z0/section-
+# letter annotations, and any of your own) are exported at their true
+# model-space size — FontSize x ScaleMultiplier, not FontSize alone — so
+# multi-line text reads correctly in other CAD software instead of every
+# line landing on top of the others. This makes the SAME export look
+# oversized if re-imported into an annotation-scaled FreeCAD session (by
+# design — that round-trip isn't this macro's target; see cloud2section's
+# CLAUDE.md "Known issues" for the full story).
 #
 # Layers: cloud2section's own generated macro already creates a standard set
 # of Draft::Layer objects up front (Datum, Line-dashed, Line-thin, Line-thick,
@@ -333,6 +344,18 @@ def _find_z0_line(doc):
     return None
 
 
+def _find_z0_text(doc):
+    """The altitude annotation above the Z0 line ("+/- 0.00 = ... m ü. M."),
+    a Draft::Text the generated macro tags with C2SKey "Z0Text" (Draft::Text
+    internal Names aren't controllable, so the stable key is the only
+    reliable handle). None on documents without one (older macro vintage or
+    origin_elevation unset)."""
+    for o in doc.Objects:
+        if getattr(o, "C2SKey", "") == "Z0Text":
+            return o
+    return None
+
+
 def _is_datum(obj):
     return obj.TypeId == "Part::Feature" and obj.Label.endswith(" Datum")
 
@@ -503,6 +526,7 @@ def _classify_all(doc, output_dir):
             "generated .FCMacro first."
         )
     z0 = _find_z0_line(doc)
+    z0_text = _find_z0_text(doc)
     layer_index = _all_layers(doc)  # standard + any custom layers, read-only
 
     used_stems = {}
@@ -511,6 +535,8 @@ def _classify_all(doc, output_dir):
         candidates = _collect_element_candidates(level)
         if z0 is not None:
             candidates.append(("z0", z0))
+        if z0_text is not None:
+            candidates.append(("z0", z0_text))
 
         stem = _sanitize_filename(level.Label)
         used_stems[stem] = used_stems.get(stem, 0) + 1
@@ -686,6 +712,58 @@ class _pruned_layers:
         return False
 
 
+class _true_size_texts:
+    """FreeCAD's legacy DXF exporter reads a Draft::Text's height off
+    ViewObject.FontSize alone, ignoring ScaleMultiplier — the annotation-
+    scale factor cloud2section's own Draft::Text objects (origin/Z0
+    annotations, section letter tags) carry so they display at the right
+    size in an annotation-scaled FreeCAD 3D view (FontSize = print em,
+    ScaleMultiplier = the scale denominator; true displayed height =
+    FontSize x ScaleMultiplier). Exported as-is, the DXF gets FontSize-only
+    (print-em-sized, ~1-3 mm) text — objectively too small, so a multi-line
+    annotation's lines land on top of each other.
+
+    For the duration of one element's export, every Draft::Text among the
+    objects actually being written gets its FontSize temporarily multiplied
+    by its own ScaleMultiplier, so the exported height is the true
+    model-space size any other CAD (ArchiCAD, Vectorworks, SEMA, AutoCAD,
+    ...) reads back correctly — restored immediately after.
+
+    Trade-off, accepted by user decision: FreeCAD's own DXF *importer*
+    re-seeds a re-imported text's ScaleMultiplier from the importing
+    session's own annotation-scale preference, so re-importing this export
+    back into an annotation-scaled FreeCAD session shows oversized text.
+    Out of scope here — the target is other CAD software, not a FreeCAD
+    round-trip (see cloud2section's CLAUDE.md, "Known issues")."""
+
+    def __init__(self, objs):
+        self._saved = []
+        for obj in objs:
+            if _draft_type(obj) != "Text":
+                continue
+            vo = getattr(obj, "ViewObject", None)
+            if vo is None or not hasattr(vo, "FontSize") \
+                    or not hasattr(vo, "ScaleMultiplier"):
+                continue
+            mult = vo.ScaleMultiplier
+            if not mult or mult == 1:
+                continue
+            self._saved.append((vo, vo.FontSize))
+
+    def __enter__(self):
+        for vo, font_size in self._saved:
+            vo.FontSize = font_size * vo.ScaleMultiplier
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        for vo, font_size in self._saved:
+            try:
+                vo.FontSize = font_size
+            except Exception:
+                pass
+        return False
+
+
 def _apply_layer_assignments(records, layer_index):
     for rec in records:
         for obj, target in rec.to_move:
@@ -765,7 +843,7 @@ def _export_element(rec, layer_index, temps):
         )
     layer_objs = [layer_index[n] for n in used_layer_names if n in layer_index]
     keep = {o.Name for o in objs}
-    with _pruned_layers(layer_objs, keep):
+    with _pruned_layers(layer_objs, keep), _true_size_texts(objs):
         importDXF.export(objs + layer_objs, rec.dxf_path)
 
 

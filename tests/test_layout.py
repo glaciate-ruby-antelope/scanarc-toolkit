@@ -16,7 +16,9 @@ FreeCAD's own alphabetically-sorted "Add to group" menu lists them in that
 order instead of Facades-Plans-Sections; the v0.29.0 first-run-only
 viewTop/ViewFit gate — `_fit_view = not doc.Objects` — so a re-run keeps the
 user's camera; the v0.30.0 section-line-into-datum merge + _Progress dialog
-+ _get_obj digit-leading-Name lookup fallback).
++ _get_obj digit-leading-Name lookup fallback; the v0.31.0 LV95 origin /
+Z0 altitude annotation helpers — _remove_by_key, list-text _upsert_text,
+and the proj=None _remove_by_key cleanup emissions).
 """
 
 import json

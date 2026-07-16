@@ -423,7 +423,32 @@ no longer looks frozen on big documents:
   "nothing is missing from the DXF" report message (v0.30.0), distinct from
   the genuinely-invalid-shape skip that points at Part > Check geometry —
   a real project's report showed four such leftovers and read as data loss
-  when nothing was actually lost.
+  when nothing was actually lost. **Draft::Text export sizing (v0.31.0,
+  re-applied after an earlier revert — see "Known issues" for the full
+  history).** The legacy DXF exporter reads a text's height off
+  `ViewObject.FontSize` alone (multi-line offset = `FontSize × 1.2`),
+  ignoring `ScaleMultiplier` — so annotation-scale-convention texts
+  (FontSize = print em ≈ 1.75–3.5 mm, ScaleMultiplier = scale denominator)
+  would land ~1–3 mm tall in the DXF with multi-line content visually
+  overlapped. `_true_size_texts` (a context manager, applied per-element
+  around the `importDXF.export()` call in `_export_element`) temporarily
+  multiplies every exported Draft::Text's `FontSize` by its own
+  `ScaleMultiplier` (≈140 mm glyphs / 210 mm line gaps at 1:100 —
+  objectively correct model-space text) and restores it right after. This
+  was tried once before and reverted: FreeCAD's own DXF *importer* re-seeds
+  every imported text's ScaleMultiplier from the importing session's
+  annotation-scale preference (`view_draft_annotation.py`: `vobj.
+  ScaleMultiplier = params.get_param("DefaultAnnoScaleMultiplier")`;
+  `addText` sets `FontSize = height × 1.35`), so re-importing into an
+  annotation-scaled FreeCAD session shows the text ~19 m tall ("bigger than
+  the drawing"). **Re-applied by explicit user decision**: the real target
+  for this macro's exports is mainstream CAD software (ArchiCAD,
+  Vectorworks, SEMA, AutoCAD), not a FreeCAD round-trip, so
+  correct-in-other-CADs now wins over correct-on-FreeCAD-reimport. NOTE for
+  verification: headless `freecadcmd` can't drive any of this (no
+  ViewObject; exporter falls back to `height = 1`) — use `flatpak run
+  --env=QT_QPA_PLATFORM=offscreen --command=freecad …` (may hang on exit;
+  files still written).
 - **`ScanArcLightDark.FCMacro`** (new) — flips BOTH transparent xray
   renders AND the user's own traced linework layers between light/dark
   ink in one action, since both have the identical invisibility problem on
@@ -802,7 +827,7 @@ Three emitters consume a `Layout`:
   the rename/renumber paths) sweep `_cadview.png` plus the pre-merge legacy
   `_fcview.png`/`_dxfview.png` names, so sidecars written by a
   pre-v0.28.0 install don't become permanent orphans.
-- **`dxf_export.write_dxf(layout, dxf_path)`** — the combined sheet: DXF
+- **`dxf_export.write_dxf(layout, dxf_path, proj=None)`** — the combined sheet: DXF
   R2010, `$INSUNITS=4` (mm), one layer per element + a `Z0` layer. Images are
   `IMAGE`/`IMAGEDEF` entities referencing the PNGs **relative to the DXF
   file**; insert point is the image's bottom-left. Datum crosses = 2 LINEs +
@@ -1111,6 +1136,34 @@ Consumers, all reading the same four `Project` fields:
 - **Plan-datum north symbol** — every plan's `<name> Datum` compound also
   carries a north arrow at the project origin, rotated by `north_deg` (see
   "Datum objects merged into one per element" below).
+- **Origin/altitude annotations (v0.31.0, user request)** — two
+  `Draft::Text` annotations derived from the same fields, emitted by BOTH
+  the FreeCAD macro and `dxf_export` (as MTEXT), with the strings formatted
+  once in `project.origin_text_lines(proj)` / `project.z0_altitude_text(proj)`
+  so the two outputs can't drift:
+  - next to each plan's north symbol: `E 2'753'295.02` / `N 1'179'893.65` /
+    `600 m ü. M.` (one line per set field; no object at all when none set);
+  - above the Z0 Level line's left end: `+/- 0.00 = 600 m ü. M.` (only when
+    `origin_elevation` is set).
+  In the macro they are C2SKey-keyed `Draft::Text` objects
+  (`<base>OriginText` filed inside the plan's Level; `Z0Text` under
+  Building; both on the Datum layer, `_upsert_text` accepts a list for
+  multi-line) — "part of" the datum/Z0 objects in lifecycle terms: created,
+  updated, and `_remove_by_key`-deleted together with their source fields
+  (real text can't live inside a `Part::Feature` compound shape, so
+  sibling-object-with-shared-lifecycle is the closest FreeCAD allows).
+  `ScanArcExportDXF.FCMacro` appends the `Z0Text` object (found by C2SKey)
+  to every element's export alongside the Z0 line; plan origin texts ride
+  along automatically as Level children. Sized at HALF the section letter
+  tags' em (user request): `_ANNOTATION_FONT_MM = 1.75` mm print em = 5 pt
+  (175 mm displayed at 1:100), passed as `tag_h` to `_upsert_text` for
+  these calls only; `dxf_export._TEXT_EM_PRINT_MM` carries the same 1.75.
+  Placement constants (`_ORIGIN_TEXT_X_MM/_Y_MM = 400/250`,
+  `_Z0_TEXT_LIFT_MM = 150`) follow the section-tag empirical-fit
+  convention and are duplicated as literals in `dxf_export.py` (kept in
+  sync by hand). Verified headless end-to-end:
+  macro double-run idempotent; the exported per-element DXFs carry the
+  TEXT payloads.
 - **Print-page north sign** — see the next section.
 
 ## Per-page SVG template variants: north sign + scale bars (v0.23.0)
@@ -2125,7 +2178,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.30.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.31.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin
 
@@ -2292,6 +2345,31 @@ auto-append `.toml`. The last-used folder is remembered across sessions via
 `QSettings`.
 
 ## Known issues / future work
+
+- **RESOLVED: multi-line Draft::Text DXF export overlapped its lines**
+  (origin annotation E/N/altitude, section letter tags). Root cause: the
+  legacy DXF exporter (`importDXF.export()`, used by
+  `ScanArcExportDXF.FCMacro`) reads a Draft::Text's height off
+  `ViewObject.FontSize` alone, ignoring `ScaleMultiplier` — so
+  annotation-scale-convention texts (FontSize = print em ≈ 1.75–3.5 mm,
+  ScaleMultiplier = scale denominator) landed ~1–3 mm tall with multi-line
+  content visually overlapped. Fixed (2026-07-16, user decision) via
+  `ScanArcExportDXF.FCMacro`'s `_true_size_texts` context manager: for the
+  duration of each element's `importDXF.export()` call, every exported
+  Draft::Text's `FontSize` is temporarily multiplied by its own
+  `ScaleMultiplier` (≈140 mm glyphs / 210 mm line gaps at 1:100) —
+  objectively correct model-space text, restored immediately after export.
+  **Accepted trade-off**: FreeCAD's own DXF *importer* re-seeds a
+  re-imported text's `ScaleMultiplier` from the importing session's own
+  annotation-scale preference, so re-importing this export back into an
+  annotation-scaled FreeCAD session shows the text oversized (~19 m tall).
+  This was tried once before (v0.30.0 era) and reverted for exactly that
+  reason; re-applied now because the user's actual target for this export
+  is mainstream CAD software (ArchiCAD, Vectorworks, SEMA, AutoCAD), not a
+  FreeCAD round-trip — a wrong-in-FreeCAD/correct-elsewhere result is
+  explicitly preferred over the reverse. If FreeCAD re-import correctness
+  is ever needed again, revisit "target: FreeCAD re-import / other CAD" as
+  an export-time choice rather than re-reverting this.
 
 - **FreeCAD cursor offset (resolved by design)**: all images are flat on the
   XY plane; the top working plane is always active. No per-section proxy,

@@ -34,9 +34,52 @@ from pathlib import Path
 import ezdxf
 
 from .layout import ElementLayout, Layout, prepare_cad_image
+from .project import origin_text_lines, z0_altitude_text
 
 # Characters DXF table names must not contain (plus backtick for safety).
 _DXF_BAD = set('<>/\\":;?*|=`')
+
+# Annotation text height in model mm: a 1.75 mm (5 pt) print em times the
+# scale denominator — 175 mm at the default 1:100, printing back at 5 pt.
+# Same sizing as the FreeCAD macro's origin/Z0 Draft::Text annotations
+# (freecad_macro._ANNOTATION_FONT_MM x ScaleMultiplier — half the section
+# letter tags' 3.5 mm em, user request).
+_TEXT_EM_PRINT_MM = 1.75
+_DEFAULT_SCALE_DENOM = 100
+# Placement offsets shared with freecad_macro.py's Draft::Text annotations
+# (kept as literals here — importing them would drag the macro module in for
+# two numbers; a mismatch only shifts a label a few cm).
+_ORIGIN_TEXT_X_MM = 400.0
+_ORIGIN_TEXT_Y_MM = 250.0
+_Z0_TEXT_LIFT_MM = 150.0
+
+
+def _scale_denom(proj) -> int:
+    scale = getattr(proj, "scale", None) or ""
+    try:
+        return int(str(scale).split(":")[1])
+    except (IndexError, ValueError):
+        return _DEFAULT_SCALE_DENOM
+
+
+def _text_height(proj) -> float:
+    return _TEXT_EM_PRINT_MM * _scale_denom(proj)
+
+
+def _add_mtext(msp, lines_or_text, x: float, y: float, height: float,
+               layer: str):
+    """Multi-line annotation, top-left-anchored at (x, y) so lines flow
+    downward — matching Draft::Text's multiline convention in the macro."""
+    if isinstance(lines_or_text, str):
+        content = lines_or_text
+    else:
+        content = "\\P".join(lines_or_text)   # MTEXT paragraph break
+    mtext = msp.add_mtext(content, dxfattribs={
+        "layer": layer, "char_height": height,
+        "attachment_point": 1,               # top-left
+    })
+    mtext.set_location((x, y, 0))
+    return mtext
 
 
 def _sanitize_layer(name: str) -> str:
@@ -111,11 +154,20 @@ def _add_element(msp, doc, el: ElementLayout, layer: str, arm: float,
                      dxfattribs={"layer": layer, "lineweight": 35})
 
 
-def write_dxf(layout: Layout, dxf_path: Path) -> list[str]:
-    """Write the combined layout sheet to dxf_path. Returns warnings."""
+def write_dxf(layout: Layout, dxf_path: Path, proj=None) -> list[str]:
+    """Write the combined layout sheet to dxf_path. Returns warnings.
+
+    `proj` (optional) contributes the georeference annotations mirroring the
+    FreeCAD macro's: the LV95 origin text next to each plan's real-world
+    origin (project origin = sheet (0,0) for plans) and the altitude text
+    above the Z0 line — both only for the Site fields actually set."""
     warnings: list[str] = []
     doc = _new_doc()
     msp = doc.modelspace()
+
+    origin_lines = origin_text_lines(proj) if proj is not None else []
+    z0_text = z0_altitude_text(proj) if proj is not None else None
+    text_h = _text_height(proj)
 
     layers = _layer_names(layout)
     for lname in layers.values():
@@ -126,26 +178,39 @@ def write_dxf(layout: Layout, dxf_path: Path) -> list[str]:
     for el in layout.elements:
         _add_element(msp, doc, el, layers[el.name], layout.arm,
                      dxf_path.parent, warnings)
+        if el.kind == "plan" and origin_lines:
+            # +text_h: MTEXT anchors top-left, Draft::Text at the first
+            # line's baseline — lift the top so both first lines coincide.
+            _add_mtext(msp, origin_lines, _ORIGIN_TEXT_X_MM,
+                       _ORIGIN_TEXT_Y_MM + text_h, text_h, layers[el.name])
 
     if layout.z0_line is not None:
         z0 = layout.z0_line
         msp.add_line((z0.x1, z0.y1, 0), (z0.x2, z0.y2, 0),
                      dxfattribs={"layer": "Z0", "lineweight": 25})
+        if z0_text is not None:
+            _add_mtext(msp, z0_text, z0.x1,
+                       z0.y1 + _Z0_TEXT_LIFT_MM + text_h, text_h, "Z0")
 
     doc.saveas(dxf_path)
     return warnings
 
 
-def write_dxf_split(layout: Layout,
-                    out_dir: Path) -> tuple[list[Path], list[str]]:
+def write_dxf_split(layout: Layout, out_dir: Path,
+                    proj=None) -> tuple[list[Path], list[str]]:
     """One DXF per element in out_dir (next to the PNGs; basename image refs).
 
     Verticals are translated to element-local coordinates (P1 at X=0, real
-    Z=0 at Y=0, with a local Z0 line); plans keep real-world XY. Returns
-    (written paths, warnings)."""
+    Z=0 at Y=0, with a local Z0 line); plans keep real-world XY. `proj`
+    (optional) contributes the LV95 origin / Z0 altitude annotations, same
+    as `write_dxf`. Returns (written paths, warnings)."""
     warnings: list[str] = []
     written: list[Path] = []
     layers = _layer_names(layout)
+
+    origin_lines = origin_text_lines(proj) if proj is not None else []
+    z0_text = z0_altitude_text(proj) if proj is not None else None
+    text_h = _text_height(proj)
 
     for el in layout.elements:
         doc = _new_doc()
@@ -157,7 +222,13 @@ def write_dxf_split(layout: Layout,
         _add_element(msp, doc, el, layer, layout.arm, out_dir, warnings,
                      dx=dx, dy=dy)
 
-        if el.kind != "plan":
+        if el.kind == "plan":
+            if origin_lines:
+                # Plans keep real-world XY, so the project origin is (0,0)
+                # here too (+text_h: see write_dxf).
+                _add_mtext(msp, origin_lines, _ORIGIN_TEXT_X_MM,
+                           _ORIGIN_TEXT_Y_MM + text_h, text_h, layer)
+        else:
             # Local Z0 line at Y=0 (real-world Z=0), spanning the image width
             # plus the same margin as the sheet's global Z0 line.
             doc.layers.add("Z0")
@@ -166,6 +237,9 @@ def write_dxf_split(layout: Layout,
             x2 = img.cx + img.xsize / 2 + dx + layout.cross_offset
             msp.add_line((x1, 0, 0), (x2, 0, 0),
                          dxfattribs={"layer": "Z0", "lineweight": 25})
+            if z0_text is not None:
+                _add_mtext(msp, z0_text, x1,
+                           _Z0_TEXT_LIFT_MM + text_h, text_h, "Z0")
 
         # Filename mirrors the element's own rendered PNG (basename stem) --
         # that already carries the drawing-number prefix when the project

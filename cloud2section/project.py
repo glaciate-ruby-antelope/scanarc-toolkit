@@ -273,6 +273,46 @@ def lv95_to_wgs84(e: float, n: float) -> tuple[float, float]:
     return lat * 100.0 / 36.0, lon * 100.0 / 36.0
 
 
+def _fmt_lv95(v: float) -> str:
+    """Swiss thousands-separated coordinate, e.g. 2753295.017 -> "2'753'295.02"."""
+    return f"{v:,.2f}".replace(",", "'")
+
+
+def _fmt_elevation(v: float) -> str:
+    """Altitude with up to 3 decimals, trailing zeros stripped ("600",
+    "600.54", "600.543") — a real third decimal is kept, padding zeros are
+    not."""
+    return f"{v:.3f}".rstrip("0").rstrip(".")
+
+
+def origin_text_lines(proj) -> list[str]:
+    """The CH1903+/LV95 origin annotation placed next to each plan's north
+    symbol: E and N each on their own line, altitude on the third. Only the
+    fields actually set contribute a line; [] when none are set (no text
+    object is emitted/exported then). Single source for the FreeCAD macro's
+    Draft::Text and dxf_export's MTEXT — the two can't drift."""
+    lines: list[str] = []
+    e = getattr(proj, "origin_e", None)
+    n = getattr(proj, "origin_n", None)
+    alt = getattr(proj, "origin_elevation", None)
+    if e is not None:
+        lines.append(f"E {_fmt_lv95(e)}")
+    if n is not None:
+        lines.append(f"N {_fmt_lv95(n)}")
+    if alt is not None:
+        lines.append(f"{_fmt_elevation(alt)} m ü. M.")
+    return lines
+
+
+def z0_altitude_text(proj) -> str | None:
+    """The altitude annotation above the Z0 Level line, e.g.
+    "+/- 0.00 = 600 m ü. M."; None when origin_elevation is unset."""
+    alt = getattr(proj, "origin_elevation", None)
+    if alt is None:
+        return None
+    return f"+/- 0.00 = {_fmt_elevation(alt)} m ü. M."
+
+
 def load_project(toml_path: Path) -> Project:
     """
     Load a project TOML file.

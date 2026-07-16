@@ -753,6 +753,33 @@ def test_plan_datum_north_symbol_defaults_to_plus_y(project_dir):
     assert text.count("north_deg=0.0") == 2          # the two plans
 
 
+def test_origin_and_z0_annotations_emitted(project_dir):
+    """With Site origin fields set, every plan gets an LV95 origin Draft::Text
+    next to its north symbol (filed in its Level, Datum layer) and the Z0
+    line gets its altitude text; with the fields unset, the macro instead
+    emits _remove_by_key cleanups so a stale annotation never survives."""
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    proj = _fake_proj(origin_e=2753295.017, origin_n=1179893.654,
+                      origin_elevation=600.0)
+    text = render_macro(layout, proj=proj)
+    assert ("_upsert_text('EGOriginText', 'EG Origin', "
+            "[\"E 2'753'295.02\", \"N 1'179'893.65\", '600 m ü. M.']") in text
+    assert "_upsert_text('1OGOriginText', '1. OG Origin', " in text
+    assert "'Z0Text', 'Z0 Altitude', '+/- 0.00 = 600 m ü. M.'" in text
+    # half the letter tags' em (user request): every annotation call
+    # overrides tag_h; the letter tags themselves keep the 3.5 default
+    assert text.count("tag_h=1.75") == 3          # 2 plans + Z0
+    assert "_remove_by_key('EGOriginText')" not in text
+    assert "_remove_by_key('Z0Text')" not in text
+
+    plain = render_macro(layout, proj=_fake_proj())
+    assert "_upsert_text('EGOriginText'" not in plain
+    assert "'Z0Text'" not in plain.replace("_remove_by_key('Z0Text')", "")
+    assert "_remove_by_key('EGOriginText')" in plain
+    assert "_remove_by_key('1OGOriginText')" in plain
+    assert "_remove_by_key('Z0Text')" in plain
+
+
 def test_annotations_layer_created(project_dir):
     layout = load_layout(project_dir / "sections" / "sections.json")
     text = render_macro(layout)

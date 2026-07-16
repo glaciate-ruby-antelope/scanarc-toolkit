@@ -369,6 +369,7 @@ def _upsert_text(key, label, text, x, y, z, tag_h=3.5, tag_mult=100):
     default anchor, used as-is, is what the accepted result was built from.
     _SECTION_TAG_PERP_MM/_SECTION_TAG_INWARD_MM (see their definition) already
     account for that anchor, fit directly from that same file."""
+    text_lines = list(text) if isinstance(text, (list, tuple)) else [text]
     obj = _find_by_key_any(key)
     if obj is None:
         # Positional/keyword name for the placement point has drifted across
@@ -376,9 +377,9 @@ def _upsert_text(key, label, text, x, y, z, tag_h=3.5, tag_mult=100):
         # with a TypeError) -- sidestep that entirely by creating at the
         # default origin and setting Placement ourselves right after, the
         # same statement the update branch below already uses.
-        obj = Draft.make_text([text])
+        obj = Draft.make_text(text_lines)
         _adopt_key(obj, key)
-    obj.Text = [text]
+    obj.Text = text_lines
     obj.Placement = FreeCAD.Placement(FreeCAD.Vector(x, y, z), FreeCAD.Rotation())
     obj.Label = label
     if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
@@ -610,6 +611,19 @@ def _remove_obj(name):
         pass
 
 
+def _remove_by_key(key):
+    """Delete a C2SKey-tagged object (e.g. a Draft::Text annotation whose
+    source project field was unset since the last run — the annotation must
+    disappear with it, same idempotent-update contract as everything else)."""
+    obj = _find_by_key_any(key)
+    if obj is None:
+        return
+    try:
+        doc.removeObject(obj.Name)
+    except Exception:
+        pass
+
+
 def _nest(parent, *children):
     """File children into a group-like parent (Site / Building / group / Level)."""
     if parent is None:
@@ -678,6 +692,7 @@ _img = _upsert_plane('EGImage', 'EG Image', '/nonexistent/proj/sections/EG.png',
 _datum = _upsert_datum_pair('EGDatum', 'EG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0, north_deg=0.0)
 _assign_layer(_layer_datum, _datum)
 _nest(_level, _img, _datum)
+_remove_by_key('EGOriginText')
 _nest(_folder_plans, _level)
 
 # ── 1. OG
@@ -687,12 +702,14 @@ _img = _upsert_plane('1OGImage', '1. OG Image', '/nonexistent/proj/sections/1. O
 _datum = _upsert_datum_pair('1OGDatum', '1. OG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0, north_deg=0.0)
 _assign_layer(_layer_datum, _datum)
 _nest(_level, _img, _datum)
+_remove_by_key('1OGOriginText')
 _nest(_folder_plans, _level)
 
 # ── Z0 Level: global Z=0 reference line (runs across the image band)
 _z0 = _upsert_line('Z0Line', 'Z0 Level', -200.000, 19260.000, 24460.000, 19260.000, -99.0)
 _assign_layer(_layer_datum, _z0)
 _nest(_building, _z0)
+_remove_by_key('Z0Text')
 
 
 _progress.step('Finalizing (recompute)…')

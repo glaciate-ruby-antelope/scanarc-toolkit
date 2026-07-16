@@ -70,7 +70,12 @@ from .layout import (          # noqa: F401  (re-exports)
     _DATUM_ARM_MM, _REF_SIZE_MM, _MIN_SCALE, _CAD_DECODE_BUDGET, _CAD_TEXTURE_PIXEL_BUDGET,
     _decoded_bytes, _ident, Layout, load_layout, prepare_cad_image,
 )
-from .project import compute_drawing_numbers, lv95_to_wgs84
+from .project import (
+    compute_drawing_numbers,
+    lv95_to_wgs84,
+    origin_text_lines,
+    z0_altitude_text,
+)
 from .template_svg import derive_page_templates
 
 # FreeCAD's Image workbench loads via the same Qt image machinery as QCAD/
@@ -232,6 +237,22 @@ _SECTION_TAG_DROP_MM = 250.0
 # both of these per-object values.
 _SECTION_TAG_FONT_MM = 3.5
 _SECTION_LETTER_RE = re.compile(r"([A-Za-z])\s*-\s*\1\s*$")
+
+# LV95 origin annotation next to each plan's north symbol (project origin =
+# FreeCAD (0,0) on every plan). The symbol fits a 500x500 mm box around the
+# origin; the text's first-line insertion point sits east of it, lines
+# flowing downward (Draft::Text multiline convention). Same empirical-fit
+# convention as the section-tag constants above — nudge these on visual
+# feedback rather than adding correction terms.
+_ORIGIN_TEXT_X_MM = 400.0
+_ORIGIN_TEXT_Y_MM = 250.0
+# Altitude annotation above the Z0 Level line, at its left end: baseline
+# lift above the line (glyphs grow upward from the baseline).
+_Z0_TEXT_LIFT_MM = 150.0
+# Annotation em: half the section-tag size (user request) — 1.75 mm print
+# em = 5 pt, 175 mm displayed at 1:100. Passed as tag_h to _upsert_text for
+# the origin/Z0 texts only; letter tags keep the full 3.5 mm em.
+_ANNOTATION_FONT_MM = _SECTION_TAG_FONT_MM / 2
 
 
 def _section_letter(name: str) -> str | None:
@@ -739,6 +760,7 @@ def _upsert_text(key, label, text, x, y, z, tag_h={tag_h}, tag_mult={tag_mult}):
     default anchor, used as-is, is what the accepted result was built from.
     _SECTION_TAG_PERP_MM/_SECTION_TAG_INWARD_MM (see their definition) already
     account for that anchor, fit directly from that same file."""
+    text_lines = list(text) if isinstance(text, (list, tuple)) else [text]
     obj = _find_by_key_any(key)
     if obj is None:
         # Positional/keyword name for the placement point has drifted across
@@ -746,9 +768,9 @@ def _upsert_text(key, label, text, x, y, z, tag_h={tag_h}, tag_mult={tag_mult}):
         # with a TypeError) -- sidestep that entirely by creating at the
         # default origin and setting Placement ourselves right after, the
         # same statement the update branch below already uses.
-        obj = Draft.make_text([text])
+        obj = Draft.make_text(text_lines)
         _adopt_key(obj, key)
-    obj.Text = [text]
+    obj.Text = text_lines
     obj.Placement = FreeCAD.Placement(FreeCAD.Vector(x, y, z), FreeCAD.Rotation())
     obj.Label = label
     if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
@@ -980,6 +1002,19 @@ def _remove_obj(name):
         pass
 
 
+def _remove_by_key(key):
+    """Delete a C2SKey-tagged object (e.g. a Draft::Text annotation whose
+    source project field was unset since the last run — the annotation must
+    disappear with it, same idempotent-update contract as everything else)."""
+    obj = _find_by_key_any(key)
+    if obj is None:
+        return
+    try:
+        doc.removeObject(obj.Name)
+    except Exception:
+        pass
+
+
 def _nest(parent, *children):
     """File children into a group-like parent (Site / Building / group / Level)."""
     if parent is None:
@@ -1119,6 +1154,11 @@ def render_macro(
         scale = _DEFAULT_SCALE
     scale_denom = _scale_denominator(scale)
     line_width  = _DRAFT_LINE_WIDTH_BY_SCALE.get(scale, _DEFAULT_DRAFT_LINE_WIDTH)
+
+    # LV95 origin / Z0 altitude annotations (shared formatting with
+    # dxf_export via project.py; empty/None when the Site fields are unset).
+    origin_lines_txt = origin_text_lines(proj) if proj is not None else []
+    z0_text = z0_altitude_text(proj) if proj is not None else None
 
     header = (
         _MACRO_HEADER
@@ -1287,6 +1327,26 @@ def render_macro(
             # documents built by older macro versions (same convention as the
             # PageImage/PrintFrame removals below).
             lines.append(f"_remove_obj({repr(sl.name)})")
+        if el.kind == "plan":
+            # LV95 origin annotation next to the north symbol (E / N /
+            # altitude, one per line) -- belongs to the datum: created,
+            # updated and removed together with it, filed in the same Level
+            # on the Datum layer, lifted above the opaque plan image like
+            # the symbol itself. Removed when no origin field is set any
+            # more, so the annotation can never outlive its source data.
+            origin_key = base + "OriginText"
+            if origin_lines_txt:
+                lines.append(
+                    f"_origin_txt = _upsert_text({repr(origin_key)}, "
+                    f"{repr(el.name + ' Origin')}, {origin_lines_txt!r}, "
+                    f"{_ORIGIN_TEXT_X_MM:.3f}, {_ORIGIN_TEXT_Y_MM:.3f}, "
+                    f"{_Z_FLAT_MM + _Z_LINE_LIFT_MM:.1f}, "
+                    f"tag_h={_ANNOTATION_FONT_MM!r})"
+                )
+                lines.append(f"_assign_layer({_LAYER_VARS['Datum']}, _origin_txt)")
+                lines.append("_nest(_level, _origin_txt)")
+            else:
+                lines.append(f"_remove_by_key({repr(origin_key)})")
 
         if page_template and include_layout:
             toprint_name = base + "ToPrint"
@@ -1352,6 +1412,20 @@ def render_macro(
         )
         lines.append(f"_assign_layer({_LAYER_VARS['Datum']}, _z0)")
         lines.append("_nest(_building, _z0)")
+        # Altitude annotation above the line's left end ("+/- 0.00 = <alt>
+        # m ü. M.") -- belongs to the Z0 object: same layer, same Building
+        # parent, removed when origin_elevation is unset. z0.z already
+        # carries the image lift.
+        if z0_text is not None:
+            lines.append(
+                f"_z0txt = _upsert_text('Z0Text', 'Z0 Altitude', {z0_text!r}, "
+                f"{z0.x1:.3f}, {z0.y1 + _Z0_TEXT_LIFT_MM:.3f}, {z0.z:.1f}, "
+                f"tag_h={_ANNOTATION_FONT_MM!r})"
+            )
+            lines.append(f"_assign_layer({_LAYER_VARS['Datum']}, _z0txt)")
+            lines.append("_nest(_building, _z0txt)")
+        else:
+            lines.append("_remove_by_key('Z0Text')")
         lines.append("")
 
     # Layout group is filed last, so it sits at the bottom of Building's

@@ -362,3 +362,25 @@ path = "cloud/scan.laz"
     assert proj.origin_n == pytest.approx(1200456.25)
     assert proj.origin_elevation == pytest.approx(456.2)
     assert proj.north_deg == pytest.approx(12.5)
+
+
+def test_origin_text_lines_formatting():
+    from types import SimpleNamespace
+    from cloud2section.project import origin_text_lines, z0_altitude_text
+
+    proj = SimpleNamespace(origin_e=2753295.017, origin_n=1179893.654,
+                           origin_elevation=597.223)
+    assert origin_text_lines(proj) == [
+        "E 2'753'295.02", "N 1'179'893.65", "597.223 m ü. M.",
+    ]
+    # up to 3 decimals; only trailing zeros are stripped
+    for alt, expected in ((600.0, "600"), (600.540, "600.54"),
+                          (600.543, "600.543"), (600.5, "600.5")):
+        proj = SimpleNamespace(origin_e=None, origin_n=None,
+                               origin_elevation=alt)
+        assert origin_text_lines(proj) == [f"{expected} m ü. M."]
+        assert z0_altitude_text(proj) == f"+/- 0.00 = {expected} m ü. M."
+    # nothing set -> no annotation at all
+    empty = SimpleNamespace(origin_e=None, origin_n=None, origin_elevation=None)
+    assert origin_text_lines(empty) == []
+    assert z0_altitude_text(empty) is None
