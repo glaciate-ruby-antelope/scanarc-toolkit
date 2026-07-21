@@ -313,6 +313,8 @@ def _write_toml(state: dict, path: Path) -> None:
                 lines.append(f"{key:14s} = {repr(v) if isinstance(v, str) else v}")
         if plan.get("include_layout"):
             lines.append("include_layout = true")
+        if plan.get("drawing_number") is not None:
+            lines.append(f"drawing_number = {int(plan['drawing_number'])}")
         lines += _clouds_line(plan.get("clouds"))
         lines += _cloud_point_sizes_line(plan.get("cloud_point_sizes"))
         lines.append("")
@@ -351,6 +353,8 @@ def _sec_lines(sec: dict, table: str) -> list[str]:
             lines.append(f"{key:14s} = {repr(v) if isinstance(v, str) else v}")
     if sec.get("include_layout"):
         lines.append("include_layout = true")
+    if sec.get("drawing_number") is not None:
+        lines.append(f"drawing_number = {int(sec['drawing_number'])}")
     lines += _clouds_line(sec.get("clouds"))
     lines += _cloud_point_sizes_line(sec.get("cloud_point_sizes"))
     lines.append("")
@@ -391,6 +395,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "clouds":         _clouds(s),
             "cloud_point_sizes": _cloud_point_sizes(s),
             "include_layout": bool(s.get("include_layout", False)),
+            "drawing_number": (int(s["drawing_number"]) if "drawing_number" in s else None),
         }
 
     def _plan(p: dict) -> dict:
@@ -405,6 +410,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "clouds":         _clouds(p),
             "cloud_point_sizes": _cloud_point_sizes(p),
             "include_layout": bool(p.get("include_layout", False)),
+            "drawing_number": (int(p["drawing_number"]) if "drawing_number" in p else None),
         }
 
     # Clouds: new [[clouds]] tables, or a synthesized entry from legacy las_file.
@@ -2350,7 +2356,7 @@ class MainWindow(QMainWindow):
             return None
 
         def pairs(key):
-            return [(d.get("name", ""), bool(d.get("include_layout")))
+            return [(d.get("name", ""), bool(d.get("include_layout")), d.get("drawing_number"))
                     for d in self._state.get(key, [])]
 
         return compute_drawing_numbers_from_lists(

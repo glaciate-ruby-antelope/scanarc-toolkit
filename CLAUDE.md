@@ -144,6 +144,7 @@ points = [[x1, y1], [x2, y2]]      # XY only; pick left-to-right facing facade
 # cell_size / n_voxel_layers / render_mode / point_size override project defaults
 # clouds = ["lidar"]   # optional: render this facade from a subset of clouds
 # include_layout = true   # optional: give this facade a numbered TechDraw print page
+# drawing_number = 210    # optional: override the auto-assigned drawing number (see below)
 
 [[sections]]
 name       = "schnitt_AA"
@@ -1278,6 +1279,22 @@ order) — so an element without a print page still gets a distinct, stable
 filename number instead of a bare `name.png`, without polluting the
 100/200/300 sequences or appearing on any Level label/`PlanNr`.
 
+**Manual override (`drawing_number`, TOML-only, no GUI control).** A
+`SectionDef`/`PlanDef` can set `drawing_number = N` to use that number
+verbatim instead of the next auto-assigned one — for a project that wants
+its own numbering convention (e.g. a per-floor block like 110/111/112
+instead of the flat 100/101/102 sequence). `compute_drawing_numbers_from_lists`
+uses the override wherever it's set (both the 100/200/300 sequences and the
+900+ shelf) and **only advances the auto counter for elements left on
+auto** — so one element's override never shifts any other element's
+auto-assigned number. There is deliberately no hierarchy/grouping concept
+in the app itself (no per-floor or per-room modeling) and no collision
+checking against auto-assigned or other overridden numbers — picking a
+consistent, non-colliding scheme is entirely the project author's
+responsibility, same as choosing element names. The GUI round-trips the
+field (loads it into state, writes it back to TOML) but has no widget to
+edit it — set it by hand in the TOML.
+
 In `cli.py`'s `run()`, `numbers = compute_drawing_numbers(proj) if
 proj.page_template else None` — filenames are only numbered when there's a
 template to number them *for*. Each render job's `file_stem` becomes `f"{n}
@@ -2178,7 +2195,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.31.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.32.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin
 

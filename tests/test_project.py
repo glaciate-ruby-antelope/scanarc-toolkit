@@ -245,12 +245,14 @@ def _proj(facades=(), sections=(), plans=()):
     )
 
 
-def _sec(name, included):
-    return SectionDef(name=name, points=[[0.0, 0.0], [1.0, 0.0]], include_layout=included)
+def _sec(name, included, number=None):
+    return SectionDef(name=name, points=[[0.0, 0.0], [1.0, 0.0]],
+                       include_layout=included, drawing_number=number)
 
 
-def _plan(name, included):
-    return PlanDef(name=name, z_bottom=0.0, z_top=1.0, include_layout=included)
+def _plan(name, included, number=None):
+    return PlanDef(name=name, z_bottom=0.0, z_top=1.0,
+                    include_layout=included, drawing_number=number)
 
 
 def test_included_elements_get_sequential_100_200_300():
@@ -302,10 +304,29 @@ def test_from_lists_matches_project_version():
         plans=[_plan("p1", False)],
     )
     assert compute_drawing_numbers_from_lists(
-        plans=[("p1", False)],
-        facades=[("f1", True), ("f2", False)],
-        sections=[("s1", True)],
+        plans=[("p1", False, None)],
+        facades=[("f1", True, None), ("f2", False, None)],
+        sections=[("s1", True, None)],
     ) == compute_drawing_numbers(proj)
+
+
+def test_explicit_drawing_number_overrides_auto_assignment():
+    proj = _proj(
+        facades=[_sec("f1", True, number=210), _sec("f2", True), _sec("f3", True)],
+    )
+    numbers = compute_drawing_numbers(proj)
+    # f1's override is used verbatim; f2/f3 still get the next auto values --
+    # the auto counter only advances for elements left on auto, so f2/f3 are
+    # unaffected by f1's override even though it isn't in their range.
+    assert numbers["facade"] == {"f1": 210, "f2": 200, "f3": 201}
+
+
+def test_explicit_drawing_number_overrides_the_900_shelf_too():
+    proj = _proj(
+        facades=[_sec("f1", False, number=250), _sec("f2", False)],
+    )
+    numbers = compute_drawing_numbers(proj)
+    assert numbers["facade"] == {"f1": 250, "f2": 900}
 
 
 # ── page_template / built-in template sentinel ──────────────────────────────

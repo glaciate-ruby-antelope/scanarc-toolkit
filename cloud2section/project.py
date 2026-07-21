@@ -142,6 +142,12 @@ class SectionDef:
     # (see freecad_macro.py "Print pages"). Default off -- not every element
     # needs a printed layout.
     include_layout: bool = False
+    # Manual override for compute_drawing_numbers' auto-assigned number
+    # (100+/200+/300+ sequential, or the 900+ shelf); None = auto. Lets a
+    # project use its own numbering convention (e.g. per-floor blocks) --
+    # the override is used verbatim, with no collision checking against
+    # auto-assigned or other overridden numbers.
+    drawing_number: Optional[int] = None
 
 
 @dataclass
@@ -157,6 +163,7 @@ class PlanDef:
     clouds:      Optional[list[str]] = None  # render from these cloud names; None = all
     cloud_point_sizes: Optional[dict[str, int]] = None  # {cloud_name: pixels}; absent cloud = auto
     include_layout: bool = False
+    drawing_number: Optional[int] = None  # manual override; None = auto (see SectionDef)
 
 
 @dataclass
@@ -223,38 +230,57 @@ def compute_drawing_numbers(proj: "Project") -> dict[str, dict[str, int]]:
     with no migration step -- same property the old layout-only numbering
     already had.
 
+    An element's own `drawing_number` (if set) overrides the auto-assigned
+    value verbatim, for projects using a custom numbering convention -- see
+    `compute_drawing_numbers_from_lists`.
+
     Returns `{"plan": {name: number}, "facade": {...}, "section": {...}}`.
     """
     return compute_drawing_numbers_from_lists(
-        plans=[(it.name, it.include_layout) for it in proj.plans],
-        facades=[(it.name, it.include_layout) for it in proj.facades],
-        sections=[(it.name, it.include_layout) for it in proj.sections],
+        plans=[(it.name, it.include_layout, it.drawing_number) for it in proj.plans],
+        facades=[(it.name, it.include_layout, it.drawing_number) for it in proj.facades],
+        sections=[(it.name, it.include_layout, it.drawing_number) for it in proj.sections],
     )
 
 
 def compute_drawing_numbers_from_lists(
-    plans: list[tuple[str, bool]],
-    facades: list[tuple[str, bool]],
-    sections: list[tuple[str, bool]],
+    plans: list[tuple[str, bool, Optional[int]]],
+    facades: list[tuple[str, bool, Optional[int]]],
+    sections: list[tuple[str, bool, Optional[int]]],
 ) -> dict[str, dict[str, int]]:
-    """Core of `compute_drawing_numbers`, on plain `(name, include_layout)`
-    sequences so the GUI can call it with its dict-based state (no `Project`
-    round-trip needed for the metadata-only renumber after a reorder)."""
+    """Core of `compute_drawing_numbers`, on plain `(name, include_layout,
+    drawing_number)` sequences so the GUI can call it with its dict-based
+    state (no `Project` round-trip needed for the metadata-only renumber
+    after a reorder).
+
+    `drawing_number`, when not None, is used as-is instead of the next
+    auto-assigned value (the 100/200/300 sequence for `include_layout=True`,
+    or the shared 900+ shelf otherwise) -- the auto sequence/shelf counters
+    only advance for elements left on auto, so an override never shifts any
+    other element's number. Overrides are used verbatim, with no collision
+    checking against auto-assigned or other overridden numbers -- that's the
+    caller's responsibility, same as choosing a sensible custom scheme."""
     kind_items = {"plan": plans, "facade": facades, "section": sections}
     numbers: dict[str, dict[str, int]] = {"plan": {}, "facade": {}, "section": {}}
     bases = {"plan": 100, "facade": 200, "section": 300}
     for kind, items in kind_items.items():
         n = bases[kind]
-        for name, include in items:
+        for name, include, override in items:
             if include:
-                numbers[kind][name] = n
-                n += 1
+                if override is not None:
+                    numbers[kind][name] = override
+                else:
+                    numbers[kind][name] = n
+                    n += 1
     shelf = 900
     for kind in ("facade", "section", "plan"):
-        for name, include in kind_items[kind]:
+        for name, include, override in kind_items[kind]:
             if not include:
-                numbers[kind][name] = shelf
-                shelf += 1
+                if override is not None:
+                    numbers[kind][name] = override
+                else:
+                    numbers[kind][name] = shelf
+                    shelf += 1
     return numbers
 
 
@@ -386,6 +412,7 @@ def load_project(toml_path: Path) -> Project:
             clouds=parse_clouds_field(s, f"Section '{s['name']}'"),
             cloud_point_sizes=parse_cloud_point_sizes(s, f"Section '{s['name']}'"),
             include_layout=bool(s.get("include_layout", False)),
+            drawing_number=(int(s["drawing_number"]) if "drawing_number" in s else None),
         )
 
     def parse_plan(p: dict) -> PlanDef:
@@ -405,6 +432,7 @@ def load_project(toml_path: Path) -> Project:
             clouds=parse_clouds_field(p, f"Plan '{p['name']}'"),
             cloud_point_sizes=parse_cloud_point_sizes(p, f"Plan '{p['name']}'"),
             include_layout=bool(p.get("include_layout", False)),
+            drawing_number=(int(p["drawing_number"]) if "drawing_number" in p else None),
         )
 
     # ── Clouds: new [[clouds]] list, or legacy single las_file ────────────────

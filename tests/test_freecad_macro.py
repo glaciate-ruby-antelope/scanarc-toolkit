@@ -33,10 +33,11 @@ def test_decoded_bytes_by_mode():
     assert _decoded_bytes((10, 10), "RGBA") == 400
 
 
-def _elem(name: str, include_layout: bool = True) -> SimpleNamespace:
+def _elem(name: str, include_layout: bool = True, drawing_number=None) -> SimpleNamespace:
     """Minimal stand-in for a SectionDef/PlanDef -- render_macro's numbering
-    path only reads .name and .include_layout."""
-    return SimpleNamespace(name=name, include_layout=include_layout)
+    path only reads .name, .include_layout and .drawing_number."""
+    return SimpleNamespace(name=name, include_layout=include_layout,
+                            drawing_number=drawing_number)
 
 
 def _fake_proj(**overrides) -> SimpleNamespace:
