@@ -18,7 +18,10 @@ viewTop/ViewFit gate — `_fit_view = not doc.Objects` — so a re-run keeps the
 user's camera; the v0.30.0 section-line-into-datum merge + _Progress dialog
 + _get_obj digit-leading-Name lookup fallback; the v0.31.0 LV95 origin /
 Z0 altitude annotation helpers — _remove_by_key, list-text _upsert_text,
-and the proj=None _remove_by_key cleanup emissions).
+and the proj=None _remove_by_key cleanup emissions; the v0.33.0 lossless
+CAD tiling — every per-element image call now routes through the new
+_upsert_image_tiles/_expected_names runtime helpers, wrapping the untiled
+case's single ImagePlane in a one-entry tiles list with no other change).
 """
 
 import json
@@ -26,9 +29,12 @@ import math
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from cloud2section.freecad_macro import generate_macro
-from cloud2section.layout import Layout, compute_layout, load_layout, _ident
+from cloud2section.layout import (
+    ImagePlacement, Layout, compute_image_tiles, compute_layout, load_layout, _ident,
+)
 
 DATA = Path(__file__).parent / "data"
 
@@ -285,3 +291,177 @@ def test_deleted_element_keeps_its_column_reserved(tmp_path):
     lay2 = load_layout(meta_p, persist=True)
     aa2 = next(el for el in lay2.elements if el.name == "AA")
     assert aa2 == aa0
+
+
+# ── Lossless CAD tiling (compute_image_tiles) ────────────────────────────────
+
+def _img_placement(path, xsize, ysize) -> ImagePlacement:
+    return ImagePlacement(name="ElImage", label="El Image", filepath=str(path),
+                          cx=0.0, cy=0.0, cz=-100.0, xsize=xsize, ysize=ysize)
+
+
+def test_compute_image_tiles_fits_budget_passthrough(tmp_path):
+    png = tmp_path / "el.png"
+    Image.new("RGB", (10, 10), "white").save(png)
+    img = _img_placement(png, 1000.0, 1000.0)
+    warnings: list[str] = []
+    tiles = compute_image_tiles(img, warnings)
+    assert warnings == []
+    assert len(tiles) == 1
+    assert tiles[0].name == "ElImage" and tiles[0].filepath == str(png)
+    assert tiles[0].px_w == 10 and tiles[0].px_h == 10
+    assert not list(tmp_path.glob("el_cadtile_*"))
+
+
+def test_compute_image_tiles_missing_file_passthrough(tmp_path):
+    img = _img_placement(tmp_path / "missing.png", 1000.0, 1000.0)
+    warnings: list[str] = []
+    tiles = compute_image_tiles(img, warnings)
+    assert warnings == []
+    assert len(tiles) == 1
+    assert tiles[0].filepath == str(tmp_path / "missing.png")
+    assert tiles[0].px_w == 1000 and tiles[0].px_h == 1000   # mm-size fallback
+
+
+def test_compute_image_tiles_splits_oversized_render(tmp_path, monkeypatch):
+    import cloud2section.layout as layout_mod
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 1)  # force tiling
+    png = tmp_path / "el.png"
+    Image.new("L", (100, 100), 128).save(png)
+    # 10x10 m real-world at 100x100 px -> 100 mm/px; a fixed 5 m tile is
+    # then 5000/100 = 50 px/tile -> a 2x2 grid.
+    img = _img_placement(png, 10000.0, 10000.0)
+    warnings: list[str] = []
+    tiles = compute_image_tiles(img, warnings)
+    assert len(tiles) == 4
+    assert any("lossless" in w and "2x2" in w for w in warnings)
+    names = {t.name for t in tiles}
+    assert names == {"ElImageR0C0", "ElImageR0C1", "ElImageR1C0", "ElImageR1C1"}
+    # Tiles cover the whole image exactly once -- seamless, no gap/overlap.
+    assert sum(t.px_w * t.px_h for t in tiles) == 100 * 100
+    for t in tiles:
+        assert Path(t.filepath).is_file()
+        with Image.open(t.filepath) as im:
+            assert im.size == (t.px_w, t.px_h)
+
+    # Placement: PNG row 0 (top) must land at the WORLD top (max cy) -- the
+    # generate_xray flipud convention; img.cy=0, ysize=10000 here.
+    row0 = [t for t in tiles if t.name.startswith("ElImageR0")]
+    row1 = [t for t in tiles if t.name.startswith("ElImageR1")]
+    assert all(r0.cy > r1.cy for r0 in row0 for r1 in row1)
+    col0 = [t for t in tiles if t.name.endswith("C0")]
+    col1 = [t for t in tiles if t.name.endswith("C1")]
+    assert all(c0.cx < c1.cx for c0 in col0 for c1 in col1)
+
+
+def test_compute_image_tiles_reuses_fresh_sidecars(tmp_path, monkeypatch):
+    import cloud2section.layout as layout_mod
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 1)
+    png = tmp_path / "el.png"
+    Image.new("L", (100, 100), 128).save(png)
+    img = _img_placement(png, 10000.0, 10000.0)
+    compute_image_tiles(img, [])
+    sidecar = tmp_path / "el_cadtile_r0_c0.png"
+    mtime_1 = sidecar.stat().st_mtime
+    compute_image_tiles(img, [])
+    assert sidecar.stat().st_mtime == mtime_1
+
+
+def test_compute_image_tiles_sweeps_shrunk_grid(tmp_path, monkeypatch):
+    """A re-render that changes an element's tile count (coarser cell_size,
+    a resized slab) must not leave the previous grid's now-unwanted crops on
+    disk forever -- only the tiles the CURRENT grid needs may remain."""
+    import cloud2section.layout as layout_mod
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 1)
+    png = tmp_path / "el.png"
+    Image.new("L", (100, 100), 128).save(png)
+    img = _img_placement(png, 10000.0, 10000.0)   # -> 2x2 grid (see above)
+    compute_image_tiles(img, [])
+    assert len(list(tmp_path.glob("el_cadtile_*"))) == 4
+
+    # Shrink the element's real-world size (as if re-rendered narrower) so
+    # the same pixel count now needs only a 2x1 grid.
+    img_narrow = _img_placement(png, 4000.0, 10000.0)
+    tiles = compute_image_tiles(img_narrow, [])
+    on_disk = {p.name for p in tmp_path.glob("el_cadtile_*")}
+    assert on_disk == {Path(t.filepath).name for t in tiles}
+    assert len(on_disk) < 4
+
+
+def test_compute_image_tiles_sweeps_all_when_back_under_budget(tmp_path, monkeypatch):
+    """Dropping back under budget entirely (e.g. a coarser cell_size) must
+    remove every leftover tile file, not just resize the grid."""
+    import cloud2section.layout as layout_mod
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 1)
+    png = tmp_path / "el.png"
+    Image.new("L", (100, 100), 128).save(png)
+    img = _img_placement(png, 10000.0, 10000.0)
+    compute_image_tiles(img, [])
+    assert list(tmp_path.glob("el_cadtile_*"))
+
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 8000 * 8000)
+    tiles = compute_image_tiles(img, [])
+    assert len(tiles) == 1
+    assert not list(tmp_path.glob("el_cadtile_*"))
+
+
+def test_compute_image_tiles_tile_false_downsamples_instead(tmp_path, monkeypatch):
+    """tile_big_png=False (project opt-out) restores the old lossy
+    single-sidecar LANCZOS downsample instead of the tile grid."""
+    import cloud2section.layout as layout_mod
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 1)
+    png = tmp_path / "el.png"
+    Image.new("L", (100, 100), 128).save(png)
+    img = _img_placement(png, 10000.0, 10000.0)
+    warnings: list[str] = []
+    tiles = compute_image_tiles(img, warnings, tile=False)
+    assert len(tiles) == 1
+    assert tiles[0].name == "ElImage"           # untiled name, not R0C0-suffixed
+    sidecar = tmp_path / "el_cadview.png"
+    assert tiles[0].filepath == str(sidecar)
+    assert sidecar.is_file()
+    with Image.open(sidecar) as im:
+        assert im.size[0] < 100 and im.size[1] < 100   # downscaled, not cropped
+    assert any("downsampled copy" in w for w in warnings)
+    assert not list(tmp_path.glob("el_cadtile_*"))
+
+
+def test_compute_image_tiles_toggle_sweeps_the_other_modes_sidecar(tmp_path, monkeypatch):
+    """Switching tile_big_png must not leave the previous mode's sidecar(s)
+    behind -- each mode is responsible for sweeping the other's files."""
+    import cloud2section.layout as layout_mod
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 1)
+    png = tmp_path / "el.png"
+    Image.new("L", (100, 100), 128).save(png)
+    img = _img_placement(png, 10000.0, 10000.0)
+
+    compute_image_tiles(img, [], tile=False)
+    assert (tmp_path / "el_cadview.png").is_file()
+    assert not list(tmp_path.glob("el_cadtile_*"))
+
+    compute_image_tiles(img, [], tile=True)
+    assert not (tmp_path / "el_cadview.png").exists()
+    assert list(tmp_path.glob("el_cadtile_*"))
+
+    compute_image_tiles(img, [], tile=False)
+    assert (tmp_path / "el_cadview.png").is_file()
+    assert not list(tmp_path.glob("el_cadtile_*"))
+
+
+def test_compute_image_tiles_tiny_element_warns_without_tiling(tmp_path, monkeypatch):
+    """An element already narrower than one 5 m tile on both axes can still
+    be oversized (an unusually fine cell_size) -- tiling buys nothing there,
+    so the original file is referenced unchanged, just with a warning (the
+    tile size is fixed by design, never auto-subdivided to chase the
+    budget)."""
+    import cloud2section.layout as layout_mod
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 1)
+    png = tmp_path / "el.png"
+    Image.new("L", (100, 100), 128).save(png)
+    img = _img_placement(png, 1000.0, 1000.0)   # 1x1 m -- smaller than one tile
+    warnings: list[str] = []
+    tiles = compute_image_tiles(img, warnings)
+    assert len(tiles) == 1
+    assert tiles[0].filepath == str(png)
+    assert any("smaller than one" in w for w in warnings)
+    assert not list(tmp_path.glob("el_cadtile_*"))

@@ -123,6 +123,34 @@ def test_ifc_image_quad_and_texture(project_dir):
     assert "sections/EG.png" in locs
 
 
+def test_ifc_oversized_image_gets_tiled_quads(project_dir, monkeypatch):
+    """An oversized render is split into several lossless quads (see
+    layout.compute_image_tiles) instead of one -- the storey's own
+    IfcDocumentReference must still point at the original full-resolution
+    PNG, never a tile crop, so full quality is reachable even when the
+    quads were split."""
+    import cloud2section.layout as layout_mod
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 8)  # px
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    out = project_dir / "Test_House.ifc"
+    warnings = write_ifc(layout, out)
+    assert any("nord" in w and "lossless" in w for w in warnings)
+    f = ifcopenshell.open(out)
+
+    quads = [p for p in f.by_type("IfcBuildingElementProxy")
+             if p.Name.startswith("nord Image")]
+    assert len(quads) == 4                    # 2x2 grid, see test_dxf/test_freecad_macro
+    assert all(q.Name != "nord Image" for q in quads)   # each tile-suffixed
+
+    textures = {t.URLReference for t in f.by_type("IfcImageTexture")}
+    assert any("nord_cadtile_r0_c0.png" in t for t in textures)
+    assert "sections/nord.png" not in textures
+
+    docrels = f.by_type("IfcRelAssociatesDocument")
+    locs = {r.RelatingDocument.Location for r in docrels}
+    assert "sections/nord.png" in locs         # doc-link: always the original
+
+
 def test_ifc_units_mm(project_dir):
     f = ifcopenshell.open(_write(project_dir))
     length = [u for u in f.by_type("IfcSIUnit")

@@ -40,12 +40,14 @@ its band-2 column (same X), with floor (Z=0) at the bottom.  All images share
 the same Z=0 level so the same Y is the same real-world height on every image.
 A single black "Z0 Level" line marks Z=0 across the band.
 
-Every Level contains exactly one image and two datum points (plans), plus a
-section line (facades/sections).  A datum is a black cross (two 4 m lines
-through the centre) with a single centre vertex as the snap target.  Because the
-mapping that lays a section line horizontal is rigid, |A-B| is identical on the
-plan and on the section, so the two datum pairs share separation and can be
-overlaid by rotation.
+Every Level contains one image (or, for an oversized render split into
+lossless 5x5 m tiles -- see layout.compute_image_tiles -- a group of image
+tiles instead) and two datum points (plans), plus a section line (facades/
+sections).  A datum is a black cross (two 4 m lines through the centre) with
+a single centre vertex as the snap target.  Because the mapping that lays a
+section line horizontal is rigid, |A-B| is identical on the plan and on the
+section, so the two datum pairs share separation and can be overlaid by
+rotation.
 
 Workflow — align a plan Level to a facade/section:
   1. Duplicate the plan Level (Ctrl+D).
@@ -60,15 +62,15 @@ from pathlib import Path
 
 # Layout math (band placement, scale, datum/section-line positions) lives in
 # layout.py so the DXF/IFC exporters share it; the constants are re-exported
-# here for back-compat. `prepare_cad_image`/`_decoded_bytes` (the CAD-safe
-# image sidecar prep, shared with dxf_export.py -- see layout.py's docstring
-# for why sharing a single stricter budget and a single `_cadview.png`
-# sidecar is safe for both consumers, including the GPU-texture pixel-area
-# ceiling noted below) are re-exported the same way.
+# here for back-compat. `compute_image_tiles`/`_decoded_bytes` (the shared
+# CAD-safe image tiling, shared with dxf_export.py/ifc_export.py -- see
+# layout.py's docstring for why a single stricter budget and lossless
+# 5x5 m tiling is safe for every consumer, including the GPU-texture
+# pixel-area ceiling noted below) are re-exported the same way.
 from .layout import (          # noqa: F401  (re-exports)
     _Z_FLAT_MM, _Z_LINE_LIFT_MM, _CROSS_OFFSET_MM, _GAP_BETWEEN_MM, _GAP_PLAN_MM,
     _DATUM_ARM_MM, _REF_SIZE_MM, _MIN_SCALE, _CAD_DECODE_BUDGET, _CAD_TEXTURE_PIXEL_BUDGET,
-    _decoded_bytes, _ident, Layout, load_layout, prepare_cad_image,
+    _CAD_TILE_SIZE_MM, _decoded_bytes, _ident, Layout, load_layout, compute_image_tiles,
 )
 from .project import (
     compute_drawing_numbers,
@@ -90,11 +92,11 @@ from .template_svg import derive_page_templates
 # bytes-per-pixel -- greyscale packs 4x the pixels of RGB into the same byte
 # count, so it can sail past the byte budget while still exceeding the real
 # GPU texture limit. This pixel check is ADDITIVE to the byte check, not a
-# replacement for it -- see `layout.prepare_cad_image`, which now applies
-# BOTH budgets for every consumer (DXF included: a smaller-than-strictly-
-# necessary image still comfortably fits DXF's own looser byte-only
-# requirement, so sharing the stricter combined budget never under-protects
-# DXF the way a byte-only budget under-protected this GPU path).
+# replacement for it -- see `layout.compute_image_tiles`, which now applies
+# BOTH budgets for every consumer (DXF included: a tile sized to fit the
+# stricter combined budget always fits DXF's own looser byte-only
+# requirement too, so sharing the stricter budget never under-protects DXF
+# the way a byte-only budget under-protected this GPU path).
 
 # Print scale for every TechDraw page comes from proj.scale (one of
 # project.SCALE_OPTIONS, GUI: Title Block info > Scale) -- fixed per project,
@@ -376,14 +378,6 @@ def _scale_denominator(scale: str) -> int:
         return int(_DEFAULT_SCALE.split(":")[1])
 
 
-def _prepare_image(filepath: str, warnings: list[str], owner: str) -> str:
-    """Path the macro should reference for this image -- thin adapter over
-    the shared `layout.prepare_cad_image` (see its docstring), which returns
-    `None` for a missing/unreadable file; `_upsert_plane` already reports
-    that case at macro-execution time, so this just passes `filepath`
-    through unchanged rather than raising here."""
-    prepared = prepare_cad_image(filepath, warnings, owner)
-    return prepared[0] if prepared is not None else filepath
 
 
 
@@ -714,6 +708,68 @@ def _upsert_plane(name, label, filepath, cx_mm, cy_mm, cz_mm,
         except Exception:
             pass
     return obj
+
+
+def _expected_names(tiles):
+    """Internal Names a set of tile tuples should resolve to, including the
+    "_"-mangled form for any whose requested name starts with a digit (see
+    _get_obj) -- used to tell a stale leftover tile apart from a current one
+    without re-deriving FreeCAD's own mangling rule at every call site."""
+    names = set()
+    for t in tiles:
+        n = t[0]
+        names.add(n)
+        if n and n[0].isdigit():
+            names.add("_" + n)
+    return names
+
+
+def _upsert_image_tiles(base_name, base_label, tiles):
+    """Get-or-create the image object(s) for one element and return the
+    single thing the caller should file into that element's Level.
+
+    `tiles` is the list `layout.compute_image_tiles` computed at generation
+    time: a single tuple named `base_name` for the common untiled case (an
+    Image::ImagePlane exactly as before this feature existed), or several
+    tuples (an oversized render split into fixed 5x5 m lossless tiles) filed
+    into a new `<base_name>Tiles` group instead.
+
+    Idempotent both ways, including when a re-run's tile count differs from
+    the previous run's (an element's extent or cell_size can change which
+    side of the CAD budget it falls on): switching from tiled back to
+    untiled removes the leftover tile group; switching from untiled to tiled
+    removes the leftover single image; a shrinking tile grid removes exactly
+    the tiles the new grid no longer needs. Never touches anything but its
+    own images -- the group holds nothing the user files there themselves."""
+    if len(tiles) == 1 and tiles[0][0] == base_name:
+        group = _get_obj(base_name + "Tiles")
+        if group is not None:
+            for child in list(getattr(group, "Group", [])):
+                try:
+                    doc.removeObject(child.Name)
+                except Exception:
+                    pass
+            try:
+                doc.removeObject(group.Name)
+            except Exception:
+                pass
+        return _upsert_plane(*tiles[0])
+
+    _remove_obj(base_name)   # leftover untiled image from an earlier run
+    group = _get_obj(base_name + "Tiles")
+    if group is None:
+        group = doc.addObject("App::DocumentObjectGroup", base_name + "Tiles")
+    group.Label = base_label
+    expected = _expected_names(tiles)
+    for child in list(getattr(group, "Group", [])):
+        if child.Name not in expected:
+            try:
+                doc.removeObject(child.Name)
+            except Exception:
+                pass
+    for t in tiles:
+        _nest(group, _upsert_plane(*t))
+    return group
 
 
 def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
@@ -1058,7 +1114,7 @@ def generate_macro(metadata_path: Path, macro_path: Path, proj=None,
                    persist_anchors: bool = False) -> list[str]:
     """Read sections.json and write a FreeCAD BIM macro to macro_path.
 
-    Returns any oversized-image sidecar warnings (see `_prepare_image`).
+    Returns any oversized-image tiling warnings (see `layout.compute_image_tiles`).
     `proj` (a `project.Project`), if given and has `page_template` set, adds a
     TechDraw print page + an empty "To print" group per element. In that case
     two per-kind template variants (north sign only on plan pages, rotated by
@@ -1111,9 +1167,9 @@ def render_macro(
 ) -> str:
     """Emit the macro text for a computed Layout (pure string builder).
 
-    Appends any oversized-image sidecar notices to `warnings` if given (see
-    `_prepare_image`) -- the macro then references the downsampled sidecar
-    instead of the full-resolution PNG for that element.
+    Appends any oversized-image tiling notices to `warnings` if given (see
+    `layout.compute_image_tiles`) -- the macro then references the lossless
+    tile crops instead of the whole-image PNG for that element.
 
     `proj`, if given and has a truthy `page_template`, additionally emits (per
     element with `include_layout=True`) a TechDraw page bound to that SVG
@@ -1130,6 +1186,7 @@ def render_macro(
     if warnings is None:
         warnings = []
     page_template = str(proj.page_template) if proj and proj.page_template else None
+    tile_big_png = bool(getattr(proj, "tile_big_png", True)) if proj is not None else True
 
     # Drawing numbers (100+/200+/300+) and per-element include_layout, looked
     # up by name -- ElementLayout itself carries no such flag, so this reads
@@ -1297,12 +1354,15 @@ def render_macro(
             f"{repr(el.name)}, storey={el.kind == 'plan'}, "
             f"plan_number={number!r}, plan_name={repr(el.name)})"
         )
-        macro_filepath = _prepare_image(img.filepath, warnings, el.name)
+        tiles = compute_image_tiles(img, warnings, tile=tile_big_png)
+        tiles_literal = ", ".join(
+            f"({t.name!r}, {t.label!r}, {t.filepath!r}, "
+            f"{t.cx:.3f}, {t.cy:.3f}, {t.cz:.1f}, {t.xsize:.3f}, {t.ysize:.3f})"
+            for t in tiles
+        )
         lines.append(
-            f"_img = _upsert_plane({repr(img.name)}, {repr(img.label)}, "
-            f"{repr(macro_filepath)}, "
-            f"{img.cx:.3f}, {img.cy:.3f}, {img.cz:.1f}, "
-            f"{img.xsize:.3f}, {img.ysize:.3f})"
+            f"_img = _upsert_image_tiles({repr(img.name)}, {repr(img.label)}, "
+            f"[{tiles_literal}])"
         )
         # Plans additionally get a north symbol at the project origin baked
         # into their Datum compound (plans keep real-world XY, so the origin

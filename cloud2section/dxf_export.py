@@ -19,11 +19,11 @@ Everything is flat 2D at z=0, in millimetres ($INSUNITS=4), DXF R2010.
 
 CAD image-size limit: Qt-based CADs (QCAD, LibreCAD) silently refuse raster
 images whose *decoded* size exceeds the Qt image-allocation limit (~128 MB —
-e.g. a 12000×6000 RGB PNG). ``layout.prepare_cad_image`` (shared with
-``freecad_macro.py`` — see its docstring) therefore writes a downsampled
-``<name>_cadview.png`` sidecar next to the original when a render exceeds the
-budget, and the DXF references the sidecar instead (the full-resolution PNG
-stays untouched for FreeCAD/print use).
+e.g. a 12000×6000 RGB PNG). ``layout.compute_image_tiles`` (shared with
+``freecad_macro.py``/``ifc_export.py`` — see its docstring) therefore splits
+an oversized render into a grid of lossless 5x5 m tiles and each element emits
+one IMAGE/IMAGEDEF pair per tile instead of one for the whole render (the
+full-resolution PNG stays untouched; only the tile crops are new files).
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from pathlib import Path
 
 import ezdxf
 
-from .layout import ElementLayout, Layout, prepare_cad_image
+from .layout import ElementLayout, Layout, compute_image_tiles
 from .project import origin_text_lines, z0_altitude_text
 
 # Characters DXF table names must not contain (plus backtick for safety).
@@ -110,35 +110,35 @@ def _new_doc():
 
 def _add_element(msp, doc, el: ElementLayout, layer: str, arm: float,
                  dxf_dir: Path, warnings: list[str],
-                 dx: float = 0.0, dy: float = 0.0):
+                 dx: float = 0.0, dy: float = 0.0, tile: bool = True):
     """Emit one element's image/datums/section-line, translated by (dx, dy)."""
     attribs = {"layer": layer}
 
-    # ── image (external raster reference, path relative to the DXF) ─────────
+    # ── image(s) (external raster reference(s), path relative to the DXF) ───
+    # An oversized render is split into several lossless tiles by default
+    # (see layout.compute_image_tiles; `tile` is the project's tile_big_png
+    # setting -- False falls back to the old single downsampled sidecar).
+    # The common case is a single tile identical to the whole element image.
     img = el.image
-    prepared = prepare_cad_image(img.filepath, warnings, el.name)
-    if prepared is None:
-        warnings.append(
-            f"{el.name}: image not found or unreadable: {img.filepath} "
-            "(reference written anyway — regenerate with 'cloud2section run')"
+    for t in compute_image_tiles(img, warnings, tile=tile):
+        if not Path(t.filepath).is_file():
+            warnings.append(
+                f"{el.name}: image not found or unreadable: {t.filepath} "
+                "(reference written anyway — regenerate with 'cloud2section run')"
+            )
+        try:
+            rel = os.path.relpath(t.filepath, dxf_dir)
+        except ValueError:                   # different Windows drive
+            rel = t.filepath
+        image_def = doc.add_image_def(filename=Path(rel).as_posix(),
+                                      size_in_pixel=(t.px_w, t.px_h))
+        msp.add_image(
+            image_def=image_def,
+            insert=(t.cx - t.xsize / 2 + dx, t.cy - t.ysize / 2 + dy, 0),
+            size_in_units=(t.xsize, t.ysize),
+            rotation=0,
+            dxfattribs=attribs,
         )
-        ref_path = img.filepath
-        px = (max(int(img.xsize), 1), max(int(img.ysize), 1))
-    else:
-        ref_path, px = prepared
-    try:
-        rel = os.path.relpath(ref_path, dxf_dir)
-    except ValueError:                   # different Windows drive
-        rel = ref_path
-    image_def = doc.add_image_def(filename=Path(rel).as_posix(),
-                                  size_in_pixel=px)
-    msp.add_image(
-        image_def=image_def,
-        insert=(img.cx - img.xsize / 2 + dx, img.cy - img.ysize / 2 + dy, 0),
-        size_in_units=(img.xsize, img.ysize),
-        rotation=0,
-        dxfattribs=attribs,
-    )
 
     # ── datum crosses (2 lines + centre point, same arm as the macro) ───────
     for datum in (el.datum_a, el.datum_b):
@@ -168,6 +168,7 @@ def write_dxf(layout: Layout, dxf_path: Path, proj=None) -> list[str]:
     origin_lines = origin_text_lines(proj) if proj is not None else []
     z0_text = z0_altitude_text(proj) if proj is not None else None
     text_h = _text_height(proj)
+    tile_big_png = bool(getattr(proj, "tile_big_png", True)) if proj is not None else True
 
     layers = _layer_names(layout)
     for lname in layers.values():
@@ -177,7 +178,7 @@ def write_dxf(layout: Layout, dxf_path: Path, proj=None) -> list[str]:
 
     for el in layout.elements:
         _add_element(msp, doc, el, layers[el.name], layout.arm,
-                     dxf_path.parent, warnings)
+                     dxf_path.parent, warnings, tile=tile_big_png)
         if el.kind == "plan" and origin_lines:
             # +text_h: MTEXT anchors top-left, Draft::Text at the first
             # line's baseline — lift the top so both first lines coincide.
@@ -211,6 +212,7 @@ def write_dxf_split(layout: Layout, out_dir: Path,
     origin_lines = origin_text_lines(proj) if proj is not None else []
     z0_text = z0_altitude_text(proj) if proj is not None else None
     text_h = _text_height(proj)
+    tile_big_png = bool(getattr(proj, "tile_big_png", True)) if proj is not None else True
 
     for el in layout.elements:
         doc = _new_doc()
@@ -220,7 +222,7 @@ def write_dxf_split(layout: Layout, out_dir: Path,
 
         dx, dy = -el.anchor_x, -el.anchor_y
         _add_element(msp, doc, el, layer, layout.arm, out_dir, warnings,
-                     dx=dx, dy=dy)
+                     dx=dx, dy=dy, tile=tile_big_png)
 
         if el.kind == "plan":
             if origin_lines:

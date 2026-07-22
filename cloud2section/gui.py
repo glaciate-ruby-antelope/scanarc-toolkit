@@ -7,7 +7,7 @@ Layout:
   Bottom      : progress bar + log.
 
 Menus:
-  File    → New project / Open project / Save / Add Cloud / Title block info / Quit
+  File    → New project / Open project / Save / Add Cloud / Project settings / Quit
   Process → Process all (Ctrl+R) / Process selected (Ctrl+Shift+R) / Regenerate Preview
 """
 
@@ -169,10 +169,11 @@ _CLOUD_SUFFIXES = (".las", ".laz", ".e57")
 
 
 def _unlink_render_artifacts(png_path: Path) -> None:
-    """Best-effort delete of one render PNG plus its CAD-decode sidecars
-    (`<stem>_cadview.png`, plus the pre-merge legacy `_fcview`/`_dxfview`
-    names so old sidecars don't become permanent orphans) — deliberately
-    duplicated from cli.py's copy (same policy as prepare_cad_image's
+    """Best-effort delete of one render PNG plus its CAD-decode sidecars:
+    `<stem>_cadtile_r*_c*.png` (see layout.compute_image_tiles, the lossless
+    tile crops), plus the pre-tiling legacy `_cadview`/`_fcview`/`_dxfview`
+    names so old sidecars don't become permanent orphans — deliberately
+    duplicated from cli.py's copy (same policy as compute_image_tiles'
     budget constants)."""
     for victim in (png_path,
                    png_path.with_name(png_path.stem + "_cadview.png"),
@@ -182,6 +183,11 @@ def _unlink_render_artifacts(png_path: Path) -> None:
             victim.unlink(missing_ok=True)
         except OSError:
             pass
+    try:
+        for tile in png_path.parent.glob(f"{png_path.stem}_cadtile_r*_c*.png"):
+            tile.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 # Apostrophe-style thousands separators seen in Swiss coordinate strings
 # (map.geo.admin.ch uses U+2019, plain keyboards produce U+0027).
@@ -251,12 +257,20 @@ def _write_toml(state: dict, path: Path) -> None:
     # padding has no GUI control; preserve a hand-edited value across saves.
     if p.get("padding"):
         lines.append(f"padding        = {_fmt_float(p['padding'], 4)}")
-    # Transparent background (Clouds panel checkbox, v0.28.0): only emitted
-    # when set, so untouched projects gain no new key, same as padding above.
+    # Transparent background (Project settings > Settings, v0.28.0 --
+    # renamed "Generate transparent PNG" and moved from the Clouds panel in
+    # v0.34.0): only emitted when set, so untouched projects gain no new
+    # key, same as padding above.
     if p.get("transparent_background"):
         lines.append("transparent_background = true")
+    # Tile big PNG (Project settings > Settings, v0.34.0): default is True
+    # (opposite convention from the flag above) -- only emitted when
+    # explicitly turned OFF, so an untouched/new project (which defaults to
+    # tiling) gains no new key either.
+    if p.get("tile_big_png") is False:
+        lines.append("tile_big_png = false")
     # Print-page template + title-block fields: only emitted when set
-    # (File > Title block info), so untouched projects gain no new keys.
+    # (File > Project settings), so untouched projects gain no new keys.
     if p.get("page_template"):
         lines.append(f'page_template  = {repr(p["page_template"])}')
     if p.get("project_code"):
@@ -283,7 +297,7 @@ def _write_toml(state: dict, path: Path) -> None:
         lines.append(f'drawn_date     = {repr(p["drawn_date"])}')
     if p.get("scale"):
         lines.append(f'scale          = {repr(p["scale"])}')
-    # LV95 georeference of the project origin (Title block info > Site).
+    # LV95 georeference of the project origin (Project settings > Site).
     if p.get("origin_e") is not None:
         lines.append(f"origin_e       = {_fmt_float(p['origin_e'], 3)}")
     if p.get("origin_n") is not None:
@@ -434,6 +448,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "point_size":     int(proj.get("point_size", 1)),
             "padding":        float(proj.get("padding", 0.0)),
             "transparent_background": bool(proj.get("transparent_background", False)),
+            "tile_big_png":   bool(proj.get("tile_big_png", True)),
             "page_template":  proj.get("page_template", ""),
             "project_code":   proj.get("project_code", ""),
             "project_street": proj.get("project_street", ""),
@@ -472,10 +487,17 @@ def _default_state() -> dict:
             "name": "", "output_dir": "sections",
             "cell_size": 0.005, "slab_depth": 0.30, "n_voxel_layers": 64,
             "render_mode": "xray", "point_size": 1, "padding": 0.0,
-            "transparent_background": False,
+            # Both default on for a brand-new GUI project (Project settings >
+            # Settings tab) -- CLI-created/hand-edited TOMLs without either
+            # key keep their own independent defaults in project.py
+            # (transparent_background: False, opt-in; tile_big_png: True,
+            # matches project.py's universal default -- there is no
+            # divergence for that one).
+            "transparent_background": True,
+            "tile_big_png": True,
             # Built-in ScanArc title-block template by default (see
             # project.BUILTIN_TEMPLATE_SENTINEL) -- a brand-new project gets
-            # print pages ready to go without a trip to the Title Block
+            # print pages ready to go without a trip to the Project Settings
             # dialog's "Use built-in" button. Per-element include_layout
             # still defaults False, so nothing prints until the user opts an
             # element in.
@@ -855,8 +877,8 @@ class ProjectInfoDialog(QDialog):
     `refresh()` before showing to pick up the latest state.
 
     Title-block / print-template fields (v0.14.0) moved out to their own
-    `TitleBlockDialog` (File > Title block info) in v0.14.1 -- this dialog
-    is purely informational again."""
+    `ProjectSettingsDialog` (File > Project settings) in v0.14.1 -- this
+    dialog is purely informational again."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -917,14 +939,17 @@ class ProjectInfoDialog(QDialog):
         self._clouds_view.setPlainText(text)
 
 
-# ── Title block info dialog (v0.14.1) ───────────────────────────────────────
+# ── Project settings dialog (v0.14.1; renamed from "Title Block Info" and
+# given a Settings tab in v0.34.0) ───────────────────────────────────────────
 
-class TitleBlockDialog(QDialog):
-    """Editable title-block / print-template fields used by the generated
-    TechDraw print pages (see "Print pages" in CLAUDE.md / freecad_macro.py):
-    project title, building name, project/owner address, date, drawn-by,
-    type of plan, and the SVG template path itself. Non-modal, like the
-    other reference dialogs; call `refresh()` before showing.
+class ProjectSettingsDialog(QDialog):
+    """Editable project-wide settings: title-block/print-template fields used
+    by the generated TechDraw print pages (see "Print pages" in CLAUDE.md /
+    freecad_macro.py) -- project title, building name, project/owner address,
+    date, drawn-by, type of plan, the SVG template path -- plus (Settings
+    tab, v0.34.0) the rendering-wide options that used to live in the Clouds
+    panel: cell size, transparent-PNG generation, and CAD tiling. Non-modal,
+    like the other reference dialogs; call `refresh()` before showing.
 
     Edits are staged in `self._pending` (a local copy of state["project"])
     and only written into the main window's state by the Save button;
@@ -935,7 +960,7 @@ class TitleBlockDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Title Block Info")
+        self.setWindowTitle("Project Settings")
         self.setMinimumSize(420, 340)
         self.resize(560, 420)
         self._pending: dict = {}
@@ -1048,6 +1073,49 @@ class TitleBlockDialog(QDialog):
         tmpl_row.addWidget(tmpl_browse_btn)
         drawing_form.addRow("Template SVG:", tmpl_row)
 
+        # Settings: project-wide rendering options (moved here from the
+        # Clouds panel, v0.34.0, where they used to apply live/instantly --
+        # here they're staged like every other field, taking effect on Save).
+        settings_form = _tab("Settings")
+
+        self._cell_size_combo = QComboBox()
+        self._cell_size_combo.addItems([f"{mm} mm" for mm in CELL_SIZE_OPTIONS_MM])
+        self._cell_size_combo.setToolTip(
+            "Project-wide pixel size for every rendered image. Smaller = "
+            "sharper but slower to render and heavier PNGs/FreeCAD documents; "
+            "larger = coarser, faster, and lighter. Changing this marks every "
+            "facade/section/plan for re-render -- run Process all, then "
+            "re-export the macro to sync an already-open FreeCAD document."
+        )
+        self._cell_size_combo.currentTextChanged.connect(self._on_cell_size_changed)
+        settings_form.addRow("Cell size:", self._cell_size_combo)
+
+        self._transparent_bg_cb = QCheckBox("Generate transparent PNG")
+        self._transparent_bg_cb.setToolTip(
+            "Render every PNG with a real alpha channel (white ink) instead "
+            "of an opaque white background, for viewing in a CAD app's dark "
+            "theme -- FreeCAD's Shape Appearance can then re-tint the white "
+            "ink to black for a light background (see the bundled "
+            "ScanArcLightDark macro). Changing this marks every "
+            "facade/section/plan for re-render."
+        )
+        self._transparent_bg_cb.toggled.connect(self._on_transparent_bg_changed)
+        settings_form.addRow(self._transparent_bg_cb)
+
+        self._tile_big_png_cb = QCheckBox("Tile big PNG")
+        self._tile_big_png_cb.setToolTip(
+            "An image too large for most CAD software to display is split "
+            "into several lossless 5x5 m tiles instead of one big image "
+            "(confirmed working in FreeCAD, QCAD and LibreCAD) -- full "
+            "resolution, at the cost of more objects that are somewhat "
+            "slower to drag around in the CAD viewport. Unchecked falls "
+            "back to the old behaviour: one image, downsampled (lossy) to "
+            "fit. Takes effect at the next export (DXF/IFC/macro) -- no "
+            "re-render needed."
+        )
+        self._tile_big_png_cb.toggled.connect(self._on_tile_big_png_changed)
+        settings_form.addRow(self._tile_big_png_cb)
+
         btn_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
@@ -1118,6 +1186,19 @@ class TitleBlockDialog(QDialog):
     def _on_scale_changed(self, text: str):
         self._pending["scale"] = text
 
+    def _on_cell_size_changed(self, text: str):
+        try:
+            mm = float(text.replace("mm", "").strip())
+        except ValueError:
+            return
+        self._pending["cell_size"] = mm / 1000.0
+
+    def _on_transparent_bg_changed(self, checked: bool):
+        self._pending["transparent_background"] = checked
+
+    def _on_tile_big_png_changed(self, checked: bool):
+        self._pending["tile_big_png"] = checked
+
     def _on_browse_template(self):
         main = self.parent()
         if main is None:
@@ -1144,8 +1225,22 @@ class TitleBlockDialog(QDialog):
     def _on_save(self):
         main = self.parent()
         if main is not None:
-            main._state.setdefault("project", {}).update(self._pending)
+            proj = main._state.setdefault("project", {})
+            # Cell size / transparent background change what a render's
+            # pixels actually are -- every already-rendered image needs
+            # redoing when either changes (same treatment the old live
+            # Clouds-panel controls gave them). tile_big_png only affects
+            # how an export references/tiles an already-rendered PNG, so it
+            # needs no re-render, just the ordinary _mark_dirty() below.
+            old_cell = float(proj.get("cell_size", 0.005))
+            old_transparent = bool(proj.get("transparent_background", False))
+            proj.update(self._pending)
             main._mark_dirty()
+            new_cell = float(proj.get("cell_size", 0.005))
+            new_transparent = bool(proj.get("transparent_background", False))
+            if abs(new_cell - old_cell) > 1e-9 or new_transparent != old_transparent:
+                for name in main._element_names():
+                    main._bg_enqueue(name)
         self.accept()
 
     def _on_cancel(self):
@@ -1191,6 +1286,30 @@ class TitleBlockDialog(QDialog):
 
         self._template_edit.setText(proj.get("page_template", ""))
         self._template_edit.setCursorPosition(0)
+
+        # Cell size: display only the CLOSEST preset (see CELL_SIZE_OPTIONS_MM)
+        # -- deliberately NOT written back into _pending, unlike every combo
+        # above, so a hand-edited/legacy non-preset value is never silently
+        # rewritten to the nearest preset merely by opening this dialog;
+        # _pending already carries the exact original from `dict(proj)`
+        # above, and only actually changes via _on_cell_size_changed if the
+        # user interacts with the combo.
+        cur_mm = float(proj.get("cell_size", 0.005)) * 1000.0
+        closest = min(CELL_SIZE_OPTIONS_MM, key=lambda mm: abs(mm - cur_mm))
+        self._cell_size_combo.blockSignals(True)
+        idx = self._cell_size_combo.findText(f"{closest} mm")
+        self._cell_size_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._cell_size_combo.blockSignals(False)
+
+        self._transparent_bg_cb.blockSignals(True)
+        self._transparent_bg_cb.setChecked(bool(proj.get("transparent_background", False)))
+        self._transparent_bg_cb.blockSignals(False)
+        self._pending["transparent_background"] = self._transparent_bg_cb.isChecked()
+
+        self._tile_big_png_cb.blockSignals(True)
+        self._tile_big_png_cb.setChecked(bool(proj.get("tile_big_png", True)))
+        self._tile_big_png_cb.blockSignals(False)
+        self._pending["tile_big_png"] = self._tile_big_png_cb.isChecked()
 
 
 # ── Properties widgets (no Delete button — handled by toolbar "-") ─────────────
@@ -1702,7 +1821,7 @@ class MainWindow(QMainWindow):
         self._progress_dlg = ProgressDialog(self)
         self._about_dlg    = AboutDialog(self)
         self._info_dlg     = ProjectInfoDialog(self)
-        self._titleblock_dlg = TitleBlockDialog(self)
+        self._settings_dlg = ProjectSettingsDialog(self)
         self.setWindowTitle("cloud2section")
         self.resize(1400, 860)
         self.setAcceptDrops(True)  # drop a .toml (open) or cloud file (add) anywhere
@@ -1740,10 +1859,10 @@ class MainWindow(QMainWindow):
         cloud_act.triggered.connect(self._open_cloud_file)
         fm.addAction(cloud_act)
         fm.addSeparator()
-        titleblock_act = QAction("Title block info…", self)
-        titleblock_act.setShortcut(QKeySequence("Ctrl+I"))
-        titleblock_act.triggered.connect(self._show_title_block_info)
-        fm.addAction(titleblock_act)
+        settings_act = QAction("Project settings…", self)
+        settings_act.setShortcut(QKeySequence("Ctrl+I"))
+        settings_act.triggered.connect(self._show_project_settings)
+        fm.addAction(settings_act)
         fm.addSeparator()
         self._export_menu = fm.addMenu("Export")
         fm.addSeparator()
@@ -1814,6 +1933,15 @@ class MainWindow(QMainWindow):
         )
         self._export_macro_act.triggered.connect(lambda: self._run_export("macro"))
         xm.addAction(self._export_macro_act)
+
+        self._export_images_act = QAction("Export Images…", self)
+        self._export_images_act.setToolTip(
+            "Copy every rendered full-resolution PNG as-is into a folder --\n"
+            "no DXF, no macro, no tiling/placement. For a workflow that just\n"
+            "wants the raw renders themselves."
+        )
+        self._export_images_act.triggered.connect(lambda: self._run_export("images"))
+        xm.addAction(self._export_images_act)
 
         # Window
         wm = mb.addMenu("Window")
@@ -1896,39 +2024,9 @@ class MainWindow(QMainWindow):
         add_hl.addWidget(self._add_cloud_btn)
         clouds_lay.addWidget(add_row)
 
-        # Project-wide pixel size (resolution/speed/PNG-weight trade-off).
-        cell_row = QWidget()
-        cell_hl = QHBoxLayout(cell_row)
-        cell_hl.setContentsMargins(0, 4, 0, 0)
-        cell_hl.setSpacing(4)
-        cell_hl.addWidget(QLabel("Cell size:"))
-        self._cell_size_combo = QComboBox()
-        self._cell_size_combo.addItems([f"{mm} mm" for mm in CELL_SIZE_OPTIONS_MM])
-        self._cell_size_combo.setCurrentText("5 mm")
-        self._cell_size_combo.setToolTip(
-            "Project-wide pixel size for every rendered image. Smaller = "
-            "sharper but slower to render and heavier PNGs/FreeCAD documents; "
-            "larger = coarser, faster, and lighter. Changing this marks every "
-            "facade/section/plan for re-render -- run Process all, then "
-            "re-export the macro to sync an already-open FreeCAD document."
-        )
-        self._cell_size_combo.currentTextChanged.connect(self._on_cell_size_changed)
-        cell_hl.addWidget(self._cell_size_combo, 1)
-        clouds_lay.addWidget(cell_row)
-
-        # Project-wide transparent-background toggle (TOML transparent_background,
-        # v0.27.0 -- previously TOML-only with no GUI control at all).
-        self._transparent_bg_cb = QCheckBox("Transparent background")
-        self._transparent_bg_cb.setToolTip(
-            "Render every PNG with a real alpha channel (white ink) instead "
-            "of an opaque white background, for viewing in a CAD app's dark "
-            "theme -- FreeCAD's Shape Appearance can then re-tint the white "
-            "ink to black for a light background (see the bundled "
-            "ScanArcLightDark macro). Changing this marks every "
-            "facade/section/plan for re-render."
-        )
-        self._transparent_bg_cb.toggled.connect(self._on_transparent_bg_changed)
-        clouds_lay.addWidget(self._transparent_bg_cb)
+        # Cell size / transparent-background / tile-big-PNG used to live
+        # here as live-apply controls; moved to Project settings > Settings
+        # (v0.34.0), staged like every other project setting there.
 
         clouds_lay.addStretch(1)   # keep rows pinned to the top if given extra height
         side_split.addWidget(clouds_box)
@@ -2075,11 +2173,11 @@ class MainWindow(QMainWindow):
         self._info_dlg.raise_()
         self._info_dlg.activateWindow()
 
-    def _show_title_block_info(self):
-        self._titleblock_dlg.refresh(self._state)
-        self._titleblock_dlg.show()
-        self._titleblock_dlg.raise_()
-        self._titleblock_dlg.activateWindow()
+    def _show_project_settings(self):
+        self._settings_dlg.refresh(self._state)
+        self._settings_dlg.show()
+        self._settings_dlg.raise_()
+        self._settings_dlg.activateWindow()
 
     # ── tree ──────────────────────────────────────────────────────────────────
 
@@ -2950,60 +3048,9 @@ class MainWindow(QMainWindow):
         # with no clouds there is nothing above it to separate from.
         self._cloud_sep.setVisible(bool(self._state.get("clouds")))
         self._refresh_props_clouds()
-        self._refresh_cell_size_combo()
-        self._refresh_transparent_bg_cb()
-
-    def _refresh_transparent_bg_cb(self):
-        """Sync the Transparent background checkbox to state, without firing
-        _on_transparent_bg_changed (would otherwise re-mark/re-enqueue
-        everything just from loading a project)."""
-        cur = bool(self._state.get("project", {}).get("transparent_background", False))
-        self._transparent_bg_cb.blockSignals(True)
-        self._transparent_bg_cb.setChecked(cur)
-        self._transparent_bg_cb.blockSignals(False)
-
-    def _on_transparent_bg_changed(self, checked: bool):
-        """User toggled the project-wide transparent-background setting.
-        Every already-rendered image was produced with the old background
-        mode (opaque white vs. real alpha), so enqueue the whole project --
-        same treatment as a cell-size change (see _on_cell_size_changed)."""
-        proj = self._state.setdefault("project", {})
-        if bool(proj.get("transparent_background", False)) == checked:
-            return
-        proj["transparent_background"] = checked
-        self._mark_dirty()
-        for name in self._element_names():
-            self._bg_enqueue(name)
-
-    def _refresh_cell_size_combo(self):
-        """Sync the Cell size combo's displayed value to state, without firing
-        _on_cell_size_changed (would otherwise re-mark/re-enqueue everything
-        just from loading a project)."""
-        cur_mm = float(self._state.get("project", {}).get("cell_size", 0.005)) * 1000.0
-        closest = min(CELL_SIZE_OPTIONS_MM, key=lambda mm: abs(mm - cur_mm))
-        self._cell_size_combo.blockSignals(True)
-        idx = self._cell_size_combo.findText(f"{closest} mm")
-        self._cell_size_combo.setCurrentIndex(idx if idx >= 0 else 0)
-        self._cell_size_combo.blockSignals(False)
-
-    def _on_cell_size_changed(self, text: str):
-        """User picked a new project-wide pixel size. Every already-rendered
-        image was produced at the old resolution, so enqueue the whole
-        project -- same treatment as any other project-wide geometry change
-        (see _bg_enqueue call sites) -- so both the background queue and an
-        explicit Process all converge every image to the new cell size."""
-        try:
-            mm = float(text.replace("mm", "").strip())
-        except ValueError:
-            return
-        new_cell = mm / 1000.0
-        proj = self._state.setdefault("project", {})
-        if abs(new_cell - float(proj.get("cell_size", 0.005))) < 1e-9:
-            return
-        proj["cell_size"] = new_cell
-        self._mark_dirty()
-        for name in self._element_names():
-            self._bg_enqueue(name)
+        # Cell size / transparent-background / tile-big-PNG sync now lives
+        # in ProjectSettingsDialog.refresh() (v0.34.0) -- nothing to do here,
+        # those controls no longer live in this panel.
 
     def _refresh_props_clouds(self):
         """Sync each props widget's 'Render from' checkboxes to the cloud list."""
@@ -3568,9 +3615,10 @@ class MainWindow(QMainWindow):
 
     _EXPORT_KINDS = {
         # kind: (menu label for messages, output suffix)
-        "dxf":   ("DXF",           ".dxf"),
-        "ifc":   ("IFC",           ".ifc"),
-        "macro": ("FreeCAD macro", ".FCMacro"),
+        "dxf":    ("DXF",             ".dxf"),
+        "ifc":    ("IFC",             ".ifc"),
+        "macro":  ("FreeCAD macro",   ".FCMacro"),
+        "images": ("Images",          "_images"),
     }
 
     def _element_names(self) -> list[str]:
@@ -3694,8 +3742,10 @@ class MainWindow(QMainWindow):
         target = self._toml_path.parent / (proj_name.replace(" ", "_") + suffix)
 
         # Overwrite confirmation — the DXF/IFC may have downstream edits; the
-        # macro is always safe to regenerate (status quo of every run).
-        if kind != "macro" and target.exists():
+        # macro is always safe to regenerate (status quo of every run), and
+        # an images export only ever adds/overwrites individual files inside
+        # the folder, never destructive to anything else already there.
+        if kind not in ("macro", "images") and target.exists():
             r = QMessageBox.question(
                 self, "Overwrite?", f"{target.name} already exists.\nOverwrite?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
@@ -3720,7 +3770,7 @@ class MainWindow(QMainWindow):
 
     def _set_exporting(self, exporting: bool):
         for act in (self._export_dxf_act, self._export_ifc_act,
-                    self._export_macro_act):
+                    self._export_macro_act, self._export_images_act):
             act.setEnabled(not exporting)
 
     def _on_export_output(self):

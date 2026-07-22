@@ -450,11 +450,15 @@ class TestReconcileNumberedFilenames:
         (tmp_path / "900 nord_cadview.png").write_bytes(b"\x89PNG")
         (tmp_path / "900 nord_fcview.png").write_bytes(b"\x89PNG")   # pre-merge legacy name
         (tmp_path / "900 nord_dxfview.png").write_bytes(b"\x89PNG")  # pre-merge legacy name
+        (tmp_path / "900 nord_cadtile_r0_c0.png").write_bytes(b"\x89PNG")
+        (tmp_path / "900 nord_cadtile_r0_c1.png").write_bytes(b"\x89PNG")
         _reconcile_numbered_filenames(images, proj)
         assert (tmp_path / "200 nord.png").is_file()
         assert not (tmp_path / "900 nord_cadview.png").exists()
         assert not (tmp_path / "900 nord_fcview.png").exists()
         assert not (tmp_path / "900 nord_dxfview.png").exists()
+        assert not (tmp_path / "900 nord_cadtile_r0_c0.png").exists()
+        assert not (tmp_path / "900 nord_cadtile_r0_c1.png").exists()
 
 
 class TestCleanupReplacedPngs:
@@ -476,7 +480,9 @@ class TestCleanupReplacedPngs:
         for p in (old_png, new_png,
                   tmp_path / "204 nord_cadview.png",
                   tmp_path / "204 nord_fcview.png",   # pre-merge legacy name
-                  tmp_path / "204 nord_dxfview.png"):  # pre-merge legacy name
+                  tmp_path / "204 nord_dxfview.png",  # pre-merge legacy name
+                  tmp_path / "204 nord_cadtile_r0_c0.png",
+                  tmp_path / "204 nord_cadtile_r1_c0.png"):
             p.write_bytes(b"\x89PNG")
         meta = tmp_path / "sections.json"
         self._write_meta(meta, [old_png])
@@ -487,6 +493,8 @@ class TestCleanupReplacedPngs:
         assert not (tmp_path / "204 nord_cadview.png").exists()
         assert not (tmp_path / "204 nord_fcview.png").exists()
         assert not (tmp_path / "204 nord_dxfview.png").exists()
+        assert not (tmp_path / "204 nord_cadtile_r0_c0.png").exists()
+        assert not (tmp_path / "204 nord_cadtile_r1_c0.png").exists()
         assert new_png.is_file()
 
     def test_keeps_still_referenced_pngs(self, tmp_path):

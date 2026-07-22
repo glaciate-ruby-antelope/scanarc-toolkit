@@ -220,6 +220,8 @@ def test_drop_render_metadata_removes_entry_png_and_sidecars(win):
     (out / "nord_cadview.png").write_bytes(b"\x89PNG")
     (out / "nord_fcview.png").write_bytes(b"\x89PNG")   # pre-merge legacy name
     (out / "nord_dxfview.png").write_bytes(b"\x89PNG")  # pre-merge legacy name
+    (out / "nord_cadtile_r0_c0.png").write_bytes(b"\x89PNG")
+    (out / "nord_cadtile_r0_c1.png").write_bytes(b"\x89PNG")
 
     assert win._drop_render_metadata("facade", "nord")
 
@@ -227,6 +229,8 @@ def test_drop_render_metadata_removes_entry_png_and_sidecars(win):
     assert not (out / "nord_cadview.png").exists()
     assert not (out / "nord_fcview.png").exists()
     assert not (out / "nord_dxfview.png").exists()
+    assert not (out / "nord_cadtile_r0_c0.png").exists()
+    assert not (out / "nord_cadtile_r0_c1.png").exists()
     data = json.loads((out / "sections.json").read_text())
     assert data["images"] == []
 
@@ -475,81 +479,63 @@ def test_load_file_geometry_change_detected(app, tmp_path):
         w.close()
 
 
-# ── Cell size dropdown (Clouds panel, v0.17.0) ──────────────────────────────
+# ── Cell size / transparent-background / tile-big-PNG (Project settings >
+# Settings tab, v0.34.0 -- moved from the Clouds panel and staged; see
+# tests/test_gui_window.py for the dialog-level staging/defaults coverage).
+# These exercise the actual background-queue integration on Save: every
+# element in the project (both "nord" and "sud" here) gets enqueued.
 
-def test_cell_size_combo_defaults_to_5mm(win):
-    win._rebuild_cloud_panel()
-    assert win._cell_size_combo.currentText() == "5 mm"
-
-
-def test_cell_size_combo_snaps_to_closest_preset(win):
-    win._state["project"]["cell_size"] = 0.0031   # not one of the presets
-    win._rebuild_cloud_panel()
-    assert win._cell_size_combo.currentText() == "3 mm"
-    # Display-only: the stored value is untouched until the user picks something.
-    assert win._state["project"]["cell_size"] == 0.0031
-
-
-def test_selecting_cell_size_updates_state_and_enqueues_everything(win):
-    win._rebuild_cloud_panel()
+def test_settings_save_cell_size_change_enqueues_everything(win):
+    win._settings_dlg.refresh(win._state)
     win._bg_dirty.clear()
-    win._cell_size_combo.setCurrentText("2 mm")
+    win._settings_dlg._cell_size_combo.setCurrentText("2 mm")
+    win._settings_dlg._on_save()
     assert win._state["project"]["cell_size"] == pytest.approx(0.002)
     assert win._bg_dirty == {"nord", "sud"}
     assert win._dirty is True
 
 
-def test_reselecting_same_value_is_a_noop(win):
-    win._rebuild_cloud_panel()
+def test_settings_save_reselecting_same_cell_size_is_a_noop(win):
+    win._settings_dlg.refresh(win._state)
     win._bg_dirty.clear()
     win._dirty = False
-    win._cell_size_combo.setCurrentText("5 mm")   # already the default
-    assert win._bg_dirty == set()
-    assert win._dirty is False
-
-
-def test_refresh_never_fires_the_change_handler(win):
-    """Loading/rebuilding the panel must only ever *display* the stored value,
-    never enqueue a re-render just from opening a project."""
-    win._state["project"]["cell_size"] = 0.004
-    win._bg_dirty.clear()
-    win._rebuild_cloud_panel()
-    assert win._cell_size_combo.currentText() == "4 mm"
+    win._settings_dlg._cell_size_combo.setCurrentText("5 mm")   # already the default
+    win._settings_dlg._on_save()
     assert win._bg_dirty == set()
 
 
-# ── Transparent background checkbox (Clouds panel, v0.28.0) ────────────────
-
-def test_transparent_bg_cb_defaults_unchecked(win):
-    win._rebuild_cloud_panel()
-    assert win._transparent_bg_cb.isChecked() is False
-
-
-def test_checking_transparent_bg_updates_state_and_enqueues_everything(win):
-    win._rebuild_cloud_panel()
+def test_settings_save_transparent_bg_change_enqueues_everything(win):
+    win._state["project"]["transparent_background"] = False
+    win._settings_dlg.refresh(win._state)
     win._bg_dirty.clear()
-    win._transparent_bg_cb.setChecked(True)
+    win._settings_dlg._transparent_bg_cb.setChecked(True)
+    win._settings_dlg._on_save()
     assert win._state["project"]["transparent_background"] is True
     assert win._bg_dirty == {"nord", "sud"}
     assert win._dirty is True
 
 
-def test_unchecking_transparent_bg_is_a_noop_when_already_false(win):
-    win._rebuild_cloud_panel()
+def test_settings_save_tile_big_png_change_does_not_enqueue(win):
+    """tile_big_png only affects export-time tiling, not rendered pixels --
+    unlike cell size/transparent background, toggling it must not touch the
+    background render queue at all."""
+    win._settings_dlg.refresh(win._state)
     win._bg_dirty.clear()
-    win._dirty = False
-    win._transparent_bg_cb.setChecked(False)   # already the default
+    win._settings_dlg._tile_big_png_cb.setChecked(False)
+    win._settings_dlg._on_save()
+    assert win._state["project"]["tile_big_png"] is False
     assert win._bg_dirty == set()
-    assert win._dirty is False
 
 
-def test_transparent_bg_refresh_never_fires_the_change_handler(win):
-    """Loading/rebuilding the panel must only ever *display* the stored
-    value, never enqueue a re-render just from opening a project."""
+def test_settings_refresh_never_fires_change_handlers(win):
+    """Opening/refreshing the dialog must only ever *display* the stored
+    values, never enqueue a re-render just from opening a project."""
+    win._state["project"]["cell_size"] = 0.004
     win._state["project"]["transparent_background"] = True
     win._bg_dirty.clear()
-    win._rebuild_cloud_panel()
-    assert win._transparent_bg_cb.isChecked() is True
+    win._settings_dlg.refresh(win._state)
+    assert win._settings_dlg._cell_size_combo.currentText() == "4 mm"
+    assert win._settings_dlg._transparent_bg_cb.isChecked() is True
     assert win._bg_dirty == set()
 
 

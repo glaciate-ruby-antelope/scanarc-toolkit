@@ -325,6 +325,68 @@ def _upsert_plane(name, label, filepath, cx_mm, cy_mm, cz_mm,
     return obj
 
 
+def _expected_names(tiles):
+    """Internal Names a set of tile tuples should resolve to, including the
+    "_"-mangled form for any whose requested name starts with a digit (see
+    _get_obj) -- used to tell a stale leftover tile apart from a current one
+    without re-deriving FreeCAD's own mangling rule at every call site."""
+    names = set()
+    for t in tiles:
+        n = t[0]
+        names.add(n)
+        if n and n[0].isdigit():
+            names.add("_" + n)
+    return names
+
+
+def _upsert_image_tiles(base_name, base_label, tiles):
+    """Get-or-create the image object(s) for one element and return the
+    single thing the caller should file into that element's Level.
+
+    `tiles` is the list `layout.compute_image_tiles` computed at generation
+    time: a single tuple named `base_name` for the common untiled case (an
+    Image::ImagePlane exactly as before this feature existed), or several
+    tuples (an oversized render split into fixed 5x5 m lossless tiles) filed
+    into a new `<base_name>Tiles` group instead.
+
+    Idempotent both ways, including when a re-run's tile count differs from
+    the previous run's (an element's extent or cell_size can change which
+    side of the CAD budget it falls on): switching from tiled back to
+    untiled removes the leftover tile group; switching from untiled to tiled
+    removes the leftover single image; a shrinking tile grid removes exactly
+    the tiles the new grid no longer needs. Never touches anything but its
+    own images -- the group holds nothing the user files there themselves."""
+    if len(tiles) == 1 and tiles[0][0] == base_name:
+        group = _get_obj(base_name + "Tiles")
+        if group is not None:
+            for child in list(getattr(group, "Group", [])):
+                try:
+                    doc.removeObject(child.Name)
+                except Exception:
+                    pass
+            try:
+                doc.removeObject(group.Name)
+            except Exception:
+                pass
+        return _upsert_plane(*tiles[0])
+
+    _remove_obj(base_name)   # leftover untiled image from an earlier run
+    group = _get_obj(base_name + "Tiles")
+    if group is None:
+        group = doc.addObject("App::DocumentObjectGroup", base_name + "Tiles")
+    group.Label = base_label
+    expected = _expected_names(tiles)
+    for child in list(getattr(group, "Group", [])):
+        if child.Name not in expected:
+            try:
+                doc.removeObject(child.Name)
+            except Exception:
+                pass
+    for t in tiles:
+        _nest(group, _upsert_plane(*t))
+    return group
+
+
 def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
                  color=(0.0, 0.0, 0.0), width=2.0):
     """Coloured line between two XY positions."""
@@ -664,7 +726,7 @@ _nest(_building, _folder_plans)
 # ── Slab OG
 _progress.step('Slab OG (1/1)…')
 _level, _level_created = _upsert_level('SlabOG', 'Slab OG', 'Slab OG', storey=True, plan_number=None, plan_name='Slab OG')
-_img = _upsert_plane('SlabOGImage', 'Slab OG Image', '/nonexistent/proj/sections/Slab OG.png', 0.000, 0.000, -100.0, 9600.000, 7200.000)
+_img = _upsert_image_tiles('SlabOGImage', 'Slab OG Image', [('SlabOGImage', 'Slab OG Image', '/nonexistent/proj/sections/Slab OG.png', 0.000, 0.000, -100.0, 9600.000, 7200.000)])
 _datum = _upsert_datum_pair('SlabOGDatum', 'Slab OG Datum', -5056.000, -3856.000, 5056.000, 3856.000, -100.0, north_deg=0.0)
 _assign_layer(_layer_datum, _datum)
 _nest(_level, _img, _datum)

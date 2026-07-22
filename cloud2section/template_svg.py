@@ -18,7 +18,7 @@ define the rotation center), ``Block_Scale_bar_50`` and
 ``Block_Scale_bar_100``. A template missing an id degrades gracefully (that
 manipulation is skipped with a warning). A missing/unreadable template file
 passes the original path through unchanged for both kinds -- same convention
-as ``freecad_macro._prepare_image`` for missing PNGs.
+as ``layout.compute_image_tiles`` for missing PNGs.
 
 Rotation sign: SVG ``rotate()`` is clockwise on the y-down SVG canvas, i.e.
 clockwise as seen on the printed page -- which is exactly the project spec

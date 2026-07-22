@@ -325,6 +325,68 @@ def _upsert_plane(name, label, filepath, cx_mm, cy_mm, cz_mm,
     return obj
 
 
+def _expected_names(tiles):
+    """Internal Names a set of tile tuples should resolve to, including the
+    "_"-mangled form for any whose requested name starts with a digit (see
+    _get_obj) -- used to tell a stale leftover tile apart from a current one
+    without re-deriving FreeCAD's own mangling rule at every call site."""
+    names = set()
+    for t in tiles:
+        n = t[0]
+        names.add(n)
+        if n and n[0].isdigit():
+            names.add("_" + n)
+    return names
+
+
+def _upsert_image_tiles(base_name, base_label, tiles):
+    """Get-or-create the image object(s) for one element and return the
+    single thing the caller should file into that element's Level.
+
+    `tiles` is the list `layout.compute_image_tiles` computed at generation
+    time: a single tuple named `base_name` for the common untiled case (an
+    Image::ImagePlane exactly as before this feature existed), or several
+    tuples (an oversized render split into fixed 5x5 m lossless tiles) filed
+    into a new `<base_name>Tiles` group instead.
+
+    Idempotent both ways, including when a re-run's tile count differs from
+    the previous run's (an element's extent or cell_size can change which
+    side of the CAD budget it falls on): switching from tiled back to
+    untiled removes the leftover tile group; switching from untiled to tiled
+    removes the leftover single image; a shrinking tile grid removes exactly
+    the tiles the new grid no longer needs. Never touches anything but its
+    own images -- the group holds nothing the user files there themselves."""
+    if len(tiles) == 1 and tiles[0][0] == base_name:
+        group = _get_obj(base_name + "Tiles")
+        if group is not None:
+            for child in list(getattr(group, "Group", [])):
+                try:
+                    doc.removeObject(child.Name)
+                except Exception:
+                    pass
+            try:
+                doc.removeObject(group.Name)
+            except Exception:
+                pass
+        return _upsert_plane(*tiles[0])
+
+    _remove_obj(base_name)   # leftover untiled image from an earlier run
+    group = _get_obj(base_name + "Tiles")
+    if group is None:
+        group = doc.addObject("App::DocumentObjectGroup", base_name + "Tiles")
+    group.Label = base_label
+    expected = _expected_names(tiles)
+    for child in list(getattr(group, "Group", [])):
+        if child.Name not in expected:
+            try:
+                doc.removeObject(child.Name)
+            except Exception:
+                pass
+    for t in tiles:
+        _nest(group, _upsert_plane(*t))
+    return group
+
+
 def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
                  color=(0.0, 0.0, 0.0), width=2.0):
     """Coloured line between two XY positions."""
@@ -668,7 +730,7 @@ _nest(_building, _folder_sections)
 # ── nord
 _progress.step('nord (1/4)…')
 _level, _level_created = _upsert_level('nord', 'nord', 'nord', storey=False, plan_number=None, plan_name='nord')
-_img = _upsert_plane('nordImage', 'nord Image', '/nonexistent/proj/sections/nord.png', 6120.000, 22760.000, -100.0, 12000.000, 8000.000)
+_img = _upsert_image_tiles('nordImage', 'nord Image', [('nordImage', 'nord Image', '/nonexistent/proj/sections/nord.png', 6120.000, 22760.000, -100.0, 12000.000, 8000.000)])
 _datum = _upsert_datum_pair('nordDatum', 'nord Datum', -2200.000, 10120.000, 6440.000, 16760.000, -100.0, section_line=(1120.000, 11440.000, 11120.000, 11440.000))
 _assign_layer(_layer_datum, _datum)
 _nest(_level, _img, _datum)
@@ -678,7 +740,7 @@ _nest(_folder_facades, _level)
 # ── AA
 _progress.step('AA (2/4)…')
 _level, _level_created = _upsert_level('AA', 'AA', 'AA', storey=False, plan_number=None, plan_name='AA')
-_img = _upsert_plane('AAImage', 'AA Image', '/nonexistent/proj/sections/AA.png', 18490.000, 22260.000, -100.0, 11300.000, 6400.000)
+_img = _upsert_image_tiles('AAImage', 'AA Image', [('AAImage', 'AA Image', '/nonexistent/proj/sections/AA.png', 18490.000, 22260.000, -100.0, 11300.000, 6400.000)])
 _datum = _upsert_datum_pair('AADatum', 'AA Datum', 13320.000, 16760.000, 19960.000, 8120.000, -100.0, section_line=(13640.000, 11440.000, 23640.000, 11440.000))
 _assign_layer(_layer_datum, _datum)
 _nest(_level, _img, _datum)
@@ -688,7 +750,7 @@ _nest(_folder_sections, _level)
 # ── EG
 _progress.step('EG (3/4)…')
 _level, _level_created = _upsert_level('EG', 'EG', 'EG', storey=True, plan_number=None, plan_name='EG')
-_img = _upsert_plane('EGImage', 'EG Image', '/nonexistent/proj/sections/EG.png', 1000.000, 2000.000, -100.0, 8000.000, 6000.000)
+_img = _upsert_image_tiles('EGImage', 'EG Image', [('EGImage', 'EG Image', '/nonexistent/proj/sections/EG.png', 1000.000, 2000.000, -100.0, 8000.000, 6000.000)])
 _datum = _upsert_datum_pair('EGDatum', 'EG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0, north_deg=0.0)
 _assign_layer(_layer_datum, _datum)
 _nest(_level, _img, _datum)
@@ -698,7 +760,7 @@ _nest(_folder_plans, _level)
 # ── 1. OG
 _progress.step('1. OG (4/4)…')
 _level, _level_created = _upsert_level('1OG', '1. OG', '1. OG', storey=True, plan_number=None, plan_name='1. OG')
-_img = _upsert_plane('1OGImage', '1. OG Image', '/nonexistent/proj/sections/1. OG.png', 1200.000, 2100.000, -100.0, 7000.000, 5500.000)
+_img = _upsert_image_tiles('1OGImage', '1. OG Image', [('1OGImage', '1. OG Image', '/nonexistent/proj/sections/1. OG.png', 1200.000, 2100.000, -100.0, 7000.000, 5500.000)])
 _datum = _upsert_datum_pair('1OGDatum', '1. OG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0, north_deg=0.0)
 _assign_layer(_layer_datum, _datum)
 _nest(_level, _img, _datum)

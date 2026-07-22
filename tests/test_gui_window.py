@@ -128,16 +128,18 @@ def test_second_preview_load_is_refused_while_one_runs(win, monkeypatch):
     assert calls   # refused with a status message, no new loader created
 
 
-# ── TitleBlockDialog: tabs + smart paste (v0.24.0) ───────────────────────────
+# ── ProjectSettingsDialog: tabs + smart paste (v0.24.0) ──────────────────────
+# (renamed from "Title Block Info" and given a "Settings" tab in v0.34.0)
 
 def test_titleblock_dialog_uses_tabs(app):
     from PyQt6.QtWidgets import QTabWidget
-    from cloud2section.gui import TitleBlockDialog, _default_state
-    dlg = TitleBlockDialog()
+    from cloud2section.gui import ProjectSettingsDialog, _default_state
+    dlg = ProjectSettingsDialog()
+    assert dlg.windowTitle() == "Project Settings"
     tabs = dlg.findChild(QTabWidget)
     assert tabs is not None
     assert [tabs.tabText(i) for i in range(tabs.count())] == \
-        ["Project", "Owner", "Site", "Drawing"]
+        ["Project", "Owner", "Site", "Drawing", "Settings"]
     dlg.refresh(_default_state())
     dlg._fields["project_title"].setText("T")
     dlg._on_field_changed("project_title", dlg._fields["project_title"])
@@ -145,8 +147,8 @@ def test_titleblock_dialog_uses_tabs(app):
 
 
 def test_titleblock_paste_lv95_pair_fills_both_fields(app):
-    from cloud2section.gui import TitleBlockDialog, _default_state
-    dlg = TitleBlockDialog()
+    from cloud2section.gui import ProjectSettingsDialog, _default_state
+    dlg = ProjectSettingsDialog()
     dlg.refresh(_default_state())
     e_edit = dlg._origin_edits["origin_e"]
     e_edit.setText("2'759'473.91, 1'190'848.12")
@@ -158,8 +160,8 @@ def test_titleblock_paste_lv95_pair_fills_both_fields(app):
 
 
 def test_titleblock_paste_altitude_with_unit(app):
-    from cloud2section.gui import TitleBlockDialog, _default_state
-    dlg = TitleBlockDialog()
+    from cloud2section.gui import ProjectSettingsDialog, _default_state
+    dlg = ProjectSettingsDialog()
     dlg.refresh(_default_state())
     edit = dlg._origin_edits["origin_elevation"]
     edit.setText("593.4m")
@@ -169,8 +171,8 @@ def test_titleblock_paste_altitude_with_unit(app):
 
 
 def test_titleblock_single_number_stays_in_its_field(app):
-    from cloud2section.gui import TitleBlockDialog, _default_state
-    dlg = TitleBlockDialog()
+    from cloud2section.gui import ProjectSettingsDialog, _default_state
+    dlg = ProjectSettingsDialog()
     dlg.refresh(_default_state())
     n_edit = dlg._origin_edits["origin_n"]
     n_edit.setText("1132282.5")
@@ -180,8 +182,8 @@ def test_titleblock_single_number_stays_in_its_field(app):
 
 
 def test_titleblock_paste_triple_fills_all_three_fields(app):
-    from cloud2section.gui import TitleBlockDialog, _default_state
-    dlg = TitleBlockDialog()
+    from cloud2section.gui import ProjectSettingsDialog, _default_state
+    dlg = ProjectSettingsDialog()
     dlg.refresh(_default_state())
     e_edit = dlg._origin_edits["origin_e"]
     e_edit.setText("2753295.017,1179893.654,797.223")
@@ -193,8 +195,8 @@ def test_titleblock_paste_triple_fills_all_three_fields(app):
 
 
 def test_titleblock_paste_triple_into_elevation_field(app):
-    from cloud2section.gui import TitleBlockDialog, _default_state
-    dlg = TitleBlockDialog()
+    from cloud2section.gui import ProjectSettingsDialog, _default_state
+    dlg = ProjectSettingsDialog()
     dlg.refresh(_default_state())
     edit = dlg._origin_edits["origin_elevation"]
     edit.setText("2753295.017 1179893.654 797.223")
@@ -205,8 +207,8 @@ def test_titleblock_paste_triple_into_elevation_field(app):
 
 
 def test_titleblock_plain_number_in_elevation_stays_elevation(app):
-    from cloud2section.gui import TitleBlockDialog, _default_state
-    dlg = TitleBlockDialog()
+    from cloud2section.gui import ProjectSettingsDialog, _default_state
+    dlg = ProjectSettingsDialog()
     dlg.refresh(_default_state())
     edit = dlg._origin_edits["origin_elevation"]
     edit.setText("2600123.5")   # E-magnitude, but typed into elevation
@@ -217,6 +219,63 @@ def test_titleblock_plain_number_in_elevation_stays_elevation(app):
 
 def test_export_macro_has_ctrl_e_shortcut(win):
     assert win._export_macro_act.shortcut().toString() == "Ctrl+E"
+
+
+# ── ProjectSettingsDialog "Settings" tab (v0.34.0) ───────────────────────────
+# Cell size / transparent-background / tile-big-PNG moved here from the
+# Clouds panel and are now staged (Save/Cancel) like every other field.
+
+def test_settings_tab_defaults_for_new_project(app):
+    from cloud2section.gui import ProjectSettingsDialog, _default_state
+    dlg = ProjectSettingsDialog()
+    dlg.refresh(_default_state())
+    assert dlg._cell_size_combo.currentText() == "5 mm"
+    assert dlg._transparent_bg_cb.isChecked() is True    # "Generate transparent PNG", default on
+    assert dlg._tile_big_png_cb.isChecked() is True       # "Tile big PNG", default on
+
+
+def test_settings_tab_cell_size_snaps_to_closest_preset_without_rewriting_pending(app):
+    """The combo displays the nearest preset, but a legacy/hand-edited
+    non-preset cell_size must not be silently coerced to it merely by
+    opening the dialog -- only touching the combo should change _pending."""
+    from cloud2section.gui import ProjectSettingsDialog, _default_state
+    state = _default_state()
+    state["project"]["cell_size"] = 0.0034   # 3.4 mm, not a preset
+    dlg = ProjectSettingsDialog()
+    dlg.refresh(state)
+    assert dlg._cell_size_combo.currentText() == "3 mm"     # closest preset shown
+    assert dlg._pending["cell_size"] == 0.0034              # exact value preserved
+
+    dlg._cell_size_combo.setCurrentText("4 mm")
+    assert dlg._pending["cell_size"] == pytest.approx(0.004)
+
+
+def test_settings_tab_save_enqueues_rerender_only_on_cell_or_transparent_change(win):
+    # `win`'s fixture already has facade "nord" (see the module's own fixture above).
+    win._settings_dlg.refresh(win._state)
+
+    # Toggling tile_big_png alone must NOT enqueue a re-render -- it only
+    # affects export-time tiling, not the rendered pixels themselves.
+    win._settings_dlg._tile_big_png_cb.setChecked(False)
+    win._bg_dirty.clear()
+    win._settings_dlg._on_save()
+    assert "nord" not in win._bg_dirty
+    assert win._state["project"]["tile_big_png"] is False
+
+    # Toggling transparent background MUST enqueue a re-render.
+    win._settings_dlg.refresh(win._state)
+    win._settings_dlg._transparent_bg_cb.setChecked(False)
+    win._bg_dirty.clear()
+    win._settings_dlg._on_save()
+    assert "nord" in win._bg_dirty
+    assert win._state["project"]["transparent_background"] is False
+
+
+def test_settings_tab_cancel_discards_pending_edits(win):
+    win._settings_dlg.refresh(win._state)
+    win._settings_dlg._tile_big_png_cb.setChecked(False)
+    win._settings_dlg._on_cancel()
+    assert win._state["project"].get("tile_big_png", True) is True
 
 
 # ── whole-window drag-and-drop ───────────────────────────────────────────────

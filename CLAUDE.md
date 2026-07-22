@@ -94,6 +94,7 @@ cloud2section info  project.toml           # print summary
 cloud2section export dxf     project.toml  # DXF sheet + per-element DXFs (--no-split for sheet only)
 cloud2section export ifc     project.toml  # IFC4 (Site > Building > Storey per element)
 cloud2section export macro   project.toml  # regenerate .FCMacro only (no rendering)
+cloud2section export images  project.toml  # copy the raw rendered PNGs as-is (no DXF/macro/IFC/tiling)
 ```
 
 ## Project TOML schema
@@ -117,7 +118,7 @@ n_voxel_layers = 64
 # owner_address1  = "Seestrasse 2"
 # owner_address2  = "8001 Zürich"
 # scale           = "1:100"  # one of SCALE_OPTIONS ("1:100", "1:50")
-# Optional georeference of the project origin (Title block dialog > Site) —
+# Optional georeference of the project origin (Project settings dialog > Site) —
 # see "Georeference: LV95 origin, elevation, north orientation" below.
 # origin_e         = 2600000.0  # CH1903+/LV95 East of the origin (m)
 # origin_n         = 1200000.0  # CH1903+/LV95 North of the origin (m)
@@ -331,20 +332,27 @@ size column is hidden while the element's render mode is xray
 whole group hides when neither column has anything to show. Unchecking a
 cloud disables (greys) its point-size field without clearing a stored value.
 
-### Transparent PNGs for dark-mode CAD viewing (`transparent_background`, v0.27.0; GUI control v0.28.0)
+### Transparent PNGs for dark-mode CAD viewing (`transparent_background`, v0.27.0; GUI control v0.28.0; moved + renamed + default-on v0.34.0)
 
-`[project] transparent_background = true` (default `false`, project-level
-only, no per-element override — same category as `padding`) makes every
-render carry a genuine alpha channel instead of an opaque white/colour
-background — for viewing in a CAD application's dark theme, where an opaque
-white PNG shows up as a stark white box. **GUI**: a "Transparent background"
-checkbox in the Clouds panel (`gui.py`'s `_transparent_bg_cb`, right below
-the Cell size dropdown — same project-wide-setting treatment) toggles
-`state["project"]["transparent_background"]`; `_on_transparent_bg_changed`
-enqueues every element for background re-render, same as a cell-size change,
-since every already-rendered PNG was produced with the old background mode.
-Before this the field was TOML-only with no way to turn it on short of
-hand-editing the TOML.
+`[project] transparent_background = true` (project-level only, no
+per-element override — same category as `padding`) makes every render carry
+a genuine alpha channel instead of an opaque white/colour background — for
+viewing in a CAD application's dark theme, where an opaque white PNG shows
+up as a stark white box. TOML-level default stays `false` (an old/CLI-created
+project without the key keeps opaque PNGs, unaffected by this feature at
+all); **a brand-new GUI project defaults it to `true`** (`gui._default_state()`
+— same divergence-by-design as `page_template`'s built-in-template default).
+**GUI**: a "Generate transparent PNG" checkbox (renamed from "Transparent
+background") on **Project settings' Settings tab** (`gui.py`'s
+`ProjectSettingsDialog._transparent_bg_cb` — moved off the Clouds panel in
+v0.34.0, alongside Cell size and the new Tile big PNG option below; see
+"Project settings dialog" further down). Like every other field on this
+dialog it's staged in `_pending` and only takes effect on Save — `_on_save`
+compares old vs. new `transparent_background` (and `cell_size`) and enqueues
+every element for background re-render only when either actually changed,
+since every already-rendered PNG was produced with the old background mode
+(before v0.34.0 this checkbox lived in the Clouds panel and applied live,
+instantly, with no Cancel).
 
 **No blending/anti-aliasing anywhere in this rasterizer** was the key fact
 that made this safe to add: every render is a hard per-pixel choice (xray:
@@ -586,9 +594,11 @@ it as the current container, so any Draft/BIM geometry the user draws
 afterwards is filed inside that Level automatically. Plans are flagged IFC
 `Building Storey`; facades/sections are generic Levels.
 
-Every Level contains **1 image + 1 datum object** (v0.30.0 — the separate
-`<name> Section Line` object was merged into the vertical elements' datum
-compound; see "Datum objects merged into one per element" below). A datum is
+Every Level contains **1 image (or, since v0.33.0, a `<name>Tiles` group of
+image tiles for an oversized render — see "Exports" → CAD tiling) + 1 datum
+object** (v0.30.0 — the separate `<name> Section Line` object was merged into
+the vertical elements' datum compound; see "Datum objects merged into one per
+element" below). A datum is
 a single object holding **both** Datum A and Datum B as independent black
 **crosses** (one horizontal + one vertical line through its centre, each 4 m
 long, with its own centre vertex as the snap point); for facades/sections
@@ -793,56 +803,123 @@ Three emitters consume a `Layout`:
   text (`generate_macro` = `load_layout` + `render_macro`). Output is pinned
   **byte-for-byte** by golden files in `tests/data/` (fixtures +
   `golden*.FCMacro`, `tests/test_layout.py`) — the golden fixtures' image
-  paths are deliberately nonexistent, matching how `_prepare_image` passes
-  that case through unchanged. Regenerate goldens ONLY for a deliberate,
-  reviewed macro-template/layout change — never to make a refactor pass.
-  **Decode budget:** `Image::ImagePlane` is **GPU-textured**
-  (Coin3D/OpenInventor `SoTexture2`) — a fundamentally different pipeline
-  from `dxf_export`'s QCAD/LibreCAD consumer, which rasterizes via plain
-  QPainter/QImage, and hits a pixel-*area* ceiling (`GL_MAX_TEXTURE_SIZE`,
-  ~8192×8192 px) the byte budget alone can't catch: real project data
-  (v0.26.2) showed two greyscale ("L" mode, 1 byte/px) plan renders at ~74
-  Mpx and ~80 Mpx coming back as blank/white rectangles in FreeCAD while four
-  other renders — both RGB and greyscale, 53–62 Mpx — displayed fine, a clean
-  split at ~8192×8192 px independent of color mode/bytes-per-pixel
-  (greyscale packs 4× the pixels of RGB into the same byte count, so it can
-  sail past a byte-only budget while still exceeding the real GPU limit).
-  **Shared with `dxf_export` (v0.28.0):** `layout.prepare_cad_image` now
-  applies **both** budgets (`_CAD_DECODE_BUDGET` = 96 MB, `_CAD_TEXTURE_PIXEL_BUDGET`
-  = 8000×8000 px) for **both** consumers and writes a single
-  `<name>_cadview.png` sidecar (mtime-cached), used by the macro AND the DXF
-  exporters — before this, each consumer wrote its own near-identical
-  downsampled copy (`_fcview.png` / `_dxfview.png`) whenever both budgets
-  happened to bind at the same scale (routine for RGB renders, where the
-  byte budget always binds first). Using the **stricter combined** budget for
-  DXF too is safe, not a regression of the greyscale bug above: DXF only
-  ever receives an image that's *at most* as downsampled as its own
-  byte-only requirement would produce, so it never gets something it
-  couldn't already display — the merge can only make an image smaller than
-  strictly necessary for DXF, never under-protect it. `generate_macro`/
-  `render_macro` return sidecar warnings (`list[str]`), printed by both
-  `cli.py` call sites (`run`, `export macro`) as `[WARNING] …` to stderr. A
-  missing/unreadable source PNG is left completely alone here —
-  `_upsert_plane` reports that at macro-execution time inside FreeCAD
-  itself. `cli._unlink_render_artifacts`/`gui._drop_render_metadata` (and
-  the rename/renumber paths) sweep `_cadview.png` plus the pre-merge legacy
-  `_fcview.png`/`_dxfview.png` names, so sidecars written by a
-  pre-v0.28.0 install don't become permanent orphans.
+  paths are deliberately nonexistent, matching how `compute_image_tiles`
+  passes that case through unchanged. Regenerate goldens ONLY for a
+  deliberate, reviewed macro-template/layout change — never to make a
+  refactor pass.
+- **CAD tiling (v0.33.0, `layout.compute_image_tiles`, shared by all three
+  exporters below; user-toggleable via `tile_big_png` since v0.34.0) —
+  the default replacement for an older lossy single-sidecar downsample.**
+  Two independent CAD-compatibility ceilings apply to every rendered PNG: a
+  decoded-byte allocation ceiling (`_CAD_DECODE_BUDGET` = 96 MB — Qt-based
+  CADs, QCAD/LibreCAD, silently refuse a raster image past this; verified
+  with a headless QCAD probe) and a GPU-texture pixel-*area* ceiling
+  (`_CAD_TEXTURE_PIXEL_BUDGET` = 8000×8000 px — `Image::ImagePlane` is
+  **GPU-textured**, Coin3D/OpenInventor `SoTexture2`, a fundamentally
+  different pipeline from `dxf_export`'s QCAD/LibreCAD consumer, which
+  rasterizes via plain QPainter/QImage; independent of colour mode/
+  bytes-per-pixel, so a greyscale render can sail past the byte budget while
+  still exceeding this one — real project data, v0.26.2, showed two
+  greyscale plan renders at ~74–80 Mpx come back as blank/white rectangles
+  in FreeCAD while four other renders at 53–62 Mpx displayed fine, a clean
+  split at ~8192×8192 px). An image exceeding either ceiling used to be
+  handled by LANCZOS-downsampling it into a single shared `<name>_cadview.png`
+  sidecar — genuinely lossy: a facade traced at survey resolution lost that
+  resolution the moment it crossed either budget (a real, common case: a
+  facade over roughly 10–40 m at typical 2–5 mm/px cell sizes already
+  crosses one of these budgets).
+
+  **Replaced by lossless tiling as the default (`tile_big_png = true`):**
+  `compute_image_tiles` crops the full-resolution PNG (by pixel index, never
+  resampled) into a grid of **fixed `_CAD_TILE_SIZE_MM` = 5×5 m real-world
+  tiles** — a predictable, human-meaningful grid deliberately **not** sized
+  to just clear the budget (an earlier ceiling-derived-size design was
+  rejected in favour of this) — writing `<stem>_cadtile_r{row}_c{col}.png`
+  sidecars (mtime-cached, same convention as the old sidecar). Each returned
+  `ImageTile` carries its own `name`/`label`/`filepath`/`cx,cy,cz`/
+  `xsize,ysize`/`px_w,px_h`; the common case (image already fits both
+  budgets, or the source file is missing/unreadable) returns a
+  **single-entry list identical to the whole-image placement** — same name,
+  same everything — so every consumer's untiled path is byte-for-byte
+  unchanged from before this feature existed. A tile that still exceeds a
+  budget at the fixed 5 m size (only reachable with an unusually fine manual
+  `cell_size`, e.g. sub-2mm in RGBA surface mode) is emitted anyway with a
+  warning rather than further subdivided — **the tile size is fixed by
+  design, never auto-subdivided to chase the budget.**
+  `generate_macro`/`render_macro`/`write_dxf`/`write_dxf_split`/`write_ifc`
+  all return these tiling warnings (`list[str]`), printed by the relevant
+  `cli.py` call sites as `[WARNING] …` to stderr.
+
+  **Real-world confirmed** (user report, v0.34.0): tiled PNGs display
+  correctly at full resolution in FreeCAD, QCAD **and** LibreCAD. The one
+  accepted tradeoff is that dragging many small `Image::ImagePlane`/IMAGE/
+  quad objects around a CAD viewport is noticeably slower than dragging one
+  big one — which is exactly why the feature is a **toggle, not a forced
+  replacement**: `[project] tile_big_png = false` (default `true`, project-
+  level only, GUI: Project settings > Settings tab "Tile big PNG" checkbox)
+  restores `_downsample_whole_tile`, the old single-sidecar LANCZOS
+  downsample, for projects that prefer fewer/faster-to-drag objects over
+  full resolution. `compute_image_tiles(img, warnings, tile=...)`'s `tile`
+  argument is the single choke point every exporter reads
+  `proj.tile_big_png` through (`getattr(proj, "tile_big_png", True)`, so
+  `proj=None` keeps the tiling default) — no branching needed anywhere else,
+  since both modes return the identical `list[ImageTile]` shape. Toggling
+  the setting sweeps the *other* mode's sidecar(s) (`_sweep_stale_tiles`/
+  `_sweep_stale_cadview`), so switching back and forth never leaves both
+  kinds of sidecar on disk at once. Unlike `cell_size`/`transparent_background`,
+  toggling `tile_big_png` needs **no re-render** — it only changes how an
+  already-rendered PNG is referenced at export time, so `ProjectSettingsDialog`
+  (see further down) doesn't enqueue anything for it, just marks the project
+  dirty.
+
+  **`_sweep_stale_tiles` keeps the grid on disk matching the current
+  render.** A re-render under the same name can change how many tiles an
+  element needs (a coarser/finer `cell_size`, a resized slab, or dropping
+  back under budget entirely) — `compute_image_tiles` deletes any
+  `<stem>_cadtile_r*_c*.png` sidecar not in the current grid every time it's
+  called (safe to call from all three exporters independently within one
+  export session: the grid is a pure function of the element's own
+  placement + source pixel size, so every consumer computes the identical
+  current set and the sweep is idempotent). This mirrors, on disk, the same
+  cleanup `_upsert_image_tiles` already does to FreeCAD *objects* on a
+  shrinking/vanishing tile grid (see below) — without it, dropped tiles
+  would linger as harmless but permanent orphans, the same failure class
+  the old fixed-name `_cadview.png` sidecar already tolerated.
+
+  **FreeCAD macro consumption:** the per-element call site emits
+  `_upsert_image_tiles(base_name, base_label, tiles)` — a runtime helper
+  (defined in the generated macro's own header, alongside `_upsert_plane`)
+  that either upserts a single `Image::ImagePlane` (untiled case, identical
+  to the pre-tiling object) or files one `Image::ImagePlane` per tile into a
+  new `<base_name>Tiles` `App::DocumentObjectGroup`, both idempotent across
+  re-runs — including when a re-run's tile count differs from the last
+  (an element's extent or `cell_size` can change which side of a budget it
+  falls on): switching tiled→untiled removes the leftover tile group,
+  untiled→tiled removes the leftover single image, and a shrinking tile grid
+  removes exactly the tiles the new grid no longer needs (`_expected_names`,
+  which also accounts for FreeCAD's digit-leading-Name mangling — see
+  `_get_obj`). Verified headless (freecadcmd, FreeCAD 1.1.1): fresh tiled
+  creation, same-tile-count double-run (zero new objects), tiled→untiled,
+  and a shrinking grid (stale tiles removed, no orphans) all confirmed
+  against a real `.FCStd`.
+  `cli._unlink_render_artifacts`/`gui._drop_render_metadata` (and the
+  rename/renumber paths) sweep `<stem>_cadtile_r*_c*.png` plus the pre-tiling
+  legacy `_cadview.png`/`_fcview.png`/`_dxfview.png` names, so sidecars
+  written by an older install don't become permanent orphans.
+  A missing/unreadable source PNG is left completely alone here —
+  `_upsert_plane` reports that at macro-execution time inside FreeCAD itself.
 - **`dxf_export.write_dxf(layout, dxf_path, proj=None)`** — the combined sheet: DXF
   R2010, `$INSUNITS=4` (mm), one layer per element + a `Z0` layer. Images are
   `IMAGE`/`IMAGEDEF` entities referencing the PNGs **relative to the DXF
-  file**; insert point is the image's bottom-left. Datum crosses = 2 LINEs +
-  a POINT; everything flat at **z=0** (the macro's Z=−100 mm is a
-  FreeCAD-only stacking trick). Missing PNGs warn but still write the
-  reference. **CAD decode budget:** Qt-based CADs (QCAD, LibreCAD) silently
-  refuse raster images whose decoded size exceeds Qt's ~128 MB allocation
-  limit (verified with a headless QCAD probe — why large facade/section
-  images showed nothing while small plan images displayed) — now via the
-  shared `layout.prepare_cad_image` (see above), writing a downsampled
-  `<name>_cadview.png` sidecar above budget. `PIL.Image.MAX_IMAGE_PIXELS` is
-  disabled in `layout.py` (our renders routinely exceed PIL's
-  decompression-bomb limit). FreeCAD's own DXF *importer* ignores IMAGE
-  entities entirely — inherent to FreeCAD; use the macro for FreeCAD.
+  file**; insert point is each tile's bottom-left (see CAD tiling above — an
+  oversized render emits several IMAGE/IMAGEDEF pairs per element instead of
+  one, all sharing that element's DXF layer). Datum crosses = 2 LINEs + a
+  POINT; everything flat at **z=0** (the macro's Z=−100 mm is a FreeCAD-only
+  stacking trick). Missing PNGs/tiles warn but still write the reference.
+  `PIL.Image.MAX_IMAGE_PIXELS` is disabled in `layout.py` (our renders
+  routinely exceed PIL's decompression-bomb limit). FreeCAD's own DXF
+  *importer* ignores IMAGE entities entirely — inherent to FreeCAD; use the
+  macro for FreeCAD.
 - **`dxf_export.write_dxf_split(layout, out_dir)`** — one DXF per element
   next to the PNGs, image referenced by **basename only** (matches
   PointCab's per-slice exports). Verticals are in element-local coordinates —
@@ -863,16 +940,20 @@ Three emitters consume a `Layout`:
   IfcOpenShell stub, so routing through freecadcmd was rejected). Hierarchy
   mirrors the macro: IfcProject → IfcSite "Site" → IfcBuilding (project name)
   → one **IfcBuildingStorey per element** (`Description` carries the kind),
-  Z0 Level at building level. Each storey holds a textured image quad
-  (IfcBuildingElementProxy + IfcTriangulatedFaceSet + IfcImageTexture) and
-  IfcAnnotation polylines for datum crosses / section line. The
-  IfcSurfaceStyle carries both an `IfcSurfaceStyleRendering` (white, opaque —
-  without it the quad stays untextured grey in implementations that build
-  material from the rendering entry) and the `IfcSurfaceStyleWithTextures`.
-  Texture rendering is viewer-dependent (Bonsai/BlenderBIM renders it; many
-  viewers only show the quad), so each storey also gets an
-  IfcDocumentReference to its PNG. Length unit = mm; all geometry flat at z=0.
-  Output passes `ifcopenshell.validate` with zero errors.
+  Z0 Level at building level. Each storey holds one or more textured image
+  quads (IfcBuildingElementProxy + IfcTriangulatedFaceSet + IfcImageTexture —
+  an oversized render emits several quads per storey instead of one, see CAD
+  tiling above; the common case is a single quad) and IfcAnnotation
+  polylines for datum crosses / section line. The IfcSurfaceStyle carries
+  both an `IfcSurfaceStyleRendering` (white, opaque — without it the quad
+  stays untextured grey in implementations that build material from the
+  rendering entry) and the `IfcSurfaceStyleWithTextures`. Texture rendering
+  is viewer-dependent (Bonsai/BlenderBIM renders it; many viewers only show
+  the quad(s)), so each storey also gets an IfcDocumentReference — **always
+  to the original full-resolution PNG, never a tile crop**, so full quality
+  stays reachable via this reference even when the quads themselves were
+  split. Length unit = mm; all geometry flat at z=0. Output passes
+  `ifcopenshell.validate` with zero errors.
 
 **A headless-FreeCAD `.FCStd` export existed for a few versions and was
 removed:** the `.FCMacro` already gets any FreeCAD user to a ready-to-trace
@@ -887,17 +968,30 @@ helpfully if it doesn't exist yet. Defaults land at the project root as
 `<Project>.dxf` / `.FCMacro` (`proj.name.replace(" ", "_")`, same
 rule as `run`'s macro).
 
+**`cloud2section export images <toml> [-o out_dir]` (v0.33.0)** — a fourth,
+deliberately dumb export: copies every rendered full-resolution PNG
+(`sections.json`'s own `filepath`s, i.e. the pre-tiling originals) as-is into
+a folder (default `<Project>_images/` next to the TOML) — **no DXF, no
+macro, no IFC, no tiling/placement at all**. For a workflow that just wants
+the raw renders themselves (e.g. handing them to a tool that does its own
+placement), always at full resolution, unlike the other three exports which
+reference (and, for an oversized render, lossless-tile) these same files. A
+missing source PNG is skipped with a `[WARNING]`, same convention as the
+other exports.
+
 **GUI**: **File → Export** submenu: Export DXF… / Export IFC… / Export
-FreeCAD Macro. `_run_export(kind)` saves the project, then
+FreeCAD Macro / Export Images…. `_run_export(kind)` saves the project, then
 `_ensure_ready_for_export` computes staleness (`_stale_export_names`: names
 missing from sections.json, PNG files missing on disk, or in the background
 queue's dirty/inflight sets) and offers to render first — the export is
 chained behind that foreground render via `_pending_export` in
 `_on_proc_done`, so exports never use silently-stale images. Exports run on a
 dedicated `_export_proc` QProcess; DXF/IFC get an overwrite-confirmation
-dialog (macro never prompts — regenerating it is the status quo of every
-run); all three only use the status bar. Unlike the idempotent macro, DXF/IFC
-are one-shot snapshots — re-export after changes.
+dialog (macro and images never prompt — regenerating the macro is the status
+quo of every run, and an images export only ever adds/overwrites individual
+files inside its folder); all four only use the status bar. Unlike the
+idempotent macro, DXF/IFC/images are one-shot snapshots — re-export after
+changes.
 
 ## Print pages (TechDraw)
 
@@ -938,7 +1032,7 @@ real built wheel, not just the editable dev install) — a project doesn't
 have to link an external file at all. `project.BUILTIN_TEMPLATE_SENTINEL` is the literal
 string `"<built-in>"`; `load_project` special-cases it to
 `project.bundled_template_path()` (via `importlib.resources`) instead of
-resolving it against the TOML folder. The GUI's Title Block dialog has a
+resolving it against the TOML folder. The GUI's Project Settings dialog has a
 **"Use built-in"** button next to **Browse…** that writes the sentinel into
 `page_template` directly (`_on_use_builtin_template`, `gui.py`). **Default
 for new GUI projects (v0.28.0):** `gui._default_state()`'s `page_template`
@@ -971,11 +1065,14 @@ what gets printed on the title block and can differ freely from the file name.
 
 **GUI**: `ProjectInfoDialog` (**Window → Project Information**) is read-only
 — file name, TOML path, output folder, cell size, render mode, counts,
-clouds. All title-block/print-template fields live in their own
-**`TitleBlockDialog`** (**File → Title block info…**). `QLineEdit` fields
-stage on `editingFinished`; combos stage on `currentTextChanged`; the date
-field stages on `dateChanged`. **Edits are staged, not committed live**:
-every field handler writes into `self._pending` (a shallow copy of
+clouds. All title-block/print-template fields, plus (v0.34.0) the
+project-wide rendering options, live in their own
+**`ProjectSettingsDialog`** (**File → Project settings…**, renamed from
+"Title Block Info"/"Title block info…" in v0.34.0 — the class itself was
+called `TitleBlockDialog` before that rename). `QLineEdit` fields stage on
+`editingFinished`; combos stage on `currentTextChanged`; the date field
+stages on `dateChanged`. **Edits are staged, not committed live**: every
+field handler writes into `self._pending` (a shallow copy of
 `state["project"]`, reset by `refresh()` each time the dialog opens); a
 `Save`/`Cancel` button box is the only way pending edits reach the main
 window — `Save` merges `_pending` into main state and marks dirty; `Cancel`
@@ -983,7 +1080,19 @@ window — `Save` merges `_pending` into main state and marks dirty; `Cancel`
 **`QTabWidget`** (v0.24.0 — the stacked group boxes had outgrown the dialog),
 tabs **Project**, **Owner**, **Site** (LV95 origin E/N, elevation m ü. M.,
 north degrees — see "Georeference" below), **Drawing** (drawn by, date, type
-of plan, scale, template SVG).
+of plan, scale, template SVG), **Settings** (v0.34.0 — Cell size, Generate
+transparent PNG, Tile big PNG; moved here from the Clouds panel, where they
+used to apply live/instantly with no Cancel — see their own sections above).
+`_on_save` specifically compares old vs. new `cell_size`/
+`transparent_background` and enqueues every element for background
+re-render only when either actually changed (mirrors the pre-move live
+handlers' behavior, just deferred to Save); `tile_big_png` never triggers a
+re-render (export-time-only setting). The Cell size combo is the one
+exception to the "sync back into `_pending` on refresh" rule every other
+field follows — see its own note in `ProjectSettingsDialog.refresh()` (it
+only ever displays the *closest* preset, so writing that back would
+silently coerce a legacy/hand-edited non-preset value merely by opening the
+dialog).
 
 **Smart paste on the Site tab** (v0.24.0, altitude in v0.26.0): the
 E/N/elevation line edits have NO Qt validator — the commit handler
@@ -1032,7 +1141,7 @@ unattended.
 
 **Scale is user-selectable, not estimated.** `proj.scale`, one of
 `project.SCALE_OPTIONS = ("1:100", "1:50")` (default `"1:100"`), set via a
-**Scale** `QComboBox` in the Title Block dialog. Drives both the title-block
+**Scale** `QComboBox` in the Project Settings dialog. Drives both the title-block
 `Scale` EditableText (verbatim) and the DraftView's numeric `Scale` via
 `_scale_denominator(proj.scale)` (parses `"1:N"` to `N`, `1/N` for the
 FreeCAD property) — the same parsed value feeds both, so they can't diverge.
@@ -1106,7 +1215,7 @@ consumer below derives its own sign from this one definition). Recommended
 way to obtain north_deg: a facade pick gives a wall's project-coordinate
 azimuth; read the same wall's true azimuth off map.geo.admin.ch; north_deg =
 the difference. **Stored only, never printed as text** on the title block
-(user decision) — the GUI edits them in `TitleBlockDialog`'s **Site** group
+(user decision) — the GUI edits them in `ProjectSettingsDialog`'s **Site** group
 box (E/N/elevation are blank-able QLineEdits with a QDoubleValidator, blank
 = unset = key omitted from the TOML; North is a 0–360° spin box, only
 written when non-zero).
@@ -1563,9 +1672,9 @@ re-rendered in the background so images are (mostly) ready at export time.
   mechanisms, all restricted to `.png` files directly inside the output dir:
   - `cli._cleanup_replaced_pngs` (every `run`, before the new sections.json
     is written): deletes files the previous sections.json referenced that
-    the new image list no longer does, plus their `_cadview.png` sidecars
-    (`_unlink_render_artifacts`, deliberately duplicated in gui.py — also
-    sweeps the pre-v0.28.0 `_fcview`/`_dxfview` legacy names).
+    the new image list no longer does, plus their `_cadtile_r*_c*.png` tile
+    sidecars (`_unlink_render_artifacts`, deliberately duplicated in gui.py —
+    also sweeps the pre-v0.33.0 `_cadview`/`_fcview`/`_dxfview` legacy names).
   - `gui._drop_render_metadata(sec_type, name)`: element delete and the
     rename fallback (re-render path) remove the entry + PNG + sidecars
     immediately, so a deleted element also disappears from exports without
@@ -1864,8 +1973,9 @@ iterative border-BFS over the **whole pixel grid** (cost scaled with
 `1/cell_size²`, not point count) with no equivalent step in xray at all —
 this was removed entirely, no replacement; the accepted product tradeoff is
 that a coverage gap now renders as a visible pinhole instead of being
-auto-closed. The Cell size dropdown (GUI Clouds panel) remains the
-independent lever for pixel-count-bound cost; surface mode's point-bound
+auto-closed. The Cell size dropdown (GUI: Project settings > Settings tab,
+moved from the Clouds panel in v0.34.0) remains the independent lever for
+pixel-count-bound cost; surface mode's point-bound
 costs (`_project_filter`, the sort) don't shrink with `cell_size`.
 
 RGB loading: LAZ/LAS `las.red/green/blue` (16-bit → /256 → uint8);
@@ -1921,7 +2031,7 @@ Sidebar stretch factors: `0` Clouds / `1` Sections / `1` Parameters
 ### Menus
 
 - **File**: New project / Open project / Save / Save As / Close Project / Open Cloud
-  (Ctrl+Shift+O) / Title block info… (Ctrl+I) / Quit. Close Project prompts to save
+  (Ctrl+Shift+O) / Project settings… (Ctrl+I) / Quit. Close Project prompts to save
   unsaved changes, then resets to the empty default state and clears both
   canvas preview images.
 - **Edit**: Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z)
@@ -2016,19 +2126,24 @@ a "⚙" re-link button + a "−" remove button. Below: **Add point cloud** and
 preview). Loading/preview/error status goes to the status bar, not an
 in-panel label.
 
-**Cell size dropdown.** A "Cell size:" combo (`CELL_SIZE_OPTIONS_MM = (2, 3,
-4, 5)`) edits the project-wide `cell_size` (metres) directly from the GUI —
-a resolution/speed/weight trade-off: coarser means fewer pixels per image
-(faster render, smaller PNGs, lighter FreeCAD decode footprint — see the CAD
-decode-budget notes under "Exports"). It displays the **closest** of the 4
-presets to the stored value (never silently rewriting a legacy/hand-edited
-non-preset value merely by opening the project). Changing it enqueues
-**every** element name for background re-render (the one `_bg_enqueue`
-"enqueue everything" call site in the codebase, since a resolution change
-invalidates every already-rendered PNG). Re-running the macro afterward
-syncs an already-open FreeCAD document for free — `_upsert_plane` updates
-`ImageFile`/`XSize`/`YSize` on the existing `ImagePlane` rather than creating
-a new one.
+**Cell size / transparent PNG / tile big PNG (Project settings > Settings
+tab, v0.34.0 — moved off the Clouds panel, staged like every other field on
+that dialog).** The "Cell size:" combo (`CELL_SIZE_OPTIONS_MM = (2, 3, 4,
+5)`) edits the project-wide `cell_size` (metres) — a resolution/speed/weight
+trade-off: coarser means fewer pixels per image (faster render, smaller
+PNGs, lighter FreeCAD decode footprint — see the CAD tiling/decode-budget
+notes under "Exports"). It displays the **closest** of the 4 presets to the
+stored value but (uniquely among this dialog's fields) does **not** sync
+that displayed value back into `_pending` — never silently rewriting a
+legacy/hand-edited non-preset value merely by opening the dialog. On Save,
+if Cell size (or "Generate transparent PNG") actually changed, **every**
+element name is enqueued for background re-render (the same "enqueue
+everything" treatment the old live Clouds-panel controls gave them, since a
+resolution/background-mode change invalidates every already-rendered PNG) —
+"Tile big PNG" needs no re-render at all (export-time-only setting).
+Re-running the macro afterward syncs an already-open FreeCAD document for
+free — `_upsert_plane` updates `ImageFile`/`XSize`/`YSize` on the existing
+`ImagePlane` rather than creating a new one.
 
 **Re-linking a missing cloud.** A missing cloud's row shows in red. The ⚙
 button opens a file picker and repoints that cloud's `path` without changing
@@ -2195,7 +2310,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.32.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.34.0** (pyproject.toml carries the same version — keep in sync)
 
 ## Image margin
 

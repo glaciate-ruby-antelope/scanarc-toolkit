@@ -7,19 +7,22 @@ Reproduces the macro's hierarchy in IFC spatial structure:
      └ IfcSite "Site"
         └ IfcBuilding (<project name>)
            ├ IfcBuildingStorey per element ("EG", "nord", "AA", …)
-           │    ├ image quad  (IfcBuildingElementProxy, textured with the PNG)
+           │    ├ image quad(s) (IfcBuildingElementProxy, textured with the PNG)
            │    ├ 2 datum crosses (IfcAnnotation polylines)
            │    └ section line   (IfcAnnotation, verticals only)
            └ Z0 Level line       (IfcAnnotation, contained in the building)
 
-IFC has no first-class raster-image entity, so each image is a flat
-two-triangle `IfcTriangulatedFaceSet` quad at the image's sheet position,
+IFC has no first-class raster-image entity, so each image is one or more flat
+two-triangle `IfcTriangulatedFaceSet` quads at the image's sheet position,
 textured via `IfcImageTexture` + `IfcIndexedTriangleTextureMap` with a URL
-**relative to the IFC file** (``sections/<name>.png``). Texture rendering is
-viewer-dependent (Bonsai/BlenderBIM renders it; many viewers show only the
-quad), so the PNG is *also* attached to its storey as an
-`IfcDocumentReference` — the link survives in data either way.  Each element
-storey's Description carries its kind ("plan"/"facade"/"section").
+**relative to the IFC file** (``sections/<name>.png``) — a render too large
+for most viewers to decode is split into several lossless quads instead of
+one (see ``layout.compute_image_tiles``); the common case is a single quad.
+Texture rendering is viewer-dependent (Bonsai/BlenderBIM renders it; many
+viewers show only the quad(s)), so the storey is *also* linked to the
+original full-resolution PNG (never a tile) as an `IfcDocumentReference` —
+the link survives in data either way.  Each element storey's Description
+carries its kind ("plan"/"facade"/"section").
 
 All geometry is flat at z=0 in **millimetres** (project length unit = mm),
 same coordinates as the DXF sheet.  Like the DXF, the IFC is a one-shot
@@ -46,7 +49,7 @@ import ifcopenshell.api.root
 import ifcopenshell.api.spatial
 import ifcopenshell.api.unit
 
-from .layout import ElementLayout, Layout, LinePrim
+from .layout import ElementLayout, Layout, LinePrim, compute_image_tiles
 from .project import lv95_to_wgs84
 
 
@@ -88,60 +91,68 @@ def _datum_cross_polylines(cx, cy, arm):
 
 
 def _image_quad(f, ctx, el: ElementLayout, ifc_dir: Path,
-                warnings: list[str]):
-    """IfcBuildingElementProxy: textured two-triangle quad at the image spot."""
-    img = el.image
-    x1, y1 = img.cx - img.xsize / 2, img.cy - img.ysize / 2
-    x2, y2 = img.cx + img.xsize / 2, img.cy + img.ysize / 2
-    plist = f.create_entity(
-        "IfcCartesianPointList3D",
-        CoordList=[(x1, y1, 0.0), (x2, y1, 0.0), (x2, y2, 0.0), (x1, y2, 0.0)])
-    faceset = f.create_entity(
-        "IfcTriangulatedFaceSet", Coordinates=plist, Closed=False,
-        CoordIndex=[(1, 2, 3), (1, 3, 4)])
+                warnings: list[str], tile: bool = True):
+    """One IfcBuildingElementProxy per image tile (textured two-triangle
+    quad at the tile's own spot) -- an oversized render is split into
+    several lossless tiles by default (see layout.compute_image_tiles;
+    `tile` is the project's tile_big_png setting -- False falls back to the
+    old single downsampled sidecar). The common case is a single tile
+    identical to the whole element image."""
+    proxies = []
+    for t in compute_image_tiles(el.image, warnings, tile=tile):
+        x1, y1 = t.cx - t.xsize / 2, t.cy - t.ysize / 2
+        x2, y2 = t.cx + t.xsize / 2, t.cy + t.ysize / 2
+        plist = f.create_entity(
+            "IfcCartesianPointList3D",
+            CoordList=[(x1, y1, 0.0), (x2, y1, 0.0), (x2, y2, 0.0), (x1, y2, 0.0)])
+        faceset = f.create_entity(
+            "IfcTriangulatedFaceSet", Coordinates=plist, Closed=False,
+            CoordIndex=[(1, 2, 3), (1, 3, 4)])
 
-    if not Path(img.filepath).is_file():
-        warnings.append(f"{el.name}: image not found: {img.filepath} "
-                        "(texture reference written anyway)")
-    try:
-        rel = os.path.relpath(img.filepath, ifc_dir)
-    except ValueError:
-        rel = img.filepath
-    url = Path(rel).as_posix()
-    texture = f.create_entity(
-        "IfcImageTexture", RepeatS=False, RepeatT=False,
-        Mode="MODULATE", URLReference=url)
-    # Map texture corners to the quad's two triangles (PNG row 0 = top, so
-    # v=0 is the image's top edge; quad point 1 = lower-left → (0, 0) in IFC
-    # texture space means lower-left per ISO 10303, matching a bottom-up map).
-    tex_verts = f.create_entity(
-        "IfcTextureVertexList",
-        TexCoordsList=[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
-    f.create_entity(
-        "IfcIndexedTriangleTextureMap", Maps=[texture], MappedTo=faceset,
-        TexCoords=tex_verts, TexCoordIndex=[(1, 2, 3), (1, 3, 4)])
-    tex_style = f.create_entity("IfcSurfaceStyleWithTextures",
-                                Textures=[texture])
-    # A rendering style must accompany the texture style: implementations
-    # (Bonsai/BlenderBIM included) build their material from the rendering
-    # entry and modulate it with the texture — without it the quad stays a
-    # bare untextured surface.
-    white = f.create_entity("IfcColourRgb", Red=1.0, Green=1.0, Blue=1.0)
-    rendering = f.create_entity(
-        "IfcSurfaceStyleRendering", SurfaceColour=white, Transparency=0.0,
-        ReflectanceMethod="FLAT")
-    surf_style = f.create_entity("IfcSurfaceStyle", Side="BOTH",
-                                 Styles=[rendering, tex_style])
-    f.create_entity("IfcStyledItem", Item=faceset, Styles=[surf_style])
+        if not Path(t.filepath).is_file():
+            warnings.append(f"{el.name}: image not found: {t.filepath} "
+                            "(texture reference written anyway)")
+        try:
+            rel = os.path.relpath(t.filepath, ifc_dir)
+        except ValueError:
+            rel = t.filepath
+        url = Path(rel).as_posix()
+        texture = f.create_entity(
+            "IfcImageTexture", RepeatS=False, RepeatT=False,
+            Mode="MODULATE", URLReference=url)
+        # Map texture corners to the quad's two triangles (PNG row 0 = top,
+        # so v=0 is the image's top edge; quad point 1 = lower-left → (0, 0)
+        # in IFC texture space means lower-left per ISO 10303, matching a
+        # bottom-up map).
+        tex_verts = f.create_entity(
+            "IfcTextureVertexList",
+            TexCoordsList=[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+        f.create_entity(
+            "IfcIndexedTriangleTextureMap", Maps=[texture], MappedTo=faceset,
+            TexCoords=tex_verts, TexCoordIndex=[(1, 2, 3), (1, 3, 4)])
+        tex_style = f.create_entity("IfcSurfaceStyleWithTextures",
+                                    Textures=[texture])
+        # A rendering style must accompany the texture style: implementations
+        # (Bonsai/BlenderBIM included) build their material from the
+        # rendering entry and modulate it with the texture — without it the
+        # quad stays a bare untextured surface.
+        white = f.create_entity("IfcColourRgb", Red=1.0, Green=1.0, Blue=1.0)
+        rendering = f.create_entity(
+            "IfcSurfaceStyleRendering", SurfaceColour=white, Transparency=0.0,
+            ReflectanceMethod="FLAT")
+        surf_style = f.create_entity("IfcSurfaceStyle", Side="BOTH",
+                                     Styles=[rendering, tex_style])
+        f.create_entity("IfcStyledItem", Item=faceset, Styles=[surf_style])
 
-    rep = f.create_entity(
-        "IfcShapeRepresentation", ContextOfItems=ctx,
-        RepresentationIdentifier="Body", RepresentationType="Tessellation",
-        Items=[faceset])
-    proxy = ifcopenshell.api.root.create_entity(
-        f, ifc_class="IfcBuildingElementProxy", name=f"{el.name} Image")
-    _place(f, proxy, [rep])
-    return proxy, url
+        rep = f.create_entity(
+            "IfcShapeRepresentation", ContextOfItems=ctx,
+            RepresentationIdentifier="Body", RepresentationType="Tessellation",
+            Items=[faceset])
+        proxy = ifcopenshell.api.root.create_entity(
+            f, ifc_class="IfcBuildingElementProxy", name=t.label)
+        _place(f, proxy, [rep])
+        proxies.append(proxy)
+    return proxies
 
 
 def _dd_to_compound(dd: float) -> list[int]:
@@ -233,6 +244,7 @@ def write_ifc(layout: Layout, ifc_path: Path, proj=None) -> list[str]:
     origin_n = getattr(proj, "origin_n", None) if proj else None
     origin_elevation = getattr(proj, "origin_elevation", None) if proj else None
     north_deg = float(getattr(proj, "north_deg", 0.0) or 0.0) if proj else 0.0
+    tile_big_png = bool(getattr(proj, "tile_big_png", True)) if proj else True
     if (any(v is not None for v in (origin_e, origin_n, origin_elevation))
             or north_deg % 360.0 != 0.0):
         _georeference(f, site, origin_e, origin_n, origin_elevation, north_deg)
@@ -246,8 +258,8 @@ def write_ifc(layout: Layout, ifc_path: Path, proj=None) -> list[str]:
         storeys.append(storey)
 
         products = []
-        quad, url = _image_quad(f, body_ctx, el, ifc_path.parent, warnings)
-        products.append(quad)
+        products.extend(_image_quad(f, body_ctx, el, ifc_path.parent, warnings,
+                                    tile=tile_big_png))
         products.append(_annotation(
             f, body_ctx, f"{el.name} Datum A",
             _datum_cross_polylines(el.datum_a.cx, el.datum_a.cy, arm)))
@@ -262,8 +274,16 @@ def write_ifc(layout: Layout, ifc_path: Path, proj=None) -> list[str]:
         ifcopenshell.api.spatial.assign_container(
             f, products=products, relating_structure=storey)
 
-        # Data-level link to the PNG, independent of texture support.
-        doc = f.create_entity("IfcDocumentReference", Location=url,
+        # Data-level link to the full-resolution PNG, independent of texture
+        # support and of any tiling above -- always the original render, not
+        # a tile crop, so full quality is reachable via this reference even
+        # when the quads themselves were split.
+        try:
+            doc_rel = os.path.relpath(el.image.filepath, ifc_path.parent)
+        except ValueError:
+            doc_rel = el.image.filepath
+        doc = f.create_entity("IfcDocumentReference",
+                              Location=Path(doc_rel).as_posix(),
                               Name=f"{el.name} render")
         f.create_entity(
             "IfcRelAssociatesDocument",

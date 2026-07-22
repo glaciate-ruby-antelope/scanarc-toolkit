@@ -1,11 +1,11 @@
-"""FreeCAD macro export: oversized-image sidecar, gated on TWO budgets (an
-image trips either one). The byte budget parallels the DXF `_cadview.png`
-protection in tests/test_dxf.py (both hit a decoded-byte ceiling, and both
-now go through the same shared `layout.prepare_cad_image`/`<stem>_cadview.png`
-sidecar). The pixel budget is FreeCAD-specific: `Image::ImagePlane` is
+"""FreeCAD macro export: oversized-image tiling, gated on TWO budgets (an
+image trips either one). The byte budget parallels the DXF tiling in
+tests/test_dxf.py (both hit a decoded-byte ceiling, and both now go through
+the same shared `layout.compute_image_tiles`/`<stem>_cadtile_rX_cY.png`
+lossless crops). The pixel budget is FreeCAD-specific: `Image::ImagePlane` is
 GPU-textured and hits a pixel-*area* ceiling the byte budget alone can't
 catch for greyscale images (see `_CAD_TEXTURE_PIXEL_BUDGET`'s docstring in
-freecad_macro.py) -- applied to both consumers now, see layout.py."""
+layout.py) -- applied to both consumers now."""
 
 import json
 from pathlib import Path
@@ -82,25 +82,36 @@ def test_image_within_budget_is_referenced_unchanged(project_dir):
     assert warnings == []
     text = out.read_text(encoding="utf-8")
     assert "nord.png" in text
-    assert "_cadview" not in text
+    assert "_cadtile" not in text
+    # Untiled case: a single-entry tiles list named exactly the image's own
+    # name -- no "Tiles" group wrapper, same object FreeCAD ends up with as
+    # before tiling existed.
+    assert "_upsert_image_tiles('nordImage', 'nord Image', [('nordImage'," in text
 
 
-def test_oversized_image_gets_cadview_sidecar(project_dir, monkeypatch):
-    # Shrink the shared budget (layout.py) so the tiny 4x3 test PNG counts
-    # as oversized -- freecad_macro now delegates to layout.prepare_cad_image,
-    # so the budget constants monkeypatched must live on that module.
+def test_oversized_image_gets_tiled(project_dir, monkeypatch):
+    # Shrink the shared pixel budget (layout.py) so the tiny 4x3 test PNG
+    # counts as oversized -- freecad_macro now delegates to
+    # layout.compute_image_tiles, so the budget constants monkeypatched must
+    # live on that module. nord is 12x8 m real-world -> at 4x3 px each pixel
+    # covers ~3x2.67 m, so a fixed 5 m tile is ~2x2 px -> a 2x2 tile grid.
     monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 8)  # px
     out = project_dir / "out.FCMacro"
     warnings = generate_macro(project_dir / "sections" / "sections.json", out)
-    assert any("_cadview" in w for w in warnings)
+    assert any("nord" in w and "lossless" in w for w in warnings)
 
-    sidecar = project_dir / "sections" / "nord_cadview.png"
-    assert sidecar.is_file()
-    with Image.open(sidecar) as im:
-        assert im.size[0] < 4                      # downscaled from 4x3
+    tiles = sorted((project_dir / "sections").glob("nord_cadtile_r*_c*.png"))
+    assert len(tiles) == 4
+    for t in tiles:
+        with Image.open(t) as im:
+            assert im.size[0] <= 2 and im.size[1] <= 2   # cropped, never resized
 
     text = out.read_text(encoding="utf-8")
-    assert "nord_cadview.png" in text
+    # The generated call passes the whole tiles list to the runtime helper --
+    # the group name ("nordImageTiles") is only constructed inside that
+    # helper at macro-execution time, so it isn't a literal string here.
+    assert "_upsert_image_tiles('nordImage', 'nord Image', [" in text
+    assert "'nordImageR0C0'" in text                # one tile's own name
     assert repr(str(project_dir / "sections" / "nord.png")) not in text
 
     # The full-resolution original is untouched.
@@ -108,22 +119,22 @@ def test_oversized_image_gets_cadview_sidecar(project_dir, monkeypatch):
         assert im.size == (4, 3)
 
 
-def test_oversized_by_bytes_alone_gets_cadview_sidecar(project_dir, monkeypatch):
+def test_oversized_by_bytes_alone_gets_tiled(project_dir, monkeypatch):
     """A big RGB image can trip the byte budget while staying well under the
     pixel budget (this is real: 200x200 px RGB is only 40000 px but 160000
     decoded bytes) -- the two checks are additive, not either/or."""
     monkeypatch.setattr(layout_mod, "_CAD_DECODE_BUDGET", 8)  # bytes
     out = project_dir / "out.FCMacro"
     warnings = generate_macro(project_dir / "sections" / "sections.json", out)
-    assert any("_cadview" in w for w in warnings)
-    assert (project_dir / "sections" / "nord_cadview.png").is_file()
+    assert any("nord" in w and "lossless" in w for w in warnings)
+    assert (project_dir / "sections" / "nord_cadtile_r0_c0.png").is_file()
 
 
 def test_sidecar_reused_when_fresh(project_dir, monkeypatch):
     monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 8)
     out = project_dir / "out.FCMacro"
     generate_macro(project_dir / "sections" / "sections.json", out)
-    sidecar = project_dir / "sections" / "nord_cadview.png"
+    sidecar = project_dir / "sections" / "nord_cadtile_r0_c0.png"
     mtime_1 = sidecar.stat().st_mtime
 
     generate_macro(project_dir / "sections" / "sections.json", out)
@@ -131,7 +142,7 @@ def test_sidecar_reused_when_fresh(project_dir, monkeypatch):
 
 
 def test_missing_image_file_is_left_unchanged(project_dir, monkeypatch):
-    """A missing/unreadable PNG isn't a sidecar candidate -- _upsert_plane
+    """A missing/unreadable PNG isn't a tiling candidate -- _upsert_plane
     already reports that case at macro-execution time; nothing should change
     here (no crash, no spurious warning, original path preserved) even though
     the (tiny) decode budget makes every other image in the fixture oversized."""
@@ -140,10 +151,37 @@ def test_missing_image_file_is_left_unchanged(project_dir, monkeypatch):
     out = project_dir / "out.FCMacro"
     warnings = generate_macro(project_dir / "sections" / "sections.json", out)
     assert not any("nord" in w for w in warnings)
-    assert not (project_dir / "sections" / "nord_cadview.png").is_file()
+    assert not (project_dir / "sections" / "nord_cadtile_r0_c0.png").is_file()
     text = out.read_text(encoding="utf-8")
     assert "nord.png" in text
-    assert "nord_cadview" not in text
+    assert "nord_cadtile" not in text
+
+
+def test_proj_tile_big_png_false_falls_back_to_downsample(project_dir, monkeypatch):
+    """proj.tile_big_png=False (Project settings > Settings > "Tile big PNG"
+    unchecked) restores the old single-sidecar downsample for an oversized
+    element instead of the tile grid."""
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 8)  # px
+    out = project_dir / "out.FCMacro"
+    proj = _fake_proj(tile_big_png=False)
+    warnings = generate_macro(project_dir / "sections" / "sections.json", out, proj=proj)
+    assert any("nord" in w and "downsampled copy" in w for w in warnings)
+    assert (project_dir / "sections" / "nord_cadview.png").is_file()
+    assert not list((project_dir / "sections").glob("nord_cadtile_*"))
+    text = out.read_text(encoding="utf-8")
+    assert "_upsert_image_tiles('nordImage', 'nord Image', [('nordImage'," in text
+
+
+def test_tile_grid_shrinks_are_idempotent_in_helper_source(project_dir):
+    """The runtime helper this feature adds (_upsert_image_tiles) must clean
+    up a leftover tile group when a re-run's tiles list goes back to a single
+    (untiled) entry, and vice versa -- verified structurally here (no live
+    FreeCAD session in this test suite); see CLAUDE.md's Verification section
+    for the headless double-run check."""
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    text = render_macro(layout)
+    assert "def _upsert_image_tiles(base_name, base_label, tiles):" in text
+    assert "def _expected_names(tiles):" in text
 
 
 def test_render_macro_warnings_param_is_optional(project_dir):

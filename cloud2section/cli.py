@@ -11,6 +11,7 @@ Commands
 import json
 import multiprocessing as mp
 import os
+import shutil
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -233,11 +234,12 @@ def _merge_images(fresh_images: list[dict], meta_path: Path, proj) -> list[dict]
 
 
 def _unlink_render_artifacts(png_path: Path) -> None:
-    """Best-effort delete of one render PNG plus its CAD-decode sidecars
-    (`<stem>_cadview.png`, see layout.prepare_cad_image -- shared by
-    freecad_macro/dxf_export since v0.28.0; `_fcview`/`_dxfview` are the
-    pre-merge legacy names, still swept here so pre-existing sidecars from
-    older cloud2section versions don't become permanent orphans)."""
+    """Best-effort delete of one render PNG plus its CAD-decode sidecars:
+    `<stem>_cadtile_r*_c*.png` (see layout.compute_image_tiles, the lossless
+    tile crops shared by freecad_macro/dxf_export/ifc_export); `_cadview`/
+    `_fcview`/`_dxfview` are pre-tiling legacy names, still swept here so
+    pre-existing sidecars from older cloud2section versions don't become
+    permanent orphans."""
     for victim in (png_path,
                    png_path.with_name(png_path.stem + "_cadview.png"),
                    png_path.with_name(png_path.stem + "_fcview.png"),
@@ -246,6 +248,11 @@ def _unlink_render_artifacts(png_path: Path) -> None:
             victim.unlink(missing_ok=True)
         except OSError:
             pass
+    try:
+        for tile in png_path.parent.glob(f"{png_path.stem}_cadtile_r*_c*.png"):
+            tile.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _cleanup_replaced_pngs(meta_path: Path, images: list[dict], out_dir: Path) -> None:
@@ -1052,6 +1059,38 @@ def export_macro(project_file: Path, output: Path | None):
     for w in warnings:
         click.echo(f"  [WARNING] {w}", err=True)
     click.echo(f"✓  FreeCAD macro → {macro_path}")
+
+
+@export.command("images")
+@click.argument("project_file", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--output", "-o",
+    type=click.Path(path_type=Path), default=None,
+    help="Destination folder (default: <Project>_images next to the TOML).",
+)
+def export_images(project_file: Path, output: Path | None):
+    """
+    Copy every rendered full-resolution PNG as-is -- no DXF, no macro, no
+    tiling/placement.  For a workflow that just wants the raw renders
+    themselves (e.g. handing them to a tool that does its own placement),
+    untouched at full resolution -- unlike the DXF/macro/IFC exports, which
+    reference (and, for an oversized render, lossless-tile) these same files.
+    """
+    proj, meta_path, base_name = _export_paths(project_file)
+    with open(meta_path, encoding="utf-8") as f:
+        images = json.load(f).get("images", [])
+    out_dir = output or project_file.parent / f"{base_name}_images"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = 0
+    for img in images:
+        src = Path(img.get("filepath", ""))
+        if not src.is_file():
+            click.echo(f"  [WARNING] {img.get('name', '?')}: image not found, "
+                      f"skipped: {src}", err=True)
+            continue
+        shutil.copy2(src, out_dir / src.name)
+        written += 1
+    click.echo(f"✓  {written} image(s) → {out_dir}/")
 
 
 @main.command("init")

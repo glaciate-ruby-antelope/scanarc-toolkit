@@ -416,28 +416,45 @@ def compute_layout(meta: dict) -> Layout:
                   arm=arm, cross_offset=cross_offset, anchors=anchors_out)
 
 
-# ── Shared CAD-safe image sidecar (used by both dxf_export and freecad_macro) ──
+# ── Lossless CAD tiling (used by dxf_export, freecad_macro and ifc_export) ───
 #
-# Two independent consumers used to each write their own near-identical
-# downsampled copy of an oversized render: dxf_export.py's `_dxfview.png`
-# (QCAD/LibreCAD's Qt image-decode allocation ceiling, ~128 MB) and
-# freecad_macro.py's `_fcview.png` (the same byte ceiling PLUS an additional
-# GPU-texture pixel-area ceiling, since Image::ImagePlane is Coin3D-textured,
-# not QPainter-rasterized like the DXF consumers). In practice these two
-# scales coincided constantly (any RGB render hits the byte ceiling before
-# the pixel ceiling, so both consumers computed the identical target size)
-# and produced two duplicate files.
+# Two independent CAD-compatibility ceilings apply to every rendered PNG:
+# a decoded-byte allocation ceiling (Qt-based CADs — QCAD, LibreCAD — refuse
+# a raster image past ~128 MB decoded; FreeCAD's own Image::ImagePlane hits
+# the same Qt image machinery) and a GPU-texture pixel-*area* ceiling
+# (Image::ImagePlane is Coin3D-textured, ~8192x8192 px — independent of
+# colour mode/bytes-per-pixel, so a greyscale render can sail past the byte
+# budget while still exceeding this one). See `_decoded_bytes`.
 #
-# Using the STRICTER combined budget (`min(byte_scale, px_scale)`) for BOTH
-# consumers and writing ONE shared `<stem>_cadview.png` sidecar is safe, not
-# just simpler: a smaller-than-strictly-necessary image still comfortably
-# fits under DXF's own (looser) byte budget, so DXF never receives anything
-# it couldn't already display. This does not reintroduce the greyscale
-# under-protection bug documented in freecad_macro.py's history (that bug was
-# using the byte-only budget for the *pixel-sensitive* GPU consumer; here the
-# pixel-aware budget is used for both, which can only be more conservative).
+# An oversized render used to be handled by downsampling it into a single
+# shared `<stem>_cadview.png` sidecar (LANCZOS-resized) — genuinely lossy: a
+# facade traced at survey resolution lost that resolution the moment it
+# crossed either budget. **Default (project `tile_big_png = true`, the
+# common case): lossless tiling.** `compute_image_tiles` crops the
+# full-resolution PNG (by pixel index, never resampled) into a grid of
+# fixed 5x5 m real-world tiles and returns one placement per tile — a
+# predictable, human-meaningful grid, not one sized to just clear the
+# budget — each comfortably under both budgets at any cell_size in the
+# GUI's normal 2-5 mm/px range. A tile that still exceeds a budget at the
+# fixed 5 m size (only reachable with an unusually fine manual cell_size,
+# e.g. sub-2mm in RGBA surface mode) is emitted anyway with a warning
+# rather than further subdivided — the grid size is fixed by design.
+# Real-world confirmed (user report): tiled PNGs display correctly and at
+# full resolution in FreeCAD, QCAD and LibreCAD; the one accepted tradeoff
+# is that dragging many small image objects around a CAD viewport is
+# noticeably slower than dragging one big one.
+#
+# **`tile_big_png = false` restores the old single-image LANCZOS-downsampled
+# `<stem>_cadview.png` sidecar** (`_downsample_whole_tile`) for projects that
+# prefer the old fewer-objects/faster-to-drag/lower-resolution tradeoff —
+# GUI: Project settings > Settings tab, "Tile big PNG" checkbox (checked by
+# default). Both modes share the same oversized-detection budgets and the
+# same `ImageTile`-shaped return value, so every consumer (macro/DXF/IFC)
+# needs zero branching of its own — `compute_image_tiles`'s own `tile`
+# argument is the single choke point.
 _CAD_DECODE_BUDGET = 96 * 1024 * 1024
 _CAD_TEXTURE_PIXEL_BUDGET = 8000 * 8000
+_CAD_TILE_SIZE_MM = 5000.0
 
 
 def _decoded_bytes(size: tuple[int, int], mode: str) -> int:
@@ -447,41 +464,195 @@ def _decoded_bytes(size: tuple[int, int], mode: str) -> int:
     return w * h * bpp
 
 
-def prepare_cad_image(filepath: str, warnings: list[str],
-                      owner: str) -> tuple[str, tuple[int, int]] | None:
-    """Path + pixel size of the image a CAD/FreeCAD-macro consumer should
-    reference, downsampling into a shared sidecar when the render exceeds
-    either budget above.
-
-    Returns ``(filepath, size)`` unchanged when the image fits both budgets;
-    writes (or reuses -- mtime-cached) a downsampled ``<stem>_cadview.png``
-    sidecar next to it otherwise and returns that instead (the full-
-    resolution PNG is never touched). Returns ``None`` if `filepath` is
-    missing/unreadable -- callers differ on how to handle that (dxf_export
-    falls back to the sections.json pixel size and still writes a reference;
-    freecad_macro leaves an already-good ImagePlane alone and lets
-    `_upsert_plane` report the problem at macro-execution time)."""
-    src = Path(filepath)
-    try:
-        with Image.open(src) as im:
-            size, mode = im.size, im.mode
-    except OSError:
-        return None
+def _fits_cad_budget(size: tuple[int, int], mode: str) -> bool:
     w, h = size
-    px = w * h
+    if w <= 0 or h <= 0:
+        return True
+    return (_decoded_bytes(size, mode) <= _CAD_DECODE_BUDGET
+            and w * h <= _CAD_TEXTURE_PIXEL_BUDGET)
+
+
+@dataclass(frozen=True)
+class ImageTile:
+    """One image object to place for an element -- either the element's
+    whole image (the common case: fits both CAD budgets, no cropping, same
+    name/label/placement as its `ImagePlacement`) or one lossless crop of a
+    fixed 5x5 m grid over an oversized render."""
+    name: str
+    label: str
+    filepath: str
+    cx: float
+    cy: float
+    cz: float
+    xsize: float
+    ysize: float
+    px_w: int
+    px_h: int
+
+
+def _whole_tile(img: ImagePlacement, px: tuple[int, int]) -> ImageTile:
+    return ImageTile(name=img.name, label=img.label, filepath=img.filepath,
+                     cx=img.cx, cy=img.cy, cz=img.cz,
+                     xsize=img.xsize, ysize=img.ysize, px_w=px[0], px_h=px[1])
+
+
+def _sweep_stale_tiles(src: Path, keep: set[str]) -> None:
+    """Delete any `<stem>_cadtile_r*_c*.png` sidecar for `src` not in `keep`
+    -- a re-render that changes an element's tile count (a coarser
+    cell_size, a resized slab, or dropping back under budget entirely) must
+    not leave the previous grid's now-unwanted crops on disk forever."""
+    for old in src.parent.glob(f"{src.stem}_cadtile_r*_c*.png"):
+        if old.name not in keep:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+
+def _sweep_stale_cadview(src: Path) -> None:
+    """Delete a leftover `<stem>_cadview.png` sidecar (the old downsample
+    mode's file) when it isn't the current mode's output -- mirrors
+    `_sweep_stale_tiles` for the other of the two mutually-exclusive
+    oversized-image strategies, so toggling `tile_big_png` never leaves the
+    previous mode's sidecar behind."""
+    try:
+        src.with_name(src.stem + "_cadview.png").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _downsample_whole_tile(img: ImagePlacement, src: Path, size: tuple[int, int],
+                           mode: str, warnings: list[str]) -> ImageTile:
+    """The old (pre-v0.33.0) oversized-image strategy: a single LANCZOS-
+    downsampled `<stem>_cadview.png` sidecar, mtime-cached like the tile
+    crops. Genuinely lossy -- kept as the `tile_big_png = false` opt-out for
+    projects that prefer fewer objects / faster CAD-viewport dragging over
+    full resolution."""
+    w, h = size
     byte_scale = min(1.0, (_CAD_DECODE_BUDGET / _decoded_bytes(size, mode)) ** 0.5)
-    px_scale = min(1.0, (_CAD_TEXTURE_PIXEL_BUDGET / px) ** 0.5)
+    px_scale = min(1.0, (_CAD_TEXTURE_PIXEL_BUDGET / (w * h)) ** 0.5)
     scale = min(byte_scale, px_scale)
-    if scale >= 1.0:
-        return filepath, size
     new_size = (max(1, int(w * scale)), max(1, int(h * scale)))
     sidecar = src.with_name(src.stem + "_cadview.png")
     if not sidecar.is_file() or sidecar.stat().st_mtime < src.stat().st_mtime:
         with Image.open(src) as im:
             im.resize(new_size, Image.Resampling.LANCZOS).save(sidecar)
     warnings.append(
-        f"{owner}: {src.name} ({w}x{h}) exceeds what most CADs/FreeCAD can "
+        f"{img.label}: {w}x{h} exceeds what most CADs/FreeCAD can "
         f"reliably display — references a downsampled copy {sidecar.name} "
         f"({new_size[0]}x{new_size[1]}); the full-resolution PNG is unchanged."
     )
-    return str(sidecar), new_size
+    return ImageTile(name=img.name, label=img.label, filepath=str(sidecar),
+                     cx=img.cx, cy=img.cy, cz=img.cz,
+                     xsize=img.xsize, ysize=img.ysize,
+                     px_w=new_size[0], px_h=new_size[1])
+
+
+def compute_image_tiles(img: ImagePlacement, warnings: list[str],
+                        tile: bool = True) -> list[ImageTile]:
+    """Tiles to place for one element's image (see the module note above).
+
+    Returns a single-entry list -- identical to `img` itself, plus its real
+    pixel size -- when the whole image already fits both CAD budgets (the
+    common case) or when the source file is missing/unreadable (same
+    contract the old `prepare_cad_image` used: pass the path through
+    unchanged and let the caller's own missing-file handling report it --
+    `_upsert_plane` for the macro at execution time, an explicit warning for
+    DXF/IFC, which are one-shot snapshots).
+
+    Otherwise, with `tile=True` (the project's `tile_big_png` setting,
+    default on): crops the source into a grid of `_CAD_TILE_SIZE_MM` (5 m)
+    real-world tiles -- lossless (pixel-index crops via PIL, never
+    resampled) -- writing `<stem>_cadtile_r{row}_c{col}.png` sidecars next to
+    the source (mtime-cached). A tile that still exceeds a budget at the
+    fixed 5 m size (only reachable with an unusually fine manual cell_size)
+    is emitted anyway with its own warning -- the tile size is fixed by
+    design, never auto-subdivided to chase the budget.
+
+    With `tile=False`: falls back to `_downsample_whole_tile`, the old
+    single lossy `<stem>_cadview.png` sidecar. Whichever mode isn't in use
+    has its sidecar(s) swept, so toggling the setting never leaves the
+    other mode's files behind."""
+    src = Path(img.filepath)
+    try:
+        with Image.open(src) as im:
+            size, mode = im.size, im.mode
+    except OSError:
+        return [_whole_tile(img, (max(int(img.xsize), 1), max(int(img.ysize), 1)))]
+    w, h = size
+    if _fits_cad_budget(size, mode):
+        _sweep_stale_tiles(src, set())    # was tiled before, no longer needed
+        _sweep_stale_cadview(src)         # was downsampled before, no longer needed
+        return [_whole_tile(img, size)]
+
+    if not tile:
+        _sweep_stale_tiles(src, set())    # not using the tile grid -- drop any old one
+        return [_downsample_whole_tile(img, src, size, mode, warnings)]
+
+    mm_per_px_x = img.xsize / w if w else 1.0
+    mm_per_px_y = img.ysize / h if h else 1.0
+    tile_px_x = max(1, round(_CAD_TILE_SIZE_MM / mm_per_px_x)) if mm_per_px_x > 0 else w
+    tile_px_y = max(1, round(_CAD_TILE_SIZE_MM / mm_per_px_y)) if mm_per_px_y > 0 else h
+    n_cols = max(1, math.ceil(w / tile_px_x))
+    n_rows = max(1, math.ceil(h / tile_px_y))
+
+    if n_cols == 1 and n_rows == 1:
+        # Already narrower than one 5 m tile on both axes -- tiling buys
+        # nothing here (still oversized only because of an unusually fine
+        # cell_size). Reference the original file unchanged, just warn.
+        warnings.append(
+            f"{img.label}: {w}x{h} exceeds what most CADs/FreeCAD can "
+            f"reliably display, and is already smaller than one "
+            f"{_CAD_TILE_SIZE_MM / 1000:.0f} m tile -- consider a coarser "
+            "cell_size for this element."
+        )
+        _sweep_stale_tiles(src, set())    # no tiles used here either
+        _sweep_stale_cadview(src)
+        return [_whole_tile(img, size)]
+
+    left0 = img.cx - img.xsize / 2
+    top0 = img.cy + img.ysize / 2   # PNG row 0 = world top (generate_xray's flipud)
+    tiles: list[ImageTile] = []
+    with Image.open(src) as im:
+        for row in range(n_rows):
+            top_px = row * tile_px_y
+            bottom_px = min(h, top_px + tile_px_y)
+            for col in range(n_cols):
+                left_px = col * tile_px_x
+                right_px = min(w, left_px + tile_px_x)
+                crop_w, crop_h = right_px - left_px, bottom_px - top_px
+                if crop_w <= 0 or crop_h <= 0:
+                    continue
+                tile_xsize = crop_w * mm_per_px_x
+                tile_ysize = crop_h * mm_per_px_y
+                tile_cx = left0 + (left_px + right_px) / 2 * mm_per_px_x
+                tile_cy = top0 - (top_px + bottom_px) / 2 * mm_per_px_y
+                sidecar = src.with_name(f"{src.stem}_cadtile_r{row}_c{col}.png")
+                if not sidecar.is_file() or sidecar.stat().st_mtime < src.stat().st_mtime:
+                    im.crop((left_px, top_px, right_px, bottom_px)).save(sidecar)
+                if not _fits_cad_budget((crop_w, crop_h), mode):
+                    warnings.append(
+                        f"{img.label}: tile r{row}c{col} ({crop_w}x{crop_h}) "
+                        "still exceeds what most CADs/FreeCAD can reliably "
+                        f"display even at the fixed {_CAD_TILE_SIZE_MM / 1000:.0f} m "
+                        "tile size -- consider a coarser cell_size for this element."
+                    )
+                tiles.append(ImageTile(
+                    name=f"{img.name}R{row}C{col}",
+                    label=f"{img.label} ({row},{col})",
+                    filepath=str(sidecar),
+                    cx=tile_cx, cy=tile_cy, cz=img.cz,
+                    xsize=tile_xsize, ysize=tile_ysize,
+                    px_w=crop_w, px_h=crop_h,
+                ))
+    warnings.append(
+        f"{img.label}: {w}x{h} exceeds what most CADs/FreeCAD can reliably "
+        f"display -- split into {n_rows}x{n_cols} lossless "
+        f"{_CAD_TILE_SIZE_MM / 1000:.0f} m tile(s) (<name>_cadtile_rX_cY.png); "
+        "the full-resolution PNG is unchanged."
+    )
+    # A previous run's grid may have been larger (finer cell_size, deeper
+    # slab) -- drop whatever tiles the current grid no longer needs.
+    _sweep_stale_tiles(src, {Path(t.filepath).name for t in tiles})
+    _sweep_stale_cadview(src)   # was downsampled before, no longer needed
+    return tiles

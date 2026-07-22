@@ -181,20 +181,46 @@ def test_dxf_split_filename_carries_drawing_number(project_dir):
     assert "nord.dxf" not in names
 
 
-def test_oversized_image_gets_cadview_sidecar(project_dir, monkeypatch):
+def test_oversized_image_gets_tiled(project_dir, monkeypatch):
     # Shrink the shared budget (layout.py) so the tiny test PNG counts as
-    # oversized -- dxf_export now delegates to layout.prepare_cad_image, so
-    # the budget constants monkeypatched must live on that module.
+    # oversized -- dxf_export now delegates to layout.compute_image_tiles.
+    # nord is 12x8 m real-world -> at 4x3 px each pixel covers ~3x2.67 m, so
+    # a fixed 5 m tile is ~2x2 px -> a 2x2 tile grid (4 lossless crops).
     monkeypatch.setattr(layout_mod, "_CAD_DECODE_BUDGET", 8)  # bytes
     dxf_path, warnings = _write(project_dir)
-    assert any("_cadview" in w for w in warnings)
-    sidecar = project_dir / "sections" / "nord_cadview.png"
-    assert sidecar.is_file()
+    assert any("nord" in w and "lossless" in w for w in warnings)
+    tiles = sorted((project_dir / "sections").glob("nord_cadtile_r*_c*.png"))
+    assert len(tiles) == 4
     doc = ezdxf.readfile(dxf_path)
     files = {i.image_def.dxf.filename for i in doc.modelspace().query("IMAGE")}
-    assert "sections/nord_cadview.png" in files
-    with Image.open(sidecar) as im:
-        assert im.size[0] < 4                     # downscaled from 4x3
+    assert all(any(t.name in f for f in files) for t in tiles)
+    assert "sections/nord.png" not in files
+    with Image.open(tiles[0]) as im:
+        assert im.size[0] <= 2 and im.size[1] <= 2   # cropped, never resized
+
+
+def test_oversized_image_tile_big_png_false_falls_back_to_downsample(project_dir, monkeypatch):
+    # Same oversized-budget setup as test_oversized_image_gets_tiled, but with
+    # tile_big_png=False -- must produce the old single-sidecar downsample
+    # (_cadview.png) instead of a tile grid. This is the exact path feeding
+    # QCAD/LibreCAD, the two CADs already validated against the tiled output.
+    monkeypatch.setattr(layout_mod, "_CAD_DECODE_BUDGET", 8)  # bytes
+
+    class _Proj:
+        tile_big_png = False
+
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    dxf_path = project_dir / "Test_House.dxf"
+    warnings = write_dxf(layout, dxf_path, proj=_Proj())
+
+    assert not any("lossless" in w for w in warnings)
+    assert not list((project_dir / "sections").glob("nord_cadtile_r*_c*.png"))
+    cadview = project_dir / "sections" / "nord_cadview.png"
+    assert cadview.is_file()
+
+    doc = ezdxf.readfile(dxf_path)
+    files = {i.image_def.dxf.filename for i in doc.modelspace().query("IMAGE")}
+    assert any("nord_cadview" in f for f in files)
 
 
 def test_cli_export_dxf(project_dir):
@@ -230,6 +256,43 @@ def test_cli_export_macro(project_dir):
     res = runner.invoke(cli_main, ["export", "macro", str(toml)])
     assert res.exit_code == 0, res.output
     assert (project_dir / "Test_House.FCMacro").is_file()
+
+
+def test_cli_export_images(project_dir):
+    toml = project_dir / "Test.toml"
+    toml.write_text(
+        '[project]\nname = "Test House"\noutput_dir = "sections"\n'
+        'las_file = "fake.laz"\n',
+        encoding="utf-8",
+    )
+    (project_dir / "fake.laz").touch()
+    runner = CliRunner()
+    res = runner.invoke(cli_main, ["export", "images", str(toml)])
+    assert res.exit_code == 0, res.output
+    out_dir = project_dir / "Test_House_images"
+    assert out_dir.is_dir()
+    assert {p.name for p in out_dir.glob("*.png")} == {
+        "nord.png", "AA.png", "EG.png", "1. OG.png"
+    }
+    assert "4 image(s)" in res.output
+    # The originals are untouched -- this is a copy, not a move.
+    assert (project_dir / "sections" / "nord.png").is_file()
+
+
+def test_cli_export_images_warns_on_missing_png(project_dir):
+    (project_dir / "sections" / "nord.png").unlink()
+    toml = project_dir / "Test.toml"
+    toml.write_text(
+        '[project]\nname = "Test House"\noutput_dir = "sections"\n'
+        'las_file = "fake.laz"\n',
+        encoding="utf-8",
+    )
+    (project_dir / "fake.laz").touch()
+    runner = CliRunner()
+    res = runner.invoke(cli_main, ["export", "images", str(toml)])
+    assert res.exit_code == 0, res.output
+    assert "nord" in res.output and "not found" in res.output
+    assert "3 image(s)" in res.output
 
 
 def test_cli_export_without_sections_json(tmp_path):
