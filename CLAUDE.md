@@ -2312,6 +2312,16 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 `__version__` is set in `cloud2section/__init__.py`.
 Current: **0.34.0** (pyproject.toml carries the same version — keep in sync)
 
+## License
+
+AGPL-3.0-or-later (`LICENSE` at repo root; declared in `pyproject.toml`'s
+`[project] license` field). Chosen over plain GPL-3.0 specifically to close
+the SaaS loophole: GPL's copyleft only triggers on *distributing* the
+software, so a network service built on GPL code never has to release its
+modifications since nothing is ever distributed to end users. AGPL adds a
+clause requiring source to be offered to users interacting with a modified
+version over a network.
+
 ## Image margin
 
 Images get a proportional margin of **10%** of each axis extent on every side

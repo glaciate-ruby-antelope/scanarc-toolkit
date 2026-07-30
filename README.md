@@ -441,4 +441,4 @@ No GDAL, no rasterio, no heavy system dependencies.
 
 ## Licence
 
-MIT
+[GNU AGPL v3.0](LICENSE)
