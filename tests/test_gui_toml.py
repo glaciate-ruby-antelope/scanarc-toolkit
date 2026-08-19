@@ -26,7 +26,10 @@ def test_default_state_roundtrips(tmp_path):
 
 def test_full_project_roundtrips(tmp_path):
     state = _default_state()
-    state["project"].update(name="X", padding=0.25, transparent_background=True)
+    state["project"].update(
+        name="X", padding=0.25, transparent_background=True,
+        dark_background=True, tile_big_png=True,
+    )
     state["clouds"] = [
         {"name": "lidar", "path": "cloud/scan.laz"},
         {"name": "photo", "path": "../photo.e57"},
@@ -57,6 +60,8 @@ def test_full_project_roundtrips(tmp_path):
 
     assert out["project"]["padding"] == 0.25
     assert out["project"]["transparent_background"] is True
+    assert out["project"]["dark_background"] is True
+    assert out["project"]["tile_big_png"] is True
     assert out["clouds"] == state["clouds"]
     f = out["facades"][0]
     assert (f["name"], f["p1"], f["p2"]) == ("nord", [0.0, 0.0], [10.0, 0.0])

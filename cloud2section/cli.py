@@ -508,6 +508,7 @@ def _process_vertical(
     name_to_idx: dict[str, int] | None = None,
     file_stem: str | None = None,
     transparent: bool = False,
+    dark_background: bool = False,
 ) -> dict:
     """
     Generate section image for a vertical section (facade or cut).
@@ -548,6 +549,7 @@ def _process_vertical(
             source=source,
             point_size_overrides=overrides,
             transparent=transparent,
+            dark_background=dark_background,
         )
     else:
         img, u_min_m, u_max_m, v_min_m, v_max_m = generate_xray(
@@ -559,6 +561,7 @@ def _process_vertical(
             n_voxel_layers=n_voxel_layers,
             padding_m=padding_m,
             transparent=transparent,
+            dark_background=dark_background,
         )
 
     if apply_cut_overlay and cut_point_size > 0:
@@ -566,6 +569,7 @@ def _process_vertical(
             img, cloud, origin, u_hat, v_hat, n_hat,
             u_min_m, v_min_m, cell_size,
             cut_half_width=0.05, point_size=cut_point_size,
+            dark_background=dark_background,
         )
 
     png_path = output_dir / f"{file_stem or name}.png"
@@ -626,6 +630,7 @@ def _process_plan(
     name_to_idx: dict[str, int] | None = None,
     file_stem: str | None = None,
     transparent: bool = False,
+    dark_background: bool = False,
 ) -> dict:
     """
     Generate section image for a horizontal plan section.
@@ -660,6 +665,7 @@ def _process_plan(
             source=source,
             point_size_overrides=overrides,
             transparent=transparent,
+            dark_background=dark_background,
         )
     else:
         img, u_min, u_max, v_min, v_max = generate_xray(
@@ -671,6 +677,7 @@ def _process_plan(
             n_voxel_layers=n_voxel_layers,
             padding_m=padding_m,
             transparent=transparent,
+            dark_background=dark_background,
         )
 
     png_path = output_dir / f"{file_stem or plan.name}.png"
@@ -825,6 +832,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
                 cloud_point_sizes = sec.cloud_point_sizes,
                 file_stem      = _numbered_stem(sec_type, sec.name),
                 transparent    = proj.transparent_background,
+                dark_background = proj.dark_background,
             )
             if sec_type == "section":
                 kw["apply_cut_overlay"] = True
@@ -849,6 +857,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
             clouds         = plan.clouds,
             file_stem      = _numbered_stem("plan", plan.name),
             transparent    = proj.transparent_background,
+            dark_background = proj.dark_background,
         ), plan.name))
 
     # ── Resolve worker count ──────────────────────────────────────────────────

@@ -426,12 +426,15 @@ def compute_layout(meta: dict) -> Layout:
 # colour mode/bytes-per-pixel, so a greyscale render can sail past the byte
 # budget while still exceeding this one). See `_decoded_bytes`.
 #
-# An oversized render used to be handled by downsampling it into a single
-# shared `<stem>_cadview.png` sidecar (LANCZOS-resized) — genuinely lossy: a
-# facade traced at survey resolution lost that resolution the moment it
-# crossed either budget. **Default (project `tile_big_png = true`, the
-# common case): lossless tiling.** `compute_image_tiles` crops the
-# full-resolution PNG (by pixel index, never resampled) into a grid of
+# An oversized render is handled one of two ways. **Default (project
+# `tile_big_png = false`, off): downsample it into a single shared
+# `<stem>_cadview.png` sidecar** (LANCZOS-resized, `_downsample_whole_tile`)
+# — genuinely lossy: a facade traced at survey resolution loses that
+# resolution the moment it crosses either budget — but it stays one object,
+# faster to drag around a CAD viewport than many small ones. **Opt in
+# (`tile_big_png = true`, GUI: Project settings > Settings tab, "Create
+# tiles for PNG" checkbox): lossless tiling.** `compute_image_tiles` crops
+# the full-resolution PNG (by pixel index, never resampled) into a grid of
 # fixed 5x5 m real-world tiles and returns one placement per tile — a
 # predictable, human-meaningful grid, not one sized to just clear the
 # budget — each comfortably under both budgets at any cell_size in the
@@ -442,16 +445,15 @@ def compute_layout(meta: dict) -> Layout:
 # Real-world confirmed (user report): tiled PNGs display correctly and at
 # full resolution in FreeCAD, QCAD and LibreCAD; the one accepted tradeoff
 # is that dragging many small image objects around a CAD viewport is
-# noticeably slower than dragging one big one.
+# noticeably slower than dragging one big one — exactly why tiling is opt-in
+# rather than the default.
 #
-# **`tile_big_png = false` restores the old single-image LANCZOS-downsampled
-# `<stem>_cadview.png` sidecar** (`_downsample_whole_tile`) for projects that
-# prefer the old fewer-objects/faster-to-drag/lower-resolution tradeoff —
-# GUI: Project settings > Settings tab, "Tile big PNG" checkbox (checked by
-# default). Both modes share the same oversized-detection budgets and the
-# same `ImageTile`-shaped return value, so every consumer (macro/DXF/IFC)
-# needs zero branching of its own — `compute_image_tiles`'s own `tile`
-# argument is the single choke point.
+# Both modes share the same oversized-detection budgets and the same
+# `ImageTile`-shaped return value, so every consumer (macro/DXF/IFC) needs
+# zero branching of its own — `compute_image_tiles`'s own `tile` argument
+# (default `True` at the function level — only the project-level fallback in
+# each exporter defaults to `False`, matching `tile_big_png`) is the single
+# choke point.
 _CAD_DECODE_BUDGET = 96 * 1024 * 1024
 _CAD_TEXTURE_PIXEL_BUDGET = 8000 * 8000
 _CAD_TILE_SIZE_MM = 5000.0
@@ -561,8 +563,8 @@ def compute_image_tiles(img: ImagePlacement, warnings: list[str],
     DXF/IFC, which are one-shot snapshots).
 
     Otherwise, with `tile=True` (the project's `tile_big_png` setting,
-    default on): crops the source into a grid of `_CAD_TILE_SIZE_MM` (5 m)
-    real-world tiles -- lossless (pixel-index crops via PIL, never
+    opt-in, default off): crops the source into a grid of
+    `_CAD_TILE_SIZE_MM` (5 m) real-world tiles -- lossless (pixel-index crops via PIL, never
     resampled) -- writing `<stem>_cadtile_r{row}_c{col}.png` sidecars next to
     the source (mtime-cached). A tile that still exceeds a budget at the
     fixed 5 m size (only reachable with an unusually fine manual cell_size)

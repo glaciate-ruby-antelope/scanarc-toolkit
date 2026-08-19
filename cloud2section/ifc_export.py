@@ -244,7 +244,7 @@ def write_ifc(layout: Layout, ifc_path: Path, proj=None) -> list[str]:
     origin_n = getattr(proj, "origin_n", None) if proj else None
     origin_elevation = getattr(proj, "origin_elevation", None) if proj else None
     north_deg = float(getattr(proj, "north_deg", 0.0) or 0.0) if proj else 0.0
-    tile_big_png = bool(getattr(proj, "tile_big_png", True)) if proj else True
+    tile_big_png = bool(getattr(proj, "tile_big_png", False)) if proj else False
     if (any(v is not None for v in (origin_e, origin_n, origin_elevation))
             or north_deg % 360.0 != 0.0):
         _georeference(f, site, origin_e, origin_n, origin_elevation, north_deg)

@@ -10,8 +10,10 @@ output_dir  = "output"            # relative to this TOML file (default: "output
 cell_size   = 0.005               # metres per pixel, default 5 mm
 slab_depth  = 0.30                # metres, default 30 cm (facades/sections only)
 n_voxel_layers = 64               # accumulation depth resolution
-# transparent_background = true   # PNG alpha instead of white/opaque (dark-mode CAD viewing)
-# tile_big_png  = false            # default true: lossless 5x5m CAD tiling for oversized renders;
+# transparent_background = true   # PNG alpha instead of opaque background
+# dark_background = true          # light ink on dark paper instead of dark ink on light paper;
+                                    # combines with transparent_background (see projection.py)
+# tile_big_png  = true             # default false: lossless 5x5m CAD tiling for oversized renders;
                                     # false = old single-image LANCZOS-downsampled sidecar
 
 # Optional: TechDraw print page per element (see freecad_macro.py). Omit
@@ -182,8 +184,9 @@ class Project:
     render_mode:    str = "xray"   # project-level default: "xray" or "surface"
     point_size:     int = 1        # project-level default pixels per point
     padding:        float = 0.0    # extra absolute margin (m); on top of the 10% proportional margin
-    transparent_background: bool = False   # PNG alpha instead of white/opaque (dark-mode CAD viewing)
-    tile_big_png:    bool = True   # lossless 5x5m CAD tiling for oversized renders (off = old single-image LANCZOS downsample)
+    transparent_background: bool = False   # PNG alpha instead of opaque background
+    dark_background: bool = False  # light ink on dark paper instead of dark ink on light paper
+    tile_big_png:    bool = False  # lossless 5x5m CAD tiling for oversized renders (off = old single-image LANCZOS downsample)
     page_template:   Optional[Path] = None   # SVG TechDraw title-block template, resolved absolute
     project_code:    str = ""              # 3-letter code; short Building BIM object label
     project_street:  str = ""
@@ -493,7 +496,8 @@ def load_project(toml_path: Path) -> Project:
         point_size=int(proj.get("point_size", 1)),
         padding=float(proj.get("padding", 0.0)),
         transparent_background=bool(proj.get("transparent_background", False)),
-        tile_big_png=bool(proj.get("tile_big_png", True)),
+        dark_background=bool(proj.get("dark_background", False)),
+        tile_big_png=bool(proj.get("tile_big_png", False)),
         page_template=(
             bundled_template_path() if proj.get("page_template") == BUILTIN_TEMPLATE_SENTINEL
             else (base / proj["page_template"]).resolve() if proj.get("page_template")

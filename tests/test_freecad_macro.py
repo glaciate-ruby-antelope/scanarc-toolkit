@@ -97,7 +97,8 @@ def test_oversized_image_gets_tiled(project_dir, monkeypatch):
     # covers ~3x2.67 m, so a fixed 5 m tile is ~2x2 px -> a 2x2 tile grid.
     monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 8)  # px
     out = project_dir / "out.FCMacro"
-    warnings = generate_macro(project_dir / "sections" / "sections.json", out)
+    proj = _fake_proj(tile_big_png=True)
+    warnings = generate_macro(project_dir / "sections" / "sections.json", out, proj=proj)
     assert any("nord" in w and "lossless" in w for w in warnings)
 
     tiles = sorted((project_dir / "sections").glob("nord_cadtile_r*_c*.png"))
@@ -125,7 +126,8 @@ def test_oversized_by_bytes_alone_gets_tiled(project_dir, monkeypatch):
     decoded bytes) -- the two checks are additive, not either/or."""
     monkeypatch.setattr(layout_mod, "_CAD_DECODE_BUDGET", 8)  # bytes
     out = project_dir / "out.FCMacro"
-    warnings = generate_macro(project_dir / "sections" / "sections.json", out)
+    proj = _fake_proj(tile_big_png=True)
+    warnings = generate_macro(project_dir / "sections" / "sections.json", out, proj=proj)
     assert any("nord" in w and "lossless" in w for w in warnings)
     assert (project_dir / "sections" / "nord_cadtile_r0_c0.png").is_file()
 
@@ -133,11 +135,12 @@ def test_oversized_by_bytes_alone_gets_tiled(project_dir, monkeypatch):
 def test_sidecar_reused_when_fresh(project_dir, monkeypatch):
     monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 8)
     out = project_dir / "out.FCMacro"
-    generate_macro(project_dir / "sections" / "sections.json", out)
+    proj = _fake_proj(tile_big_png=True)
+    generate_macro(project_dir / "sections" / "sections.json", out, proj=proj)
     sidecar = project_dir / "sections" / "nord_cadtile_r0_c0.png"
     mtime_1 = sidecar.stat().st_mtime
 
-    generate_macro(project_dir / "sections" / "sections.json", out)
+    generate_macro(project_dir / "sections" / "sections.json", out, proj=proj)
     assert sidecar.stat().st_mtime == mtime_1        # not rewritten, still fresh
 
 

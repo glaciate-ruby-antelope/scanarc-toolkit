@@ -13,3 +13,6 @@ __pycache__/
 
 # Background-render shadow snapshots (GUI render queue)
 .*.autogen.toml
+
+# Local Claude Code settings (machine-specific paths/permissions)
+.claude/settings.local.json

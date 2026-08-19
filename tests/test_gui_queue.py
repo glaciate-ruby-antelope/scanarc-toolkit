@@ -515,6 +515,17 @@ def test_settings_save_transparent_bg_change_enqueues_everything(win):
     assert win._dirty is True
 
 
+def test_settings_save_dark_bg_change_enqueues_everything(win):
+    win._state["project"]["dark_background"] = False
+    win._settings_dlg.refresh(win._state)
+    win._bg_dirty.clear()
+    win._settings_dlg._dark_bg_cb.setChecked(True)
+    win._settings_dlg._on_save()
+    assert win._state["project"]["dark_background"] is True
+    assert win._bg_dirty == {"nord", "sud"}
+    assert win._dirty is True
+
+
 def test_settings_save_tile_big_png_change_does_not_enqueue(win):
     """tile_big_png only affects export-time tiling, not rendered pixels --
     unlike cell size/transparent background, toggling it must not touch the

@@ -332,68 +332,88 @@ size column is hidden while the element's render mode is xray
 whole group hides when neither column has anything to show. Unchecking a
 cloud disables (greys) its point-size field without clearing a stored value.
 
-### Transparent PNGs for dark-mode CAD viewing (`transparent_background`, v0.27.0; GUI control v0.28.0; moved + renamed + default-on v0.34.0)
+### Ink/paper: transparent + dark-background PNGs (`transparent_background` v0.27.0; `dark_background` v0.35.0)
 
-`[project] transparent_background = true` (project-level only, no
-per-element override — same category as `padding`) makes every render carry
-a genuine alpha channel instead of an opaque white/colour background — for
-viewing in a CAD application's dark theme, where an opaque white PNG shows
-up as a stark white box. TOML-level default stays `false` (an old/CLI-created
-project without the key keeps opaque PNGs, unaffected by this feature at
-all); **a brand-new GUI project defaults it to `true`** (`gui._default_state()`
-— same divergence-by-design as `page_template`'s built-in-template default).
-**GUI**: a "Generate transparent PNG" checkbox (renamed from "Transparent
-background") on **Project settings' Settings tab** (`gui.py`'s
-`ProjectSettingsDialog._transparent_bg_cb` — moved off the Clouds panel in
-v0.34.0, alongside Cell size and the new Tile big PNG option below; see
-"Project settings dialog" further down). Like every other field on this
-dialog it's staged in `_pending` and only takes effect on Save — `_on_save`
-compares old vs. new `transparent_background` (and `cell_size`) and enqueues
-every element for background re-render only when either actually changed,
-since every already-rendered PNG was produced with the old background mode
-(before v0.34.0 this checkbox lived in the Clouds panel and applied live,
-instantly, with no Cancel).
+Two independent project-level booleans (no per-element override — same
+category as `padding`), combining into an **ink/paper** model every
+renderer shares:
+
+- **`transparent_background`**: opaque background (paper colour) vs. a real
+  alpha channel, for viewing in a CAD application's dark theme where an
+  opaque background would otherwise show as a stark box.
+- **`dark_background`** (v0.35.0): which colour is ink and which is paper.
+  `False` (default): dark ink (black) on light paper (white) — the
+  light-background convention. `True`: light ink (white) on dark paper
+  (black) — for a dark canvas.
+
+Both TOML-level defaults stay `false` (an old/CLI-created project without
+either key keeps the original opaque, light-background renders, unaffected
+by either feature); **a brand-new GUI project defaults `transparent_background`
+to `true`, `dark_background` stays `false`** (`gui._default_state()` — a
+deliberate divergence-by-design for `transparent_background` only, same
+category as `page_template`'s built-in-template default; `dark_background`
+has no such divergence anywhere).
+
+**GUI**: "Generate transparent PNG" and "Generate PNG for dark background"
+checkboxes on **Project settings' Settings tab** (`gui.py`'s
+`ProjectSettingsDialog._transparent_bg_cb`/`_dark_bg_cb`; see "Project
+settings dialog" further down). Like every other field on this dialog both
+are staged in `_pending` and only take effect on Save — `_on_save` compares
+old vs. new `cell_size`/`transparent_background`/`dark_background` and
+enqueues every element for background re-render when any of the three
+actually changed, since every already-rendered PNG was produced with the
+old pixel values.
 
 **No blending/anti-aliasing anywhere in this rasterizer** was the key fact
-that made this safe to add: every render is a hard per-pixel choice (xray:
-one continuous density value per pixel; surface: one winner point or nothing,
-`np.where`) — never a compositing result blended against an assumed white
-canvas. So converting to alpha is a lossless reinterpretation of the same
-data, not an approximation; there is no "antialiased edge fringe" failure
-mode to worry about.
+that made both features safe to add: every render is a hard per-pixel
+choice (xray: one continuous density value per pixel; surface: one winner
+point or nothing, `np.where`) — never a compositing result blended against
+an assumed background. So converting to alpha, or swapping ink/paper, is a
+lossless reinterpretation of the same data, not an approximation; there is
+no "antialiased edge fringe" failure mode to worry about.
 
-- **`generate_xray(..., transparent=True)`** → mode `'LA'`. The same density
-  value normally inverted into greyscale lightness becomes the alpha channel
-  instead (dense=opaque, empty=alpha 0) — but the ink is **white** (`L=255`),
-  not black. This is not arbitrary: the only reason to want a transparent
-  render is dark-mode viewing, and black ink at alpha=density would
-  composite as black-on-dark exactly where it's densest — invisible. Opaque
-  (`transparent=False`) renders keep the original black-ink/white-background
-  convention, for light-background/print viewing.
-- **`generate_surface(..., transparent=True)`** → mode `'RGBA'`. Real
-  captured point colours are untouched (nothing to "invert" here — a photo's
-  colour is correct on any background); only the "still empty" fallback
-  (previously painted white) becomes alpha=0. Hard mask, zero fringe, same
-  reasoning as above.
-- **`overlay_section_cut`** mirrors the same white-on-transparent /
-  black-on-opaque split (a `mode → colour` lookup table), so the bold cut
-  mark stays visible against either background instead of vanishing into a
-  dark canvas.
+- **`generate_xray(..., transparent, dark_background)`**: `ink, paper =
+  (255, 0) if dark_background else (0, 255)`. Opaque (`transparent=False`,
+  mode `'L'`) tone-maps between paper (density 0) and ink (density 1):
+  `paper + (ink - paper) * acc_norm` — reduces to the historical
+  `(1 - acc_norm) * 255` when light. Transparent (mode `'LA'`) bakes a flat
+  `ink` fill into every pixel's grey channel and carries density as alpha
+  only — there's no "paper" there, since empty is fully transparent either
+  way; whichever ink colour was chosen must match the background the render
+  targets, or it's invisible exactly where it's densest.
+- **`generate_surface(..., transparent, dark_background)`** → mode `'RGB'`
+  or `'RGBA'`. Real captured point colours are never altered (nothing to
+  "invert" here — a photo's colour is correct on any background);
+  `dark_background` only picks the opaque case's empty-pixel fallback
+  colour (black vs. white). Transparent mode is unaffected by
+  `dark_background` entirely — an empty pixel there is alpha=0 either way.
+- **`overlay_section_cut(..., dark_background)`** — the mark's ink colour
+  follows `dark_background` directly, **not** `img.mode` (a transparent
+  render's own ink is no longer always white), so the bold cut mark stays
+  visible against whichever background the base render targets.
 - **`freecad_macro.py`/`dxf_export.py`'s `_decoded_bytes()`** (the CAD
   byte-decode budget, see "Exports" below) needed a real `"LA": 2` bytes/px
   case — before this it fell into the generic 4-bytes/px bucket, which is
   *safe* (over-conservative) but wrong, since `LA` is genuinely 2 bytes/px
   like a mode-correct estimate should be.
 
-**A single white-ink render works on either background, via FreeCAD's own
-Shape Appearance colour** — confirmed empirically: `Image::ImagePlane`'s
-texture is modulated by the object's Diffuse/Ambient/Specular/Emissive
-colour (a GL_MODULATE-style multiply against the PNG's RGB, alpha
-untouched), so setting those to black re-tints a white-ink image to black
-live, no re-render needed. This is exactly what `ScanArcLightDark` (below)
-automates — the reason `transparent_background` only ever needs to bake in
-**one** ink colour (white) rather than generating both light and dark
-variants per element.
+**A transparent render's baked-in ink still works on either FreeCAD theme
+live, via Shape Appearance colour** — confirmed empirically:
+`Image::ImagePlane`'s texture is modulated by the object's
+Diffuse/Ambient/Specular/Emissive colour (a GL_MODULATE-style multiply
+against the PNG's RGB, alpha untouched), so setting those to black or white
+re-tints the image regardless of which ink it baked in, live, no re-render
+needed. This is exactly what `ScanArcLightDark` (below) automates — inside
+FreeCAD, `dark_background` at render time doesn't even matter, since the
+live re-tint overrides whatever ink was baked in. `dark_background` matters
+for the cases that macro can't reach: a DXF/IFC export opened in another
+CAD (QCAD, LibreCAD, ArchiCAD, …) has no equivalent live re-tint, so the
+right ink has to be baked in at render time; likewise an **opaque**
+dark-background render (`transparent_background=false,
+dark_background=true`) has a real black fill, not a modulatable alpha
+channel, so `ScanArcLightDark`'s `_is_tintable_image` gate
+(`hasAlphaChannel() and allGray()`) correctly leaves it alone — an opaque
+image can't be rescued by colour modulation.
 
 ## Bundled ScanArc FreeCAD utility macros (v0.27.0; install UI removed v0.29.0)
 
@@ -433,9 +453,8 @@ no longer looks frozen on big documents:
   the genuinely-invalid-shape skip that points at Part > Check geometry —
   a real project's report showed four such leftovers and read as data loss
   when nothing was actually lost. **Draft::Text export sizing (v0.31.0,
-  re-applied after an earlier revert — see "Known issues" for the full
-  history).** The legacy DXF exporter reads a text's height off
-  `ViewObject.FontSize` alone (multi-line offset = `FontSize × 1.2`),
+  re-applied after an earlier revert).** The legacy DXF exporter reads a
+  text's height off `ViewObject.FontSize` alone (multi-line offset = `FontSize × 1.2`),
   ignoring `ScaleMultiplier` — so annotation-scale-convention texts
   (FontSize = print em ≈ 1.75–3.5 mm, ScaleMultiplier = scale denominator)
   would land ~1–3 mm tall in the DXF with multi-line content visually
@@ -808,8 +827,9 @@ Three emitters consume a `Layout`:
   deliberate, reviewed macro-template/layout change — never to make a
   refactor pass.
 - **CAD tiling (v0.33.0, `layout.compute_image_tiles`, shared by all three
-  exporters below; user-toggleable via `tile_big_png` since v0.34.0) —
-  the default replacement for an older lossy single-sidecar downsample.**
+  exporters below; user-toggleable via `tile_big_png` since v0.34.0, renamed
+  "Create tiles for PNG" and opt-in default-off since v0.35.0) — a lossless
+  alternative to the default lossy single-sidecar downsample.**
   Two independent CAD-compatibility ceilings apply to every rendered PNG: a
   decoded-byte allocation ceiling (`_CAD_DECODE_BUDGET` = 96 MB — Qt-based
   CADs, QCAD/LibreCAD, silently refuse a raster image past this; verified
@@ -829,7 +849,7 @@ Three emitters consume a `Layout`:
   facade over roughly 10–40 m at typical 2–5 mm/px cell sizes already
   crosses one of these budgets).
 
-  **Replaced by lossless tiling as the default (`tile_big_png = true`):**
+  **Opt in to lossless tiling with `tile_big_png = true`:**
   `compute_image_tiles` crops the full-resolution PNG (by pixel index, never
   resampled) into a grid of **fixed `_CAD_TILE_SIZE_MM` = 5×5 m real-world
   tiles** — a predictable, human-meaningful grid deliberately **not** sized
@@ -854,23 +874,27 @@ Three emitters consume a `Layout`:
   correctly at full resolution in FreeCAD, QCAD **and** LibreCAD. The one
   accepted tradeoff is that dragging many small `Image::ImagePlane`/IMAGE/
   quad objects around a CAD viewport is noticeably slower than dragging one
-  big one — which is exactly why the feature is a **toggle, not a forced
-  replacement**: `[project] tile_big_png = false` (default `true`, project-
-  level only, GUI: Project settings > Settings tab "Tile big PNG" checkbox)
-  restores `_downsample_whole_tile`, the old single-sidecar LANCZOS
-  downsample, for projects that prefer fewer/faster-to-drag objects over
-  full resolution. `compute_image_tiles(img, warnings, tile=...)`'s `tile`
-  argument is the single choke point every exporter reads
-  `proj.tile_big_png` through (`getattr(proj, "tile_big_png", True)`, so
-  `proj=None` keeps the tiling default) — no branching needed anywhere else,
-  since both modes return the identical `list[ImageTile]` shape. Toggling
-  the setting sweeps the *other* mode's sidecar(s) (`_sweep_stale_tiles`/
+  big one — which is exactly why the feature is **opt-in, not the
+  default**: `[project] tile_big_png = true` (default `false`, project-
+  level only, GUI: Project settings > Settings tab "Create tiles for PNG"
+  checkbox — renamed from "Tile big PNG" and flipped from default-on to
+  default-off in v0.35.0, by user decision, in favour of fewer/faster-to-
+  drag objects as the out-of-the-box behaviour) opts an oversized render
+  into `compute_image_tiles`'s lossless tile grid instead of
+  `_downsample_whole_tile`'s single-sidecar LANCZOS downsample.
+  `compute_image_tiles(img, warnings, tile=...)`'s own `tile` argument
+  still defaults `True` at the function level (unit tests exercise it
+  directly) — only the **project-level fallback** in each exporter defaults
+  to `False`: `getattr(proj, "tile_big_png", False)`, so `proj=None` keeps
+  the (lossy-downsample) default — no branching needed anywhere else, since
+  both modes return the identical `list[ImageTile]` shape. Toggling the
+  setting sweeps the *other* mode's sidecar(s) (`_sweep_stale_tiles`/
   `_sweep_stale_cadview`), so switching back and forth never leaves both
-  kinds of sidecar on disk at once. Unlike `cell_size`/`transparent_background`,
-  toggling `tile_big_png` needs **no re-render** — it only changes how an
-  already-rendered PNG is referenced at export time, so `ProjectSettingsDialog`
-  (see further down) doesn't enqueue anything for it, just marks the project
-  dirty.
+  kinds of sidecar on disk at once. Unlike `cell_size`/`transparent_background`/
+  `dark_background`, toggling `tile_big_png` needs **no re-render** — it
+  only changes how an already-rendered PNG is referenced at export time, so
+  `ProjectSettingsDialog` (see further down) doesn't enqueue anything for
+  it, just marks the project dirty.
 
   **`_sweep_stale_tiles` keeps the grid on disk matching the current
   render.** A re-render under the same name can change how many tiles an
@@ -1081,13 +1105,14 @@ window — `Save` merges `_pending` into main state and marks dirty; `Cancel`
 tabs **Project**, **Owner**, **Site** (LV95 origin E/N, elevation m ü. M.,
 north degrees — see "Georeference" below), **Drawing** (drawn by, date, type
 of plan, scale, template SVG), **Settings** (v0.34.0 — Cell size, Generate
-transparent PNG, Tile big PNG; moved here from the Clouds panel, where they
-used to apply live/instantly with no Cancel — see their own sections above).
+transparent PNG, Create tiles for PNG; moved here from the Clouds panel,
+where they used to apply live/instantly with no Cancel — see their own
+sections above; Generate PNG for dark background added v0.35.0).
 `_on_save` specifically compares old vs. new `cell_size`/
-`transparent_background` and enqueues every element for background
-re-render only when either actually changed (mirrors the pre-move live
-handlers' behavior, just deferred to Save); `tile_big_png` never triggers a
-re-render (export-time-only setting). The Cell size combo is the one
+`transparent_background`/`dark_background` and enqueues every element for
+background re-render only when any of the three actually changed (mirrors
+the pre-move live handlers' behavior, just deferred to Save); `tile_big_png`
+never triggers a re-render (export-time-only setting). The Cell size combo is the one
 exception to the "sync back into `_pending` on refresh" rule every other
 field follows — see its own note in `ProjectSettingsDialog.refresh()` (it
 only ever displays the *closest* preset, so writing that back would
@@ -2126,24 +2151,26 @@ a "⚙" re-link button + a "−" remove button. Below: **Add point cloud** and
 preview). Loading/preview/error status goes to the status bar, not an
 in-panel label.
 
-**Cell size / transparent PNG / tile big PNG (Project settings > Settings
-tab, v0.34.0 — moved off the Clouds panel, staged like every other field on
-that dialog).** The "Cell size:" combo (`CELL_SIZE_OPTIONS_MM = (2, 3, 4,
-5)`) edits the project-wide `cell_size` (metres) — a resolution/speed/weight
-trade-off: coarser means fewer pixels per image (faster render, smaller
-PNGs, lighter FreeCAD decode footprint — see the CAD tiling/decode-budget
-notes under "Exports"). It displays the **closest** of the 4 presets to the
-stored value but (uniquely among this dialog's fields) does **not** sync
-that displayed value back into `_pending` — never silently rewriting a
-legacy/hand-edited non-preset value merely by opening the dialog. On Save,
-if Cell size (or "Generate transparent PNG") actually changed, **every**
+**Cell size / transparent PNG / dark background PNG / create tiles for PNG
+(Project settings > Settings tab, v0.34.0 — moved off the Clouds panel,
+staged like every other field on that dialog; "Generate PNG for dark
+background" added v0.35.0).** The "Cell size:" combo
+(`CELL_SIZE_OPTIONS_MM = (2, 3, 4, 5)`) edits the project-wide `cell_size`
+(metres) — a resolution/speed/weight trade-off: coarser means fewer pixels
+per image (faster render, smaller PNGs, lighter FreeCAD decode footprint —
+see the CAD tiling/decode-budget notes under "Exports"). It displays the
+**closest** of the 4 presets to the stored value but (uniquely among this
+dialog's fields) does **not** sync that displayed value back into
+`_pending` — never silently rewriting a legacy/hand-edited non-preset value
+merely by opening the dialog. On Save, if Cell size, "Generate transparent
+PNG" or "Generate PNG for dark background" actually changed, **every**
 element name is enqueued for background re-render (the same "enqueue
 everything" treatment the old live Clouds-panel controls gave them, since a
-resolution/background-mode change invalidates every already-rendered PNG) —
-"Tile big PNG" needs no re-render at all (export-time-only setting).
-Re-running the macro afterward syncs an already-open FreeCAD document for
-free — `_upsert_plane` updates `ImageFile`/`XSize`/`YSize` on the existing
-`ImagePlane` rather than creating a new one.
+resolution/ink/paper change invalidates every already-rendered PNG) —
+"Create tiles for PNG" needs no re-render at all (export-time-only
+setting). Re-running the macro afterward syncs an already-open FreeCAD
+document for free — `_upsert_plane` updates `ImageFile`/`XSize`/`YSize` on
+the existing `ImagePlane` rather than creating a new one.
 
 **Re-linking a missing cloud.** A missing cloud's row shows in red. The ⚙
 button opens a file picker and repoints that cloud's `path` without changing
@@ -2310,7 +2337,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.34.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.35.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 
@@ -2488,31 +2515,6 @@ auto-append `.toml`. The last-used folder is remembered across sessions via
 
 ## Known issues / future work
 
-- **RESOLVED: multi-line Draft::Text DXF export overlapped its lines**
-  (origin annotation E/N/altitude, section letter tags). Root cause: the
-  legacy DXF exporter (`importDXF.export()`, used by
-  `ScanArcExportDXF.FCMacro`) reads a Draft::Text's height off
-  `ViewObject.FontSize` alone, ignoring `ScaleMultiplier` — so
-  annotation-scale-convention texts (FontSize = print em ≈ 1.75–3.5 mm,
-  ScaleMultiplier = scale denominator) landed ~1–3 mm tall with multi-line
-  content visually overlapped. Fixed (2026-07-16, user decision) via
-  `ScanArcExportDXF.FCMacro`'s `_true_size_texts` context manager: for the
-  duration of each element's `importDXF.export()` call, every exported
-  Draft::Text's `FontSize` is temporarily multiplied by its own
-  `ScaleMultiplier` (≈140 mm glyphs / 210 mm line gaps at 1:100) —
-  objectively correct model-space text, restored immediately after export.
-  **Accepted trade-off**: FreeCAD's own DXF *importer* re-seeds a
-  re-imported text's `ScaleMultiplier` from the importing session's own
-  annotation-scale preference, so re-importing this export back into an
-  annotation-scaled FreeCAD session shows the text oversized (~19 m tall).
-  This was tried once before (v0.30.0 era) and reverted for exactly that
-  reason; re-applied now because the user's actual target for this export
-  is mainstream CAD software (ArchiCAD, Vectorworks, SEMA, AutoCAD), not a
-  FreeCAD round-trip — a wrong-in-FreeCAD/correct-elsewhere result is
-  explicitly preferred over the reverse. If FreeCAD re-import correctness
-  is ever needed again, revisit "target: FreeCAD re-import / other CAD" as
-  an export-time choice rather than re-reverting this.
-
 - **FreeCAD cursor offset (resolved by design)**: all images are flat on the
   XY plane; the top working plane is always active. No per-section proxy,
   no cursor offset issue.
@@ -2522,16 +2524,8 @@ auto-append `.toml`. The last-used folder is remembered across sessions via
   their placement — only the cloud read is unoptimised).
 - Intensity channel not yet used as alternative X-ray accumulation source
 - `flip_y` option not yet implemented (may be needed for some FreeCAD versions)
-- North orientation + altitude of the local zero: implemented in v0.23.0 —
-  see "Georeference: LV95 origin, elevation, north orientation". Still open
-  from the original design: labelling the macro's `Z0 Level` line with the
-  absolute altitude and absolute-height annotation on sections/facades.
-
-## Facade depth (w_back) migration note
-
-Old GUI versions (before 0.3.0) incorrectly wrote `w_back` for facades when
-the user body-dragged them on the canvas, limiting render depth to a small
-value instead of the intended ∞. The GUI strips `w_back` from facades when
-loading TOML (`strip_w_back=True`), so re-saving the project removes stale
-values. Explicit `w_back` for facades can still be set via the props form —
-it will be written to TOML and honoured by the CLI.
+- North orientation: implemented in v0.23.0 — see "Georeference: LV95
+  origin, elevation, north orientation". Z0 Level line altitude labelling:
+  implemented in v0.31.0 — see "Origin/altitude annotations". Still open:
+  per-element absolute-height annotation on individual sections/facades
+  (only the shared Z0 Level line and each plan's origin text carry it today).

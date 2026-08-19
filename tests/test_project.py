@@ -60,6 +60,32 @@ def test_transparent_background_parses_true(tmp_path):
     assert proj.transparent_background is True
 
 
+def test_dark_background_defaults_false(tmp_path):
+    _touch_cloud(tmp_path)
+    proj = load_project(_write(tmp_path, BASIC))
+    assert proj.dark_background is False
+
+
+def test_dark_background_parses_true(tmp_path):
+    _touch_cloud(tmp_path)
+    body = BASIC.replace('name = "Test"', 'name = "Test"\ndark_background = true')
+    proj = load_project(_write(tmp_path, body))
+    assert proj.dark_background is True
+
+
+def test_tile_big_png_defaults_false(tmp_path):
+    _touch_cloud(tmp_path)
+    proj = load_project(_write(tmp_path, BASIC))
+    assert proj.tile_big_png is False
+
+
+def test_tile_big_png_parses_true(tmp_path):
+    _touch_cloud(tmp_path)
+    body = BASIC.replace('name = "Test"', 'name = "Test"\ntile_big_png = true')
+    proj = load_project(_write(tmp_path, body))
+    assert proj.tile_big_png is True
+
+
 def test_load_basic_project(tmp_path):
     _touch_cloud(tmp_path)
     proj = load_project(_write(tmp_path, BASIC))

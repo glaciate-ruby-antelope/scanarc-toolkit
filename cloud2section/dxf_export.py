@@ -168,7 +168,7 @@ def write_dxf(layout: Layout, dxf_path: Path, proj=None) -> list[str]:
     origin_lines = origin_text_lines(proj) if proj is not None else []
     z0_text = z0_altitude_text(proj) if proj is not None else None
     text_h = _text_height(proj)
-    tile_big_png = bool(getattr(proj, "tile_big_png", True)) if proj is not None else True
+    tile_big_png = bool(getattr(proj, "tile_big_png", False)) if proj is not None else False
 
     layers = _layer_names(layout)
     for lname in layers.values():
@@ -212,7 +212,7 @@ def write_dxf_split(layout: Layout, out_dir: Path,
     origin_lines = origin_text_lines(proj) if proj is not None else []
     z0_text = z0_altitude_text(proj) if proj is not None else None
     text_h = _text_height(proj)
-    tile_big_png = bool(getattr(proj, "tile_big_png", True)) if proj is not None else True
+    tile_big_png = bool(getattr(proj, "tile_big_png", False)) if proj is not None else False
 
     for el in layout.elements:
         doc = _new_doc()

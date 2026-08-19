@@ -1186,7 +1186,7 @@ def render_macro(
     if warnings is None:
         warnings = []
     page_template = str(proj.page_template) if proj and proj.page_template else None
-    tile_big_png = bool(getattr(proj, "tile_big_png", True)) if proj is not None else True
+    tile_big_png = bool(getattr(proj, "tile_big_png", False)) if proj is not None else False
 
     # Drawing numbers (100+/200+/300+) and per-element include_layout, looked
     # up by name -- ElementLayout itself carries no such flag, so this reads

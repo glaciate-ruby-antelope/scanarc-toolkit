@@ -187,7 +187,13 @@ def test_oversized_image_gets_tiled(project_dir, monkeypatch):
     # nord is 12x8 m real-world -> at 4x3 px each pixel covers ~3x2.67 m, so
     # a fixed 5 m tile is ~2x2 px -> a 2x2 tile grid (4 lossless crops).
     monkeypatch.setattr(layout_mod, "_CAD_DECODE_BUDGET", 8)  # bytes
-    dxf_path, warnings = _write(project_dir)
+
+    class _Proj:
+        tile_big_png = True
+
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    dxf_path = project_dir / "Test_House.dxf"
+    warnings = write_dxf(layout, dxf_path, proj=_Proj())
     assert any("nord" in w and "lossless" in w for w in warnings)
     tiles = sorted((project_dir / "sections").glob("nord_cadtile_r*_c*.png"))
     assert len(tiles) == 4

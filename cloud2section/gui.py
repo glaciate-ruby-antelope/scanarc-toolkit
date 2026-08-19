@@ -263,12 +263,16 @@ def _write_toml(state: dict, path: Path) -> None:
     # key, same as padding above.
     if p.get("transparent_background"):
         lines.append("transparent_background = true")
-    # Tile big PNG (Project settings > Settings, v0.34.0): default is True
-    # (opposite convention from the flag above) -- only emitted when
-    # explicitly turned OFF, so an untouched/new project (which defaults to
-    # tiling) gains no new key either.
-    if p.get("tile_big_png") is False:
-        lines.append("tile_big_png = false")
+    # Generate PNG for dark background (Project settings > Settings,
+    # v0.35.0): same opt-in convention as transparent_background above.
+    if p.get("dark_background"):
+        lines.append("dark_background = true")
+    # Create tiles for PNG (Project settings > Settings, v0.34.0, renamed +
+    # default flipped to off in v0.35.0): only emitted when explicitly
+    # turned ON, so an untouched/new project (which defaults to the old
+    # single-image downsample) gains no new key.
+    if p.get("tile_big_png"):
+        lines.append("tile_big_png = true")
     # Print-page template + title-block fields: only emitted when set
     # (File > Project settings), so untouched projects gain no new keys.
     if p.get("page_template"):
@@ -448,7 +452,8 @@ def _load_state_from_toml(path: Path) -> dict:
             "point_size":     int(proj.get("point_size", 1)),
             "padding":        float(proj.get("padding", 0.0)),
             "transparent_background": bool(proj.get("transparent_background", False)),
-            "tile_big_png":   bool(proj.get("tile_big_png", True)),
+            "dark_background": bool(proj.get("dark_background", False)),
+            "tile_big_png":   bool(proj.get("tile_big_png", False)),
             "page_template":  proj.get("page_template", ""),
             "project_code":   proj.get("project_code", ""),
             "project_street": proj.get("project_street", ""),
@@ -487,14 +492,15 @@ def _default_state() -> dict:
             "name": "", "output_dir": "sections",
             "cell_size": 0.005, "slab_depth": 0.30, "n_voxel_layers": 64,
             "render_mode": "xray", "point_size": 1, "padding": 0.0,
-            # Both default on for a brand-new GUI project (Project settings >
-            # Settings tab) -- CLI-created/hand-edited TOMLs without either
-            # key keep their own independent defaults in project.py
-            # (transparent_background: False, opt-in; tile_big_png: True,
-            # matches project.py's universal default -- there is no
-            # divergence for that one).
+            # transparent_background defaults ON for a brand-new GUI project
+            # (Project settings > Settings tab) -- a deliberate divergence
+            # from project.py's own False default, which stays untouched for
+            # CLI-created/hand-edited TOMLs without the key. dark_background
+            # and tile_big_png have no such divergence: both match
+            # project.py's universal default (False) everywhere.
             "transparent_background": True,
-            "tile_big_png": True,
+            "dark_background": False,
+            "tile_big_png": False,
             # Built-in ScanArc title-block template by default (see
             # project.BUILTIN_TEMPLATE_SENTINEL) -- a brand-new project gets
             # print pages ready to go without a trip to the Project Settings
@@ -1092,26 +1098,38 @@ class ProjectSettingsDialog(QDialog):
 
         self._transparent_bg_cb = QCheckBox("Generate transparent PNG")
         self._transparent_bg_cb.setToolTip(
-            "Render every PNG with a real alpha channel (white ink) instead "
-            "of an opaque white background, for viewing in a CAD app's dark "
-            "theme -- FreeCAD's Shape Appearance can then re-tint the white "
-            "ink to black for a light background (see the bundled "
-            "ScanArcLightDark macro). Changing this marks every "
-            "facade/section/plan for re-render."
+            "Render every PNG with a real alpha channel instead of an "
+            "opaque background. Combines with \"Generate PNG for dark "
+            "background\" below to pick the ink colour. FreeCAD's Shape "
+            "Appearance can also re-tint a transparent render's ink live "
+            "(see the bundled ScanArcLightDark macro). Changing this marks "
+            "every facade/section/plan for re-render."
         )
         self._transparent_bg_cb.toggled.connect(self._on_transparent_bg_changed)
         settings_form.addRow(self._transparent_bg_cb)
 
-        self._tile_big_png_cb = QCheckBox("Tile big PNG")
+        self._dark_bg_cb = QCheckBox("Generate PNG for dark background")
+        self._dark_bg_cb.setToolTip(
+            "Unchecked (default): dark ink on a light/white background (or, "
+            "with transparency on, dark ink with density as alpha) -- for "
+            "light-background viewing. Checked: light/white ink on a dark "
+            "background (or dark/black with transparency on) -- for a dark "
+            "CAD theme or another dark canvas, without relying on FreeCAD's "
+            "own live re-tinting. Changing this marks every "
+            "facade/section/plan for re-render."
+        )
+        self._dark_bg_cb.toggled.connect(self._on_dark_bg_changed)
+        settings_form.addRow(self._dark_bg_cb)
+
+        self._tile_big_png_cb = QCheckBox("Create tiles for PNG")
         self._tile_big_png_cb.setToolTip(
-            "An image too large for most CAD software to display is split "
-            "into several lossless 5x5 m tiles instead of one big image "
-            "(confirmed working in FreeCAD, QCAD and LibreCAD) -- full "
-            "resolution, at the cost of more objects that are somewhat "
-            "slower to drag around in the CAD viewport. Unchecked falls "
-            "back to the old behaviour: one image, downsampled (lossy) to "
-            "fit. Takes effect at the next export (DXF/IFC/macro) -- no "
-            "re-render needed."
+            "Unchecked (default): an image too large for most CAD software "
+            "to display is downsampled (lossy) into one smaller image. "
+            "Checked: it's split into several lossless 5x5 m tiles instead "
+            "-- full resolution (confirmed working in FreeCAD, QCAD and "
+            "LibreCAD), at the cost of more objects that are somewhat "
+            "slower to drag around in the CAD viewport. Takes effect at the "
+            "next export (DXF/IFC/macro) -- no re-render needed."
         )
         self._tile_big_png_cb.toggled.connect(self._on_tile_big_png_changed)
         settings_form.addRow(self._tile_big_png_cb)
@@ -1196,6 +1214,9 @@ class ProjectSettingsDialog(QDialog):
     def _on_transparent_bg_changed(self, checked: bool):
         self._pending["transparent_background"] = checked
 
+    def _on_dark_bg_changed(self, checked: bool):
+        self._pending["dark_background"] = checked
+
     def _on_tile_big_png_changed(self, checked: bool):
         self._pending["tile_big_png"] = checked
 
@@ -1226,19 +1247,24 @@ class ProjectSettingsDialog(QDialog):
         main = self.parent()
         if main is not None:
             proj = main._state.setdefault("project", {})
-            # Cell size / transparent background change what a render's
-            # pixels actually are -- every already-rendered image needs
-            # redoing when either changes (same treatment the old live
-            # Clouds-panel controls gave them). tile_big_png only affects
-            # how an export references/tiles an already-rendered PNG, so it
-            # needs no re-render, just the ordinary _mark_dirty() below.
+            # Cell size / transparent background / dark background change
+            # what a render's pixels actually are -- every already-rendered
+            # image needs redoing when any of them changes (same treatment
+            # the old live Clouds-panel controls gave them). tile_big_png
+            # only affects how an export references/tiles an already-
+            # rendered PNG, so it needs no re-render, just the ordinary
+            # _mark_dirty() below.
             old_cell = float(proj.get("cell_size", 0.005))
             old_transparent = bool(proj.get("transparent_background", False))
+            old_dark = bool(proj.get("dark_background", False))
             proj.update(self._pending)
             main._mark_dirty()
             new_cell = float(proj.get("cell_size", 0.005))
             new_transparent = bool(proj.get("transparent_background", False))
-            if abs(new_cell - old_cell) > 1e-9 or new_transparent != old_transparent:
+            new_dark = bool(proj.get("dark_background", False))
+            if (abs(new_cell - old_cell) > 1e-9
+                    or new_transparent != old_transparent
+                    or new_dark != old_dark):
                 for name in main._element_names():
                     main._bg_enqueue(name)
         self.accept()
@@ -1306,8 +1332,13 @@ class ProjectSettingsDialog(QDialog):
         self._transparent_bg_cb.blockSignals(False)
         self._pending["transparent_background"] = self._transparent_bg_cb.isChecked()
 
+        self._dark_bg_cb.blockSignals(True)
+        self._dark_bg_cb.setChecked(bool(proj.get("dark_background", False)))
+        self._dark_bg_cb.blockSignals(False)
+        self._pending["dark_background"] = self._dark_bg_cb.isChecked()
+
         self._tile_big_png_cb.blockSignals(True)
-        self._tile_big_png_cb.setChecked(bool(proj.get("tile_big_png", True)))
+        self._tile_big_png_cb.setChecked(bool(proj.get("tile_big_png", False)))
         self._tile_big_png_cb.blockSignals(False)
         self._pending["tile_big_png"] = self._tile_big_png_cb.isChecked()
 

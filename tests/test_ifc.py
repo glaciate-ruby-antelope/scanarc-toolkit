@@ -131,9 +131,13 @@ def test_ifc_oversized_image_gets_tiled_quads(project_dir, monkeypatch):
     quads were split."""
     import cloud2section.layout as layout_mod
     monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 8)  # px
+
+    class _Proj:
+        tile_big_png = True
+
     layout = load_layout(project_dir / "sections" / "sections.json")
     out = project_dir / "Test_House.ifc"
-    warnings = write_ifc(layout, out)
+    warnings = write_ifc(layout, out, proj=_Proj())
     assert any("nord" in w and "lossless" in w for w in warnings)
     f = ifcopenshell.open(out)
 

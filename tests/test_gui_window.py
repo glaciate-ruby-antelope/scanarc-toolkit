@@ -231,7 +231,8 @@ def test_settings_tab_defaults_for_new_project(app):
     dlg.refresh(_default_state())
     assert dlg._cell_size_combo.currentText() == "5 mm"
     assert dlg._transparent_bg_cb.isChecked() is True    # "Generate transparent PNG", default on
-    assert dlg._tile_big_png_cb.isChecked() is True       # "Tile big PNG", default on
+    assert dlg._dark_bg_cb.isChecked() is False           # "Generate PNG for dark background", default off
+    assert dlg._tile_big_png_cb.isChecked() is False      # "Create tiles for PNG", default off
 
 
 def test_settings_tab_cell_size_snaps_to_closest_preset_without_rewriting_pending(app):
@@ -256,11 +257,11 @@ def test_settings_tab_save_enqueues_rerender_only_on_cell_or_transparent_change(
 
     # Toggling tile_big_png alone must NOT enqueue a re-render -- it only
     # affects export-time tiling, not the rendered pixels themselves.
-    win._settings_dlg._tile_big_png_cb.setChecked(False)
+    win._settings_dlg._tile_big_png_cb.setChecked(True)
     win._bg_dirty.clear()
     win._settings_dlg._on_save()
     assert "nord" not in win._bg_dirty
-    assert win._state["project"]["tile_big_png"] is False
+    assert win._state["project"]["tile_big_png"] is True
 
     # Toggling transparent background MUST enqueue a re-render.
     win._settings_dlg.refresh(win._state)
@@ -270,12 +271,21 @@ def test_settings_tab_save_enqueues_rerender_only_on_cell_or_transparent_change(
     assert "nord" in win._bg_dirty
     assert win._state["project"]["transparent_background"] is False
 
+    # Toggling dark background MUST also enqueue a re-render -- it changes
+    # ink/paper colour, same as transparent background and cell size.
+    win._settings_dlg.refresh(win._state)
+    win._settings_dlg._dark_bg_cb.setChecked(True)
+    win._bg_dirty.clear()
+    win._settings_dlg._on_save()
+    assert "nord" in win._bg_dirty
+    assert win._state["project"]["dark_background"] is True
+
 
 def test_settings_tab_cancel_discards_pending_edits(win):
     win._settings_dlg.refresh(win._state)
-    win._settings_dlg._tile_big_png_cb.setChecked(False)
+    win._settings_dlg._tile_big_png_cb.setChecked(True)
     win._settings_dlg._on_cancel()
-    assert win._state["project"].get("tile_big_png", True) is True
+    assert win._state["project"].get("tile_big_png", False) is False
 
 
 # ── whole-window drag-and-drop ───────────────────────────────────────────────

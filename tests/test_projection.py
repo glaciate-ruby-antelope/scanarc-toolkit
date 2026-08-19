@@ -71,11 +71,37 @@ def test_xray_transparent_mode_uses_density_as_alpha():
     )
     assert img.mode == "LA"
     arr = np.asarray(img)
-    # White ink, not black: dark-mode CAD viewing is the only reason to want
-    # transparency, and black ink would vanish against a dark canvas.
-    assert (arr[..., 0] == 255).all()
+    # dark_background defaults False -> dark (black) ink, for light-
+    # background viewing; density is carried by alpha either way.
+    assert (arr[..., 0] == 0).all()
     assert arr[..., 1].max() > 0         # wall pixels are opaque...
     assert arr[..., 1].min() == 0        # ...margins are fully transparent
+
+
+def test_xray_transparent_dark_background_uses_white_ink():
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    img, *_ = generate_xray(
+        _wall_cloud(), origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0,
+        transparent=True, dark_background=True,
+    )
+    assert img.mode == "LA"
+    arr = np.asarray(img)
+    assert (arr[..., 0] == 255).all()    # white ink, legible on a dark canvas
+    assert arr[..., 1].max() > 0
+    assert arr[..., 1].min() == 0
+
+
+def test_xray_opaque_dark_background_inverts_ink_and_paper():
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    img, *_ = generate_xray(
+        _wall_cloud(), origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0, dark_background=True,
+    )
+    assert img.mode == "L"
+    arr = np.asarray(img)
+    assert arr.max() == 255              # densest wall pixels are light ink
+    assert arr.min() == 0                # empty margin is dark paper
 
 
 def test_surface_renders_rgb_and_reports_cell_size():
@@ -92,6 +118,24 @@ def test_surface_renders_rgb_and_reports_cell_size():
     # Wall colour must appear; the margin stays white.
     assert (arr == 200).all(axis=2).any()
     assert (arr == 255).all(axis=2).any()
+
+
+def test_surface_dark_background_fills_empty_pixels_black():
+    """dark_background only changes the empty-pixel fallback colour -- real
+    captured point colours are never altered (a photo's colour is correct
+    on either background)."""
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud()
+    colors = np.full((len(cloud), 3), 200, dtype=np.uint8)
+    img, *_ = generate_surface(
+        cloud, colors, origin, u_hat, v_hat, n_hat,
+        cell_size=0.01, w_min=-1.0, w_max=1.0, auto_cell=True,
+        dark_background=True,
+    )
+    assert img.mode == "RGB"
+    arr = np.asarray(img)
+    assert (arr == 200).all(axis=2).any()   # wall colour untouched
+    assert (arr == 0).all(axis=2).any()     # margin is black, not white
 
 
 def test_surface_transparent_mode_masks_empty_pixels():
@@ -293,9 +337,29 @@ def test_overlay_section_cut_stays_opaque_on_transparent_image():
         u_min, v_min, cell_size=0.05,
     )
     after = np.asarray(out)
-    assert (after[..., 0] == 255).all()          # white ink, unaffected by the mark
+    # dark_background defaults False -> both the base render and the mark
+    # use black (0) ink, unaffected by each other.
+    assert (after[..., 0] == 0).all()
     forced_opaque = (before[..., 1] < 255) & (after[..., 1] == 255)
     assert forced_opaque.any()
+
+
+def test_overlay_section_cut_uses_white_ink_on_dark_background():
+    """The mark's ink follows `dark_background`, not `img.mode` -- a
+    transparent render's own ink is no longer always white."""
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud()
+    img, u_min, _, v_min, _ = generate_xray(
+        cloud, origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0,
+        transparent=True, dark_background=True,
+    )
+    out = overlay_section_cut(
+        img, cloud, origin, u_hat, v_hat, n_hat,
+        u_min, v_min, cell_size=0.05, dark_background=True,
+    )
+    after = np.asarray(out)
+    assert (after[..., 0] == 255).all()
 
 
 def test_top_and_side_views_smoke():
