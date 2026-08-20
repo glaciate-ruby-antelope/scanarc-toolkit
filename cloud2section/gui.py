@@ -91,6 +91,26 @@ def _same_cloud_files(cached: list[str], current: list[str],
     return [_norm(r) for r in cached] == [_norm(r) for r in current]
 
 
+def _section_letter_name(index: int) -> str:
+    """0-based position -> "A - A", "B - B", ..., "Z - Z", "AA - AA", ...
+    (spreadsheet-style column letters, so the sequence never runs out).
+
+    Sections are auto-named this way by their position in the project's
+    sections list (see MainWindow._relabel_sections_metadata_only) -- the
+    literal "X - X" form is what freecad_macro._SECTION_LETTER_RE already
+    matches to tag a section's letter on every floor plan, so this is the
+    same convention users used to have to type by hand."""
+    letters = ""
+    n = index
+    while True:
+        n, rem = divmod(n, 26)
+        letters = chr(65 + rem) + letters
+        if n == 0:
+            break
+        n -= 1
+    return f"{letters} - {letters}"
+
+
 def _effective_slab(sec: dict, sec_type: str) -> tuple[float, float]:
     """Effective (w_front, w_back) for drawing a facade/section on the canvas.
 
@@ -1864,6 +1884,14 @@ class MainWindow(QMainWindow):
         geo = _settings().value("window_geometry")
         if geo is not None:
             self.restoreGeometry(geo)
+        # Restore sidebar layout (splitter sizes) -- must come after _build_ui()
+        # added all three sidebar blocks, or Qt discards the restored state.
+        h_state = _settings().value("h_split_state")
+        if h_state is not None:
+            self._h_split.restoreState(h_state)
+        side_state = _settings().value("side_split_state")
+        if side_state is not None:
+            self._side_split.restoreState(side_state)
 
     # ── menu ──────────────────────────────────────────────────────────────────
 
@@ -1997,7 +2025,7 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(4, 4, 4, 4)
         root.setSpacing(4)
 
-        h_split = QSplitter(Qt.Orientation.Horizontal)
+        self._h_split = QSplitter(Qt.Orientation.Horizontal)
 
         # ── CENTRE: tab widget with canvases (tabs at bottom) ──────────────────
         self._tabs = QTabWidget()
@@ -2019,16 +2047,23 @@ class MainWindow(QMainWindow):
         # independently resizable block (vertical splitter). Sitting on the left
         # keeps the tab bar (bottom of the canvas) visually independent of the
         # panel blocks, so their bottom edges no longer need to line up. ───────
-        side_split = QSplitter(Qt.Orientation.Vertical)
-        side_split.setMinimumWidth(320)
-        side_split.setChildrenCollapsible(False)
-        side_split.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._side_split = QSplitter(Qt.Orientation.Vertical)
+        self._side_split.setMinimumWidth(320)
+        self._side_split.setChildrenCollapsible(False)
+        self._side_split.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         # ── Clouds block ────────────────────────────────────────────────────────
         clouds_box = QGroupBox("Clouds")
         _bold_group_title(clouds_box)
-        clouds_lay = QVBoxLayout(clouds_box)
-        clouds_lay.setContentsMargins(6, 10, 6, 6)
+        clouds_box_lay = QVBoxLayout(clouds_box)
+        clouds_box_lay.setContentsMargins(6, 10, 6, 6)
+
+        # Rows can outgrow the splitter's allotted height (e.g. a project with
+        # many scan positions) -- wrap in a QScrollArea, same pattern as the
+        # Parameters block below, instead of clipping/overflowing silently.
+        clouds_inner = QWidget()
+        clouds_lay = QVBoxLayout(clouds_inner)
+        clouds_lay.setContentsMargins(0, 0, 0, 0)
         clouds_lay.setSpacing(4)
         # One row per cloud (name · point count · relink · remove), rebuilt from state.
         self._cloud_list_widget = QWidget()
@@ -2060,7 +2095,13 @@ class MainWindow(QMainWindow):
         # (v0.34.0), staged like every other project setting there.
 
         clouds_lay.addStretch(1)   # keep rows pinned to the top if given extra height
-        side_split.addWidget(clouds_box)
+
+        clouds_scroll = QScrollArea()
+        clouds_scroll.setWidgetResizable(True)
+        clouds_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        clouds_scroll.setWidget(clouds_inner)
+        clouds_box_lay.addWidget(clouds_scroll)
+        self._side_split.addWidget(clouds_box)
 
         # ── Sections block: add/delete buttons ABOVE the tree, then the tree ────
         sections_box = QGroupBox("Sections")
@@ -2102,7 +2143,7 @@ class MainWindow(QMainWindow):
         self._tree_roots: dict[str, QTreeWidgetItem] = {}
         self._build_tree_roots()
 
-        side_split.addWidget(sections_box)
+        self._side_split.addWidget(sections_box)
 
         # ── Parameters block ─────────────────────────────────────────────────
         params_box = QGroupBox("Parameters")
@@ -2134,22 +2175,22 @@ class MainWindow(QMainWindow):
         params_scroll.setWidget(self._props_stack)
         params_box_lay.addWidget(params_scroll)
 
-        side_split.addWidget(params_box)
+        self._side_split.addWidget(params_box)
 
         # Initial proportions (all three remain freely resizable by dragging the
         # handles between them): Clouds compact, Sections/Parameters share the rest.
-        side_split.setStretchFactor(0, 0)
-        side_split.setStretchFactor(1, 1)
-        side_split.setStretchFactor(2, 1)
-        side_split.setSizes([160, 340, 340])
+        self._side_split.setStretchFactor(0, 0)
+        self._side_split.setStretchFactor(1, 1)
+        self._side_split.setStretchFactor(2, 1)
+        self._side_split.setSizes([160, 340, 340])
 
         # Sidebar on the LEFT, canvas tabs on the right.
-        h_split.addWidget(side_split)
-        h_split.addWidget(self._tabs)
-        h_split.setStretchFactor(0, 0)
-        h_split.setStretchFactor(1, 1)
-        h_split.setSizes([340, 1020])
-        root.addWidget(h_split, stretch=1)
+        self._h_split.addWidget(self._side_split)
+        self._h_split.addWidget(self._tabs)
+        self._h_split.setStretchFactor(0, 0)
+        self._h_split.setStretchFactor(1, 1)
+        self._h_split.setSizes([340, 1020])
+        root.addWidget(self._h_split, stretch=1)
 
         # Sync the add/delete button group to the default (Plans) tab.
         self._on_tab_changed(self._tabs.currentIndex())
@@ -2293,6 +2334,16 @@ class MainWindow(QMainWindow):
         sec_type, index = data
         items = self._state.get(sec_type + "s", [])
         if not (0 <= index < len(items)):
+            return
+        if sec_type == "section":
+            # Sections are auto-named "A - A", "B - B", ... by their order in
+            # the list (see _relabel_sections_metadata_only) -- reorder in
+            # the tree to change a section's letter instead of typing a name.
+            self._status.showMessage(
+                "Section names are assigned automatically by their order in "
+                "the list (A - A, B - B, …) — drag to reorder to change them.",
+                5000,
+            )
             return
         current_name = items[index].get("name", "")
         new_name, ok = QInputDialog.getText(
@@ -2491,36 +2542,134 @@ class MainWindow(QMainWindow):
         return compute_drawing_numbers_from_lists(
             plans=pairs("plans"), facades=pairs("facades"), sections=pairs("sections"))
 
+    def _reconcile_section_render(self, index: int, old_name: str, new_name: str):
+        """Reconcile one section's cached render from `old_name` to
+        `new_name` on disk (state name is already final by the time this
+        runs — see `_relabel_sections_metadata_only`). Same fallback policy
+        as the interactive `_rename_item`: prefer a metadata-only PNG
+        rename, else drop the stale cache entry and let the background
+        queue re-render — always under `new_name`, never a throwaway temp,
+        so a failed rename can never enqueue a render under a name nothing
+        else will ever look for."""
+        if old_name == new_name:
+            return
+        if not self._try_rename_metadata_only("section", old_name, new_name):
+            self._drop_render_metadata("section", old_name)
+            self._bg_discard(old_name)
+            self._bg_enqueue(new_name)
+
+    def _relabel_sections_metadata_only(self) -> bool:
+        """Keep every section named "A - A", "B - B", ... top to bottom by
+        its position in the project's sections list (user request: dragging
+        a section to reorder it is how you change its letter, instead of
+        typing a name) — metadata-only, no re-render, mirroring
+        `_renumber_metadata_only` below.
+
+        Two steps, deliberately kept separate:
+
+        1. Update every changed section's `state["name"]` up front, in one
+           pass, with no disk I/O at all. This guarantees the fallback in
+           `_reconcile_section_render` above can only ever enqueue a
+           section's real, final name.
+        2. Reconcile each changed section's cached render on disk, old name
+           -> final name. A direct rename can collide with another changing
+           section's file still sitting on the target name (the common case:
+           two sections swapping letters) -- detected and routed through one
+           throwaway *disk-only* temp name for just the blocked side, revisited
+           once its blocker has moved off that name. A section with nothing
+           cached yet has nothing to collide with, so it always goes straight
+           to its final name. Bounded to at most one temp hop per section
+           (each index is retried at most once) even for a longer rotation
+           (A->B->C->A): a temp hop always frees a name for someone else to
+           claim, so the remaining conflicts keep shrinking every pass and a
+           second collision on the same index just falls through to the
+           normal drop+enqueue fallback rather than looping.
+
+        Returns True if anything actually changed (caller refreshes the
+        tree/canvas either way — cheap and idempotent when nothing did)."""
+        sections = self._state.get("sections", [])
+        desired = [_section_letter_name(i) for i in range(len(sections))]
+        changes = [(i, sections[i].get("name", ""), desired[i])
+                   for i in range(len(sections)) if sections[i].get("name") != desired[i]]
+        if not changes:
+            return False
+        self._mark_dirty()
+
+        for i, _old_name, new_name in changes:
+            sections[i]["name"] = new_name
+
+        on_disk = {i: old_name for i, old_name, _new_name in changes}
+        pending = [i for i, _old_name, _new_name in changes]
+        while pending:
+            i = pending.pop()
+            old_name, final_name = on_disk[i], desired[i]
+            if old_name == final_name:
+                continue
+            blocked = any(j != i and on_disk[j] == final_name for j in on_disk)
+            if blocked and not old_name.startswith("__c2s_relabel_"):
+                temp = f"__c2s_relabel_{i}__"
+                if self._try_rename_metadata_only("section", old_name, temp):
+                    on_disk[i] = temp
+                    pending.insert(0, i)   # revisit once the blocker moves off final_name
+                    continue
+                # Nothing to preserve (e.g. no cached render at all) -- fall
+                # through to the normal fallback below instead of retrying.
+            self._reconcile_section_render(i, old_name, final_name)
+            on_disk[i] = final_name
+
+        for i, _old_name, new_name in changes:
+            ci = self._canvas_items.get(("section", i))
+            if ci:
+                ci.set_name(new_name)
+            self._update_tree_label("section", i, new_name)
+            if self._selected_key == ("section", i):
+                self._load_props("section", sections[i])
+        return True
+
     def _renumber_metadata_only(self):
-        """Reconcile cached renders with the drawing numbers the current
-        element order assigns: rename each mismatched PNG on disk, patch its
-        sections.json `filepath`, and re-sort the images array to project
-        order (layout band positions follow sections.json order at export
-        time) — all without re-rendering a single pixel, mirroring
-        `_try_rename_metadata_only`'s approach for renames.
+        """Reconcile the current element order against two things that
+        depend on it, both metadata-only (no re-render): the "A - A" /
+        "B - B" / ... section letters (`_relabel_sections_metadata_only`),
+        then the drawing numbers baked into every numbered element's PNG
+        filename.
+
+        For the drawing-number half: rename each mismatched PNG on disk,
+        patch its sections.json `filepath`, and re-sort the images array to
+        project order (layout band positions follow sections.json order at
+        export time) — mirroring `_try_rename_metadata_only`'s approach for
+        renames.
 
         An entry that can't be safely renamed (PNG missing, target name
         taken, or its name in a running background batch) is enqueued for a
         normal background re-render instead. While any batch or foreground
-        run is in flight, disk isn't touched at all — `_bg_on_done` calls
-        this again once the run finishes, so a mid-run reorder still
-        converges."""
-        numbers = self._state_numbering()
-        if numbers is None:
-            return
+        run is in flight, disk isn't touched at all (relabeling included) —
+        `_bg_on_done` calls this again once the run finishes, so a mid-run
+        reorder still converges."""
         if self._bg_inflight or self._bg_running() or (
                 self._proc and self._proc.state() != QProcess.ProcessState.NotRunning):
             return  # retried from _bg_on_done / _on_proc_done paths
+        relabeled = self._relabel_sections_metadata_only()
+        numbers = self._state_numbering()
+        if numbers is None:
+            if relabeled:
+                self._populate_tree()
+            return
         out_dir = self._output_dir()
         if out_dir is None:
+            if relabeled:
+                self._populate_tree()
             return
         meta_path = out_dir / "sections.json"
         if not meta_path.is_file():
+            if relabeled:
+                self._populate_tree()
             return
         try:
             with open(meta_path, encoding="utf-8") as f:
                 data = json.load(f)
         except (OSError, json.JSONDecodeError):
+            if relabeled:
+                self._populate_tree()
             return
         images = data.get("images", [])
 
@@ -2569,6 +2718,9 @@ class MainWindow(QMainWindow):
                     json.dump(data, f, indent=2, ensure_ascii=False)
             except OSError:
                 pass  # best-effort, same policy as _try_rename_metadata_only
+
+        if relabeled:
+            self._populate_tree()
 
     # ── canvas item management ────────────────────────────────────────────────
 
@@ -2855,8 +3007,14 @@ class MainWindow(QMainWindow):
         sec_type = mode
         # Defaults: facades use surface render, sections use xray
         default_render = "surface" if sec_type == "facade" else "xray"
+        # Sections are auto-named "A - A", "B - B", ... by list position (see
+        # _relabel_sections_metadata_only) -- a new one is appended at the
+        # end, so it just gets the next letter; facades keep free-form names.
+        auto_name = (_section_letter_name(len(self._state.get("sections", [])))
+                     if sec_type == "section"
+                     else self._unique_item_name(sec_type + "s", f"new_{sec_type}"))
         new_item = {
-            "name":           self._unique_item_name(sec_type + "s", f"new_{sec_type}"),
+            "name":           auto_name,
             "p1":             p1, "p2": p2,
             # Section default: 2 m in front of the cut, 0 m behind.
             # Facade default: 1 m front, full depth behind (w_back=None=∞).
@@ -3065,7 +3223,7 @@ class MainWindow(QMainWindow):
                 nm.setToolTip(f"File not found:\n{self._resolve_cloud_path(cloud)}")
             cnt = QLabel(self._point_count_label(cloud))
             cnt.setStyleSheet("color: #c0392b;" if missing else "color: #888;")
-            relink = QPushButton("⚙"); relink.setFixedWidth(24)
+            relink = QPushButton("🔗"); relink.setFixedWidth(24)
             relink.setToolTip("Re-link this cloud to a different file")
             relink.clicked.connect(
                 lambda _=False, n=cloud.get("name"): self._relink_cloud_dialog(n))
@@ -3217,15 +3375,15 @@ class MainWindow(QMainWindow):
         self._start_cloud_load(self._cloud_paths())
 
     def _open_cloud_file(self):
-        """Add a cloud to the project (the panel's 'Add point cloud' action)."""
+        """Add cloud(s) to the project (the panel's 'Add point cloud' action)."""
         start_dir = str(self._toml_path.parent) if self._toml_path else _last_dir()
-        path, _ = QFileDialog.getOpenFileName(
+        paths, _ = QFileDialog.getOpenFileNames(
             self, "Add point cloud", start_dir,
             "Point clouds (*.laz *.las *.e57);;All files (*)",
         )
-        if not path:
+        if not paths:
             return
-        self._add_cloud_paths([Path(path)])
+        self._add_cloud_paths([Path(p) for p in paths])
 
     def _add_cloud_paths(self, las_paths: list[Path]):
         """Add cloud files to the project (file-picker or window file drop)."""
@@ -3903,9 +4061,14 @@ class MainWindow(QMainWindow):
         self._redo_act.setEnabled(bool(self._redo_stack))
 
     def _update_title(self):
-        # Deliberately just the app name -- no project name/path/dirty marker
-        # (the project path is one click away via Window > Project Information).
-        self.setWindowTitle("cloud2section")
+        # App name, plus the open .toml's filename once a project is saved
+        # somewhere (nothing to show for a brand-new, not-yet-saved project).
+        # Still no full path or dirty marker -- those stay one click away via
+        # Window > Project Information.
+        if self._toml_path is not None:
+            self.setWindowTitle(f"cloud2section — {self._toml_path.name}")
+        else:
+            self.setWindowTitle("cloud2section")
 
     def _write_current(self):
         """Write the project to the current `_toml_path` (assumed set)."""
@@ -3991,6 +4154,12 @@ class MainWindow(QMainWindow):
         self._canvas_items.clear()
         self._top_canvas.clear_items()
         self._side_canvas.clear_items()
+        # The X-ray preview pixmap is a leftover from whatever project was
+        # open before -- without this, a brand-new project (no clouds yet,
+        # so nothing re-renders it) kept showing the previous project's
+        # image indefinitely.
+        self._top_canvas.clear_image()
+        self._side_canvas.clear_image()
         self._props_stack.setCurrentIndex(0)
         self._gen_sel_act.setEnabled(False)
         self._populate_tree()
@@ -4050,7 +4219,7 @@ class MainWindow(QMainWindow):
                 self, "Cloud not found",
                 "These project clouds were not found:\n  "
                 + "\n  ".join(str(p) for p in missing)
-                + "\n\nUse the ⚙ re-link button to locate them."
+                + "\n\nUse the 🔗 re-link button to locate them."
             )
 
     def _close_project(self):
@@ -4061,8 +4230,6 @@ class MainWindow(QMainWindow):
         self._toml_path = None
         self._state = _default_state()
         self._point_count_cache.clear()
-        self._top_canvas.clear_image()
-        self._side_canvas.clear_image()
         self._regen_act.setEnabled(False)
         self._reset_project_view(dirty=False)
         self._status.showMessage("Project closed", 3000)
@@ -4156,8 +4323,10 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self._bg_shutdown()
-        # Remember the window size/position for next launch.
+        # Remember the window size/position and sidebar layout for next launch.
         _settings().setValue("window_geometry", self.saveGeometry())
+        _settings().setValue("h_split_state", self._h_split.saveState())
+        _settings().setValue("side_split_state", self._side_split.saveState())
         event.accept()
 
 

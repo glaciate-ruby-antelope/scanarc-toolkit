@@ -11,7 +11,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication, QMessageBox   # noqa: E402
 
 import cloud2section.gui as gui                          # noqa: E402
-from cloud2section.gui import MainWindow, CloudLoader   # noqa: E402
+from cloud2section.gui import MainWindow, CloudLoader, WorldTransform  # noqa: E402
+from PIL import Image                                     # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -43,20 +44,91 @@ def _facade(name):
 
 # ── window title ─────────────────────────────────────────────────────────────
 
-def test_title_is_just_app_name(win):
-    assert win.windowTitle() == "cloud2section"
+def test_title_shows_open_toml_filename(win):
+    assert win.windowTitle() == "cloud2section — MyProj.toml"
 
 
-def test_title_stays_app_name_when_dirty(win):
+def test_title_unaffected_by_dirty(win):
     win._mark_dirty()
     win._update_title()
-    assert win.windowTitle() == "cloud2section"
+    assert win.windowTitle() == "cloud2section — MyProj.toml"
 
 
 def test_title_unaffected_by_no_project(app):
     w = MainWindow()
     assert w.windowTitle() == "cloud2section"
     w.close()
+
+
+# ── canvas image reset on New/Open (previous project's preview must not
+# linger on screen — nothing else re-renders it for a brand-new project) ────
+
+def _tiny_tf():
+    return WorldTransform(0, 1, 0, 1, 4, 4)
+
+
+def test_reset_project_view_clears_canvas_images(win):
+    img = Image.new("L", (4, 4))
+    win._top_canvas.set_image(img, _tiny_tf())
+    win._side_canvas.set_image(img, _tiny_tf())
+    assert win._top_canvas._bg_item is not None
+    assert win._side_canvas._bg_item is not None
+
+    win._reset_project_view(dirty=False)
+
+    assert win._top_canvas._bg_item is None
+    assert win._side_canvas._bg_item is None
+
+
+def test_new_project_clears_previous_canvas_image(win, monkeypatch, tmp_path):
+    img = Image.new("L", (4, 4))
+    win._top_canvas.set_image(img, _tiny_tf())
+    win._side_canvas.set_image(img, _tiny_tf())
+
+    monkeypatch.setattr(
+        gui.QFileDialog, "getSaveFileName",
+        lambda *a, **k: (str(tmp_path / "Other.toml"), ""),
+    )
+    win._new_project()
+
+    assert win._top_canvas._bg_item is None
+    assert win._side_canvas._bg_item is None
+
+
+# ── sidebar layout persistence (splitter sizes, v0.36.0) ────────────────────
+
+class _FakeSettings:
+    def __init__(self, values):
+        self._values = values
+
+    def value(self, key, default=None):
+        return self._values.get(key, default)
+
+    def setValue(self, key, value):
+        self._values[key] = value
+
+
+def test_splitter_state_restored_from_settings(app, monkeypatch):
+    w1 = MainWindow()
+    w1._h_split.setSizes([500, 900])
+    saved = w1._h_split.saveState()
+    w1.close()
+
+    fake = _FakeSettings({"h_split_state": saved})
+    monkeypatch.setattr(gui, "_settings", lambda: fake)
+    w2 = MainWindow()
+    assert bytes(w2._h_split.saveState()) == bytes(saved)
+    w2.close()
+
+
+def test_close_event_saves_splitter_state(app, monkeypatch):
+    fake = _FakeSettings({})
+    monkeypatch.setattr(gui, "_settings", lambda: fake)
+    w = MainWindow()
+    w._h_split.setSizes([444, 888])
+    w.close()
+    assert "h_split_state" in fake._values
+    assert "side_split_state" in fake._values
 
 
 # ── Project Information dialog ──────────────────────────────────────────────

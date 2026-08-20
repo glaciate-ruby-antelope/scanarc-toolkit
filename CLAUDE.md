@@ -1813,8 +1813,37 @@ single letter, dash, same letter again, trailing whitespace ignored —
 `"Schnitt A - A"` and `"B-B"` both match, `"A - B"` and a bare `"AA"` don't),
 that letter is also tagged as a `Draft::Text` object just beyond each tick's
 outer end, in line with it. `_section_letter(name)` is recomputed fresh from
-the current name every macro run, so renaming a section immediately
-relabels its tag, and removing the trailing letter drops the tag entirely.
+the current name every macro run, so relabeling a section (see below)
+immediately relabels its tag, and removing the trailing letter (not
+reachable through the GUI any more, see below) drops the tag entirely.
+
+**Sections are auto-named `"A - A"`, `"B - B"`, ... (GUI-only, v0.36.0).**
+`MainWindow._relabel_sections_metadata_only()` keeps every section's `name`
+in `_section_letter_name(index)` form (spreadsheet-style column letters —
+`"Z - Z"`, then `"AA - AA"`, ... — so the sequence never runs out) matching
+its position in the project's `sections` list, top to bottom, metadata-only
+(no re-render — it now runs as a first step of `_renumber_metadata_only`,
+so it fires from every call site that function already had: reorder,
+delete, `include_layout` toggle, project load, and after a foreground/
+background run finishes). Every changed section's `state["name"]` is
+updated in one pass first, decoupled from any disk I/O, so a failed cached-
+render rename can only ever fall back to enqueueing a background re-render
+under that section's real final name — never a throwaway temp. The on-disk
+PNG/sections.json reconciliation runs second: a direct old→final rename
+that would collide with another changing section's file still sitting on
+the target name (the common case — two sections swapping letters) is routed
+through one throwaway *disk-only* temp name for just the blocked side,
+revisited once its blocker has moved off that name; a section with nothing
+cached yet has nothing to collide with, so it always goes straight to its
+final name. A freshly drawn section is born with the next letter in
+sequence instead of `new_section`. Reordering a section in the tree is
+therefore how you change its letter — double-clicking a section in the tree
+shows a status-bar hint instead of the rename dialog (facades and plans
+keep free-form double-click renaming). This
+is purely a GUI naming convention on top of the CLI-visible mechanism
+above — a hand-edited TOML can still give a section any name; the GUI just
+normalizes it back to the letter scheme the next time it touches that
+project's element order.
 
 **Geometry** (`_section_marker_lines`, host-side, precomputed to literal mm
 values): for pick `P1 -> P2` with unit vector `u_hat`, the P1 tick runs from
@@ -2071,9 +2100,11 @@ Sidebar stretch factors: `0` Clouds / `1` Sections / `1` Parameters
   facade/section/plan counts, and the cloud list — refreshed every time it's
   opened, so it can be left open while editing.
 
-**Window title is always exactly `"cloud2section"`** — it does not show the
-project path or a dirty marker; that information lives in Window > Project
-Information instead.
+**Window title (`_update_title`, v0.36.0)** is `"cloud2section"` for a
+brand-new, not-yet-saved project, else `"cloud2section — <name>.toml"` (the
+open TOML's filename only — user request, so the taskbar/window switcher can
+tell projects apart). Still no full path or dirty marker; that information
+lives in Window > Project Information instead.
 
 ### Undo/redo
 
@@ -2146,7 +2177,7 @@ seed from the shown default rather than the internal sentinel value.
 overlay, distinct from leaving the field blank (→ default 1).
 
 **Clouds panel**: one row per cloud — bold name + point count in millions +
-a "⚙" re-link button + a "−" remove button. Below: **Add point cloud** and
+a "🔗" re-link button (v0.36.0 — was "⚙") + a "−" remove button. Below: **Add point cloud** and
 **Generate preview** buttons (adding a cloud no longer auto-renders the
 preview). Loading/preview/error status goes to the status bar, not an
 in-panel label.
@@ -2172,7 +2203,7 @@ setting). Re-running the macro afterward syncs an already-open FreeCAD
 document for free — `_upsert_plane` updates `ImageFile`/`XSize`/`YSize` on
 the existing `ImagePlane` rather than creating a new one.
 
-**Re-linking a missing cloud.** A missing cloud's row shows in red. The ⚙
+**Re-linking a missing cloud.** A missing cloud's row shows in red. The 🔗
 button opens a file picker and repoints that cloud's `path` without changing
 its name. Before any cloud read (preview or generation),
 `_ensure_clouds_present()` prompts to re-link every missing cloud in turn;
@@ -2337,7 +2368,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.35.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.36.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 
