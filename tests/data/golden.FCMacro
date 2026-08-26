@@ -453,6 +453,41 @@ def _upsert_text(key, label, text, x, y, z, tag_h=3.5, tag_mult=100):
     return obj
 
 
+def _create_space_once(key, name, cx_mm, cy_mm, width_mm, length_mm, angle_deg,
+                       floor_z_m, height_m, area_m2, z_mm):
+    """Create an auto-detected room's rectangle + text ONLY if nothing with
+    this key exists yet -- returns (None, None) otherwise. Unlike every
+    other upsert-style helper in this file, a re-run NEVER touches an
+    already-created room's geometry or text again: rooms are meant to be
+    hand-tuned in FreeCAD after cloud2section's auto-detected first guess
+    (design philosophy: generate with as little user input as possible,
+    refine by hand in FreeCAD afterward) -- a live-synced upsert would
+    silently discard that refinement. Re-detecting a room means deleting
+    its rectangle/text in FreeCAD by hand and re-running."""
+    if _find_by_key_any(key) is not None:
+        return None, None
+    make_rect = getattr(Draft, "make_rectangle", None) or getattr(Draft, "makeRectangle", None)
+    if make_rect is None:
+        FreeCAD.Console.PrintError(
+            "[cloud2section] This FreeCAD's Draft workbench has no "
+            "make_rectangle()/makeRectangle() -- skipping room '%s'.\n" % name)
+        return None, None
+    rect = make_rect(length_mm, width_mm)
+    rect.Placement = FreeCAD.Placement(
+        FreeCAD.Vector(cx_mm, cy_mm, z_mm),
+        FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), angle_deg))
+    rect.Label = name + ' Room'
+    _adopt_key(rect, key + 'Rect')
+    text_lines = [
+        name,
+        '%+.2f m' % floor_z_m,
+        'H: %.2f m' % height_m,
+        '%.2f m²' % area_m2,
+    ]
+    txt = _upsert_text(key + 'Text', name + ' Text', text_lines, cx_mm, cy_mm, z_mm)
+    return rect, txt
+
+
 def _north_symbol(z_mm, north_deg):
     """North arrow at the project origin (0, 0): a ring around a snappable
     centre vertex plus a needle, fitting a 500x500 mm box. The centre vertex

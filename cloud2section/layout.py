@@ -84,6 +84,23 @@ class LinePrim:
 
 
 @dataclass(frozen=True)
+class SpaceRoom:
+    """An auto-detected room footprint on a plan (see rooms.py) -- the
+    FreeCAD macro creates this once (rectangle + text) and never touches it
+    again on a later run (see freecad_macro._create_space_once); nothing
+    here is user-editable through cloud2section itself."""
+    key: str            # stable FreeCAD identity across re-detections (rooms._room_key)
+    name: str            # display name, e.g. "Room 1"
+    cx: float; cy: float          # rectangle centre, mm (world XY -- plans already
+                                   # sit at real-world XY untransformed)
+    width: float; length: float   # mm
+    angle_deg: float
+    floor_z_m: float     # detected floor elevation, metres (project Z0 = 0)
+    height_m: float      # detected floor-to-ceiling height, metres
+    area_m2: float        # exact, from the pixel mask
+
+
+@dataclass(frozen=True)
 class ElementLayout:
     name: str                        # element name from the TOML ("EG", "AA", …)
     kind: str                        # "plan" | "facade" | "section"
@@ -91,6 +108,9 @@ class ElementLayout:
     datum_a: DatumCross
     datum_b: DatumCross
     section_line: LinePrim | None    # None for plans
+    spaces: tuple[SpaceRoom, ...] = ()   # plans only; () for facades/sections
+                                           # and for a sections.json with no
+                                           # "spaces" key (older/no rooms detected)
     # Sheet-frame anchor of this element's column: (fp1_x, image_zero) — where
     # P1/u=0 lands in X and where real-world Z=0 lands in Y.  Subtracting it
     # from the element's primitives yields element-local coordinates (image
@@ -334,6 +354,7 @@ def compute_layout(meta: dict) -> Layout:
         ys   = item["ysize_mm"]
 
         anchor_x = anchor_y = 0.0
+        spaces: tuple[SpaceRoom, ...] = ()
         if is_plan:
             cx = item["center_mm"][0]
             cy = item["center_mm"][1]
@@ -341,6 +362,17 @@ def compute_layout(meta: dict) -> Layout:
             db_x, db_y = p2x, p2y
             section_line = None
             p1_xy_mm = p2_xy_mm = None
+            spaces = tuple(
+                SpaceRoom(
+                    key=s["key"], name=s["name"],
+                    cx=s["cx_m"] * 1000, cy=s["cy_m"] * 1000,
+                    width=s["width_m"] * 1000, length=s["length_m"] * 1000,
+                    angle_deg=s["angle_deg"],
+                    floor_z_m=s["floor_z_m"], height_m=s["height_m"],
+                    area_m2=s["area_m2"],
+                )
+                for s in item.get("spaces", [])
+            )
         else:
             e     = next(vert_iter)   # same order as `verticals` == images order
             fp1_x = e["fp1_x"]
@@ -381,6 +413,7 @@ def compute_layout(meta: dict) -> Layout:
             section_line=section_line,
             anchor_x=anchor_x, anchor_y=anchor_y,
             p1_xy_mm=p1_xy_mm, p2_xy_mm=p2_xy_mm,
+            spaces=spaces,
         ))
 
     z0_line = None

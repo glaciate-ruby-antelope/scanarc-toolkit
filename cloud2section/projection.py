@@ -31,6 +31,8 @@ Memory:
   plus one chunk of transients.
 """
 
+from dataclasses import dataclass
+
 import numpy as np
 from PIL import Image
 
@@ -266,6 +268,102 @@ def _project_to_pixels(
     return col_idx, row_idx
 
 
+@dataclass
+class DensityGrid:
+    """Raw voxel-accumulation grid from an X-ray-style projection, before
+    tone mapping. `counts[row, col]` is the number of occupied depth-voxel
+    layers in that 2D cell -- row 0 = MIN v (NOT yet flipped for display;
+    `generate_xray` flips at image-assembly time, downstream consumers of
+    this grid that don't build an image should index directly)."""
+    counts: np.ndarray   # (n_rows, n_cols) float32
+    u_min: float
+    u_max: float
+    v_min: float
+    v_max: float
+    n_cols: int
+    n_rows: int
+    cell_size: float
+
+
+def compute_density_grid(
+    points: np.ndarray,
+    origin: np.ndarray,
+    u_hat: np.ndarray,
+    v_hat: np.ndarray,
+    n_hat: np.ndarray,
+    cell_size: float,
+    w_min: float,
+    w_max: float,
+    n_voxel_layers: int = 64,
+    padding_m: float = 0.0,
+    clip_percentile: float = 0.001,
+    v_clip: tuple[float, float] | None = None,
+) -> DensityGrid:
+    """
+    Steps 1-5 of `generate_xray`'s voxel-accumulation algorithm (see module
+    docstring), stopping before tone mapping -- shared by `generate_xray`
+    and `rooms.py`'s room-footprint segmentation, which needs the raw
+    per-cell occupied-layer counts rather than a tone-mapped image.
+
+    Raises ValueError if no points are found in the slab (w_min..w_max),
+    same as `generate_xray`.
+    """
+    # --- Chunked project + slab filter (RAM-bounded, see _project_filter) ---
+    u_f, v_f, w_f, _, _ = _project_filter(
+        points, None, origin, u_hat, v_hat, n_hat, w_min, w_max, v_clip
+    )
+
+    if len(u_f) == 0:
+        raise ValueError(
+            f"No points found in slab (w_min={w_min:.3f}, w_max={w_max:.3f}). "
+            "Check slab_depth and section placement."
+        )
+
+    # --- Grid bounds (outlier clip + proportional margin) ---
+    u_min, u_max, v_min, v_max, n_cols, n_rows = _compute_grid_bounds(
+        u_f, v_f, cell_size, clip_percentile, padding_m
+    )
+
+    # --- Vectorised voxel accumulation, chunked ---
+    # Encode each point as a unique 3D voxel integer
+    #   vox = (row * n_cols + col) * n_voxel_layers + layer
+    # and deduplicate per chunk (each voxel counted at most once regardless of
+    # point density); the final np.unique merges the per-chunk unique sets, so
+    # the int64 index transients never span the whole filtered cloud.
+    depth_range = w_max - w_min
+    chunk = _chunk_pts()
+    uniq_parts: list[np.ndarray] = []
+    for s in range(0, len(u_f), chunk):
+        col_idx, row_idx = _project_to_pixels(
+            u_f[s:s + chunk], v_f[s:s + chunk],
+            u_min, v_min, cell_size, n_cols, n_rows,
+        )
+        vox = row_idx.astype(np.int64) * n_cols + col_idx
+        vox *= n_voxel_layers
+        if depth_range >= 1e-9:
+            vox += np.clip(
+                ((w_f[s:s + chunk] - w_min) / depth_range * n_voxel_layers)
+                .astype(np.int64),
+                0, n_voxel_layers - 1,
+            )
+        uniq_parts.append(np.unique(vox))
+    unique_3d = (uniq_parts[0] if len(uniq_parts) == 1
+                 else np.unique(np.concatenate(uniq_parts)))
+
+    # 2D cell index for each unique voxel
+    unique_2d = unique_3d // n_voxel_layers
+
+    # Count occupied voxel layers per 2D cell
+    accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
+    accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
+
+    return DensityGrid(
+        counts=accumulation,
+        u_min=u_min, u_max=u_max, v_min=v_min, v_max=v_max,
+        n_cols=n_cols, n_rows=n_rows, cell_size=cell_size,
+    )
+
+
 def generate_xray(
     points: np.ndarray,
     origin: np.ndarray,
@@ -328,58 +426,17 @@ def generate_xray(
     Raises:
         ValueError if no points are found in the slab.
     """
-    # --- Chunked project + slab filter (RAM-bounded, see _project_filter) ---
-    u_f, v_f, w_f, _, _ = _project_filter(
-        points, None, origin, u_hat, v_hat, n_hat, w_min, w_max, v_clip
+    grid = compute_density_grid(
+        points, origin, u_hat, v_hat, n_hat, cell_size, w_min, w_max,
+        n_voxel_layers=n_voxel_layers, padding_m=padding_m,
+        clip_percentile=clip_percentile, v_clip=v_clip,
     )
-
-    if len(u_f) == 0:
-        raise ValueError(
-            f"No points found in slab (w_min={w_min:.3f}, w_max={w_max:.3f}). "
-            "Check slab_depth and section placement."
-        )
-
-    # --- Grid bounds (outlier clip + proportional margin) ---
-    u_min, u_max, v_min, v_max, n_cols, n_rows = _compute_grid_bounds(
-        u_f, v_f, cell_size, clip_percentile, padding_m
-    )
-
-    # --- Vectorised voxel accumulation, chunked ---
-    # Encode each point as a unique 3D voxel integer
-    #   vox = (row * n_cols + col) * n_voxel_layers + layer
-    # and deduplicate per chunk (each voxel counted at most once regardless of
-    # point density); the final np.unique merges the per-chunk unique sets, so
-    # the int64 index transients never span the whole filtered cloud.
-    depth_range = w_max - w_min
-    chunk = _chunk_pts()
-    uniq_parts: list[np.ndarray] = []
-    for s in range(0, len(u_f), chunk):
-        col_idx, row_idx = _project_to_pixels(
-            u_f[s:s + chunk], v_f[s:s + chunk],
-            u_min, v_min, cell_size, n_cols, n_rows,
-        )
-        vox = row_idx.astype(np.int64) * n_cols + col_idx
-        vox *= n_voxel_layers
-        if depth_range >= 1e-9:
-            vox += np.clip(
-                ((w_f[s:s + chunk] - w_min) / depth_range * n_voxel_layers)
-                .astype(np.int64),
-                0, n_voxel_layers - 1,
-            )
-        uniq_parts.append(np.unique(vox))
-    unique_3d = (uniq_parts[0] if len(uniq_parts) == 1
-                 else np.unique(np.concatenate(uniq_parts)))
-
-    # 2D cell index for each unique voxel
-    unique_2d = unique_3d // n_voxel_layers
-
-    # Count occupied voxel layers per 2D cell
-    accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
-    accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
+    u_min, u_max, v_min, v_max = grid.u_min, grid.u_max, grid.v_min, grid.v_max
+    accumulation = grid.counts
 
     # --- Tone mapping ---
     # sqrt scale: moderate compression, preserves gradation better than log
-    # for architectural sections (not as aggressive as point cloud terrain maps)
+    # for architectural sections (not as aggressive as log point cloud terrain maps)
     acc_max = float(accumulation.max())
     if acc_max > 0:
         acc_norm = np.sqrt(accumulation / acc_max)

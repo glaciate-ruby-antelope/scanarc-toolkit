@@ -26,6 +26,7 @@ from .project import (
     CloudDef, Project, SectionDef, PlanDef, compute_drawing_numbers, load_project,
 )
 from .projection import generate_xray, generate_surface, overlay_section_cut
+from .rooms import detect_rooms
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
@@ -696,6 +697,18 @@ def _process_plan(
         f"{render_mode} @ {cell_size*1000:.1f} mm/px"
     )
 
+    # Auto-detect room footprints + floor/ceiling heights from the same
+    # point cloud (independent of render_mode -- see rooms.py). Runs for
+    # every plan with no user input; skipped candidates (too small,
+    # non-rectangular, no clear ceiling) are left for the user to handle by
+    # hand in FreeCAD (CLAUDE.md's "generates with as little user input as
+    # possible" design philosophy).
+    room_results, room_warnings = detect_rooms(
+        cloud, plan.z_bottom, plan.z_top, n_voxel_layers=n_voxel_layers,
+    )
+    for w in room_warnings:
+        click.echo(f"    [WARNING] {plan.name}: {w}", err=True)
+
     meta = {
         "type":        "plan",
         "name":        plan.name,
@@ -712,6 +725,17 @@ def _process_plan(
         "u_max_m":     u_max,
         "v_min_m":     v_min,
         "v_max_m":     v_max,
+        "spaces": [
+            {
+                "key": r.key, "name": r.name,
+                "cx_m": r.cx, "cy_m": r.cy,
+                "width_m": r.width, "length_m": r.length,
+                "angle_deg": r.angle_deg,
+                "floor_z_m": r.floor_z_m, "height_m": r.height_m,
+                "area_m2": r.area_m2,
+            }
+            for r in room_results
+        ],
     }
     return meta
 
