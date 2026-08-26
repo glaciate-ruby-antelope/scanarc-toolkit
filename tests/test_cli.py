@@ -371,6 +371,25 @@ class TestDefaultAutoJobs:
         assert _default_auto_jobs() == 1
 
 
+class TestDefaultAutoJobsClean:
+    """clean-clouds' own worker sizing shares _default_auto_jobs' core
+    (_auto_jobs_for_budget) with a different per-job RAM budget."""
+
+    def test_uses_the_clean_budget_not_xray_or_surface(self, monkeypatch):
+        from cloud2section.cli import _default_auto_jobs_clean, _RAM_GB_PER_JOB_CLEAN
+        monkeypatch.setattr(cli_module, "_available_ram_gb", lambda: 32.0)
+        monkeypatch.setattr(cli_module.os, "cpu_count", lambda: 8)
+        # budget = 32 - 4 = 28; 28 // 4 = 7; min(8 cores, 7 ram, 8 ceiling) = 7
+        assert _RAM_GB_PER_JOB_CLEAN == 4.0
+        assert _default_auto_jobs_clean() == 7
+
+    def test_matches_default_auto_jobs_shape_when_ram_unknown(self, monkeypatch):
+        from cloud2section.cli import _default_auto_jobs_clean
+        monkeypatch.setattr(cli_module, "_available_ram_gb", lambda: None)
+        monkeypatch.setattr(cli_module.os, "cpu_count", lambda: 20)
+        assert _default_auto_jobs_clean() == 4
+
+
 class TestAvailableRamGb:
     def test_reads_real_meminfo_on_linux(self):
         # Whatever this machine actually reports -- just confirm it parses to
@@ -522,3 +541,159 @@ class TestCleanupReplacedPngs:
     def test_noop_without_previous_meta(self, tmp_path):
         from cloud2section.cli import _cleanup_replaced_pngs
         _cleanup_replaced_pngs(tmp_path / "sections.json", [], tmp_path)
+
+
+class TestCleanCloudsCommand:
+    """End-to-end `clean-clouds` CLI behaviour: cache creation, --only/
+    --force filtering, and per-station failure resilience (one bad file
+    must never abort an otherwise-successful batch)."""
+
+    def _write_laz(self, path, n=2000, seed=0):
+        import laspy
+        rng = np.random.default_rng(seed)
+        header = laspy.LasHeader(point_format=3, version="1.2")
+        las = laspy.LasData(header)
+        xyz = rng.uniform(0, 5, (n, 3))
+        las.x, las.y, las.z = xyz[:, 0], xyz[:, 1], xyz[:, 2]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        las.write(str(path))
+
+    def _project(self, tmp_path, clouds_toml):
+        toml = tmp_path / "proj.toml"
+        toml.write_text(f'[project]\nname = "T"\n\n{clouds_toml}', encoding="utf-8")
+        return toml
+
+    def test_no_clouds_enabled_reports_and_exits_zero(self, tmp_path):
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        self._write_laz(tmp_path / "cloud" / "a.laz")
+        toml = self._project(tmp_path, '''
+[[clouds]]
+name = "a.laz"
+path = "cloud/a.laz"
+''')
+        res = CliRunner().invoke(cli_main, ["clean-clouds", str(toml)])
+        assert res.exit_code == 0, res.output
+        assert "No clouds have cleaning enabled" in res.output
+
+    def test_cleans_enabled_cloud_and_writes_cache(self, tmp_path):
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        from cloud2section import cloud_clean
+        self._write_laz(tmp_path / "cloud" / "a.laz")
+        toml = self._project(tmp_path, '''
+[[cloud_groups]]
+name = "g"
+clean = true
+
+[[clouds]]
+name = "a.laz"
+path = "cloud/a.laz"
+group = "g"
+''')
+        res = CliRunner().invoke(cli_main, ["clean-clouds", str(toml)])
+        assert res.exit_code == 0, res.output
+        assert "Cleaned 1 scan" in res.output
+        cache_dir = tmp_path / "output" / "clean_cache"
+        assert len(list(cache_dir.glob("*.laz"))) == 1
+
+    def test_second_run_skips_already_cached(self, tmp_path):
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        self._write_laz(tmp_path / "cloud" / "a.laz")
+        toml = self._project(tmp_path, '''
+[[cloud_groups]]
+name = "g"
+clean = true
+
+[[clouds]]
+name = "a.laz"
+path = "cloud/a.laz"
+group = "g"
+''')
+        runner = CliRunner()
+        runner.invoke(cli_main, ["clean-clouds", str(toml)])
+        res = runner.invoke(cli_main, ["clean-clouds", str(toml)])
+        assert res.exit_code == 0, res.output
+        assert "0 of 1" in res.output
+        assert "Nothing to do" in res.output
+
+    def test_force_recleans_despite_valid_cache(self, tmp_path):
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        self._write_laz(tmp_path / "cloud" / "a.laz")
+        toml = self._project(tmp_path, '''
+[[cloud_groups]]
+name = "g"
+clean = true
+
+[[clouds]]
+name = "a.laz"
+path = "cloud/a.laz"
+group = "g"
+''')
+        runner = CliRunner()
+        runner.invoke(cli_main, ["clean-clouds", str(toml)])
+        res = runner.invoke(cli_main, ["clean-clouds", str(toml), "--force"])
+        assert res.exit_code == 0, res.output
+        assert "Cleaned 1 scan" in res.output
+
+    def test_only_filters_to_named_cloud(self, tmp_path):
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        self._write_laz(tmp_path / "cloud" / "a.laz", seed=1)
+        self._write_laz(tmp_path / "cloud" / "b.laz", seed=2)
+        toml = self._project(tmp_path, '''
+[[cloud_groups]]
+name = "g"
+clean = true
+
+[[clouds]]
+name = "a.laz"
+path = "cloud/a.laz"
+group = "g"
+
+[[clouds]]
+name = "b.laz"
+path = "cloud/b.laz"
+group = "g"
+''')
+        res = CliRunner().invoke(cli_main, ["clean-clouds", str(toml), "--only", "a.laz"])
+        assert res.exit_code == 0, res.output
+        assert "Cleaned 1 scan" in res.output
+        cache_dir = tmp_path / "output" / "clean_cache"
+        assert len(list(cache_dir.glob("*.laz"))) == 1
+
+    def test_one_corrupt_file_does_not_abort_the_batch(self, tmp_path):
+        """The exact robustness gap found during review: fut.result() /
+        a direct call re-raising an unhandled exception used to kill the
+        whole unattended batch after one bad file. Must now warn and keep
+        going, for both the sequential and parallel code paths."""
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        self._write_laz(tmp_path / "cloud" / "good.laz")
+        bad = tmp_path / "cloud" / "bad.laz"
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_text("not a real point cloud file")
+        toml = self._project(tmp_path, '''
+[[cloud_groups]]
+name = "g"
+clean = true
+
+[[clouds]]
+name = "good.laz"
+path = "cloud/good.laz"
+group = "g"
+
+[[clouds]]
+name = "bad.laz"
+path = "cloud/bad.laz"
+group = "g"
+''')
+        for extra_args in ([], ["--jobs", "2"]):
+            res = CliRunner().invoke(cli_main, ["clean-clouds", str(toml), "--force"] + extra_args)
+            assert res.exit_code == 0, res.output
+            assert "1 failed" in res.output
+            assert "bad.laz: cleaning failed" in res.output
+            cache_dir = tmp_path / "output" / "clean_cache"
+            assert len(list(cache_dir.glob("*.laz"))) == 1   # only the good one

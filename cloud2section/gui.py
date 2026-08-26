@@ -91,6 +91,25 @@ def _same_cloud_files(cached: list[str], current: list[str],
     return [_norm(r) for r in cached] == [_norm(r) for r in current]
 
 
+def _common_filename_prefix(stems: list[str]) -> str:
+    """A sensible default group name from a batch of filenames -- the
+    longest common leading run of "word" characters shared by every stem
+    (e.g. ["Scan_001", "Scan_002", "Scan_014"] -> "Scan"), stripped of any
+    trailing separator. Empty/no real common prefix -> "" (caller falls back
+    to a generic default)."""
+    if not stems:
+        return ""
+    common = os.path.commonprefix(stems).rstrip("_- .")
+    if not common:
+        return ""
+    if not common[-1].isalnum():
+        return common
+    # Don't cut a prefix mid-word (e.g. "Scan_00" shared by "Scan_001"/
+    # "Scan_002") -- trim back to the last separator instead.
+    last_sep = max(common.rfind("_"), common.rfind("-"), common.rfind(" "))
+    return common[:last_sep] if last_sep > 0 else common
+
+
 def _section_letter_name(index: int) -> str:
     """0-based position -> "A - A", "B - B", ..., "Z - Z", "AA - AA", ...
     (spreadsheet-style column letters, so the sequence never runs out).
@@ -331,10 +350,24 @@ def _write_toml(state: dict, path: Path) -> None:
     if p.get("north_deg"):
         lines.append(f"north_deg      = {_fmt_float(p['north_deg'], 2)}")
     lines.append("")
+    for grp in state.get("cloud_groups", []):
+        lines.append("[[cloud_groups]]")
+        lines.append(f'name = {repr(grp.get("name", ""))}')
+        if grp.get("clean"):
+            lines.append("clean = true")
+        lines.append("")
     for cloud in state.get("clouds", []):
         lines.append("[[clouds]]")
         lines.append(f'name = {repr(cloud.get("name", ""))}')
         lines.append(f'path = {repr(cloud.get("path", ""))}')
+        if cloud.get("group"):
+            lines.append(f'group = {repr(cloud["group"])}')
+        # `clean` is a tri-state override (None = inherit the group's
+        # default) -- None must NEVER round-trip to an explicit `false`, or
+        # every group member silently pins itself to "don't clean" the
+        # moment the GUI saves.
+        if cloud.get("clean") is not None:
+            lines.append(f'clean = {"true" if cloud["clean"] else "false"}')
         lines.append("")
     for sec in state.get("facades", []):
         lines += _sec_lines(sec, "facades")
@@ -454,12 +487,24 @@ def _load_state_from_toml(path: Path) -> dict:
     # Clouds: new [[clouds]] tables, or a synthesized entry from legacy las_file.
     raw_clouds = data.get("clouds")
     if raw_clouds:
-        clouds = [{"name": str(c["name"]), "path": str(c["path"])} for c in raw_clouds]
+        clouds = [
+            {
+                "name": str(c["name"]), "path": str(c["path"]),
+                "group": c.get("group"),
+                "clean": (bool(c["clean"]) if "clean" in c else None),
+            }
+            for c in raw_clouds
+        ]
     elif proj.get("las_file"):
         las = str(proj["las_file"])
-        clouds = [{"name": Path(las).name, "path": las}]
+        clouds = [{"name": Path(las).name, "path": las, "group": None, "clean": None}]
     else:
         clouds = []
+
+    cloud_groups = [
+        {"name": str(g["name"]), "clean": bool(g.get("clean", False))}
+        for g in data.get("cloud_groups", [])
+    ]
 
     return {
         "project": {
@@ -496,6 +541,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "north_deg":      float(proj.get("north_deg", 0.0)),
         },
         "clouds":   clouds,
+        "cloud_groups": cloud_groups,
         "facades":  [_sec(s, strip_w_back=True) for s in data.get("facades", [])],
         "sections": [_sec(s) for s in data.get("sections", [])],
         "plans":    [_plan(p) for p in data.get("plans", [])],
@@ -536,6 +582,7 @@ def _default_state() -> dict:
             "north_deg": 0.0,
         },
         "clouds": [],
+        "cloud_groups": [],
         "facades": [], "sections": [], "plans": [],
     }
 
@@ -1963,6 +2010,16 @@ class MainWindow(QMainWindow):
         self._regen_act.triggered.connect(self._regenerate_preview)
         pm.addAction(self._regen_act)
 
+        pm.addSeparator()
+        self._clean_act = QAction("Clean point clouds…", self)
+        self._clean_act.setToolTip(
+            "Run noise/reflection-artifact removal (see cloud_clean.py) for every\n"
+            "cloud with cleaning enabled (Clouds panel, per scan group). Off by\n"
+            "default -- only clouds you've toggled on are affected."
+        )
+        self._clean_act.triggered.connect(self._clean_clouds)
+        pm.addAction(self._clean_act)
+
         # File → Export submenu (created above, populated here)
         xm = self._export_menu
         self._export_dxf_act = QAction("Export DXF…", self)
@@ -2083,6 +2140,14 @@ class MainWindow(QMainWindow):
         add_hl = QHBoxLayout(add_row)
         add_hl.setContentsMargins(0, 0, 0, 0)
         add_hl.addStretch(1)
+        self._add_cloud_group_btn = QPushButton("Add scan group…")
+        self._add_cloud_group_btn.setToolTip(
+            "Import many terrestrial scan-position files (e.g. up to ~300 .e57\n"
+            "exports from Cyclone REGISTER 360) as one named, manageable group\n"
+            "with a shared cleaning toggle -- see Process > Clean point clouds…"
+        )
+        self._add_cloud_group_btn.clicked.connect(self._open_cloud_group_file)
+        add_hl.addWidget(self._add_cloud_group_btn)
         self._add_cloud_btn = QPushButton("+")
         self._add_cloud_btn.setFixedWidth(24)
         self._add_cloud_btn.setToolTip("Add point cloud")
@@ -2199,6 +2264,14 @@ class MainWindow(QMainWindow):
         # Export subprocess (separate from the generate proc so a slow FreeCAD
         # export can never clobber the generate flow's single-proc guard).
         self._export_proc: Optional[QProcess] = None
+        # 'clean-clouds' batch subprocess (see cloud_clean.py) -- separate
+        # from _proc for the same reason _export_proc is: a long cleaning
+        # batch must never clobber (or be clobbered by) the render flow's
+        # single-proc guard. _clean_done/_clean_total drive the determinate
+        # progress bar by counting '▸ cleaning' markers as the CLI emits them.
+        self._clean_proc: Optional[QProcess] = None
+        self._clean_done = 0
+        self._clean_total = 0
         # Export kind waiting for a foreground render to finish (chained from
         # _on_proc_done when the user accepted the "render first" prompt).
         self._pending_export: Optional[str] = None
@@ -3112,6 +3185,20 @@ class MainWindow(QMainWindow):
         return [c for c in self._state.get("clouds", [])
                 if not self._resolve_cloud_path(c).exists()]
 
+    def _effective_clean(self, cloud: dict) -> bool:
+        """Dict-based mirror of project.Project.effective_clean, for the GUI's
+        own dict state -- the cloud's own override if set, else its group's
+        default, else off."""
+        if cloud.get("clean") is not None:
+            return bool(cloud["clean"])
+        grp_name = cloud.get("group")
+        if grp_name:
+            grp = next((g for g in self._state.get("cloud_groups", [])
+                        if g.get("name") == grp_name), None)
+            if grp is not None:
+                return bool(grp.get("clean", False))
+        return False
+
     def _cloud_key(self) -> list[str]:
         """Ordered list of cloud path strings used to key the preview cache."""
         return [c.get("path", "") for c in self._state.get("clouds", [])]
@@ -3205,41 +3292,166 @@ class MainWindow(QMainWindow):
             return "missing" if not p.exists() else ""
         return f"{n / 1e6:.1f} Mio.".replace(".0 ", " ")
 
+    def _build_cloud_row(self, cloud: dict, indent: bool = False) -> QWidget:
+        """One cloud row: name · point count · relink · remove. `indent=True`
+        (a group member) additionally gets a tri-state "inherit the group's
+        cleaning toggle / force on / force off" combo -- the per-cloud
+        override analogue of _CloudRenderRow's per-cloud checkbox pattern."""
+        row = QWidget()
+        hl = QHBoxLayout(row); hl.setContentsMargins(18 if indent else 0, 0, 0, 0)
+        hl.setSpacing(4)
+        missing = not self._resolve_cloud_path(cloud).exists()
+        nm = QLabel(cloud.get("name", ""))
+        if missing:
+            nm.setStyleSheet("color: #c0392b;")
+            nm.setToolTip(f"File not found:\n{self._resolve_cloud_path(cloud)}")
+        cnt = QLabel(self._point_count_label(cloud))
+        cnt.setStyleSheet("color: #c0392b;" if missing else "color: #888;")
+        hl.addWidget(nm); hl.addStretch(1); hl.addWidget(cnt)
+
+        if indent:
+            override = QComboBox()
+            override.addItems(["Inherit", "Clean", "Don't clean"])
+            override.setToolTip(
+                "Override this scan's cleaning independently of its group's toggle."
+            )
+            current = cloud.get("clean")
+            override.setCurrentIndex(0 if current is None else (1 if current else 2))
+            override.currentIndexChanged.connect(
+                lambda idx, n=cloud.get("name"): self._set_cloud_clean_override(n, idx))
+            hl.addWidget(override)
+
+        relink = QPushButton("🔗"); relink.setFixedWidth(24)
+        relink.setToolTip("Re-link this cloud to a different file")
+        relink.clicked.connect(
+            lambda _=False, n=cloud.get("name"): self._relink_cloud_dialog(n))
+        rm = QPushButton("−"); rm.setFixedWidth(24)
+        rm.setToolTip("Remove this cloud from the project")
+        rm.clicked.connect(lambda _=False, n=cloud.get("name"): self._remove_cloud(n))
+        hl.addWidget(relink); hl.addWidget(rm)
+        return row
+
+    def _build_cloud_group_header(self, group: dict) -> QWidget:
+        """Bold group-name row with the group-level cleaning checkbox (the
+        shared default every member inherits unless it overrides) and a
+        remove button that drops the whole group + its members."""
+        row = QWidget()
+        hl = QHBoxLayout(row); hl.setContentsMargins(0, 0, 0, 0); hl.setSpacing(4)
+        nm = QLabel(f"<b>{group.get('name', '')}</b>")
+        cb = QCheckBox("Clean")
+        cb.setToolTip(
+            "Default cleaning state for every scan in this group (see\n"
+            "Process > Clean point clouds…) -- off by default. Individual\n"
+            "scans can override this below."
+        )
+        cb.setChecked(bool(group.get("clean", False)))
+        cb.toggled.connect(lambda checked, n=group.get("name"): self._toggle_group_clean(n, checked))
+        rm = QPushButton("−"); rm.setFixedWidth(24)
+        rm.setToolTip("Remove this group and all its clouds")
+        rm.clicked.connect(lambda _=False, n=group.get("name"): self._remove_cloud_group(n))
+        hl.addWidget(nm); hl.addStretch(1); hl.addWidget(cb); hl.addWidget(rm)
+        return row
+
     def _rebuild_cloud_panel(self):
-        """Repopulate the clouds list (name · point count · remove) from state."""
+        """Repopulate the clouds list from state: grouped clouds render under
+        a bold header (name + shared cleaning checkbox + remove), followed by
+        their indented member rows; an ungrouped cloud (every existing
+        photogrammetry-style entry, unaffected by this feature) renders as a
+        flat row exactly as before."""
         while self._cloud_list_lay.count():
             it = self._cloud_list_lay.takeAt(0)
             w = it.widget()
             if w is not None:
                 w.setParent(None); w.deleteLater()
-        for cloud in self._state.get("clouds", []):
-            row = QWidget()
-            hl = QHBoxLayout(row); hl.setContentsMargins(0, 0, 0, 0); hl.setSpacing(4)
-            missing = not self._resolve_cloud_path(cloud).exists()
-            nm = QLabel(cloud.get("name", ""))
-            if missing:
-                nm.setStyleSheet("color: #c0392b;")
-            if missing:
-                nm.setToolTip(f"File not found:\n{self._resolve_cloud_path(cloud)}")
-            cnt = QLabel(self._point_count_label(cloud))
-            cnt.setStyleSheet("color: #c0392b;" if missing else "color: #888;")
-            relink = QPushButton("🔗"); relink.setFixedWidth(24)
-            relink.setToolTip("Re-link this cloud to a different file")
-            relink.clicked.connect(
-                lambda _=False, n=cloud.get("name"): self._relink_cloud_dialog(n))
-            rm = QPushButton("−"); rm.setFixedWidth(24)
-            rm.setToolTip("Remove this cloud from the project")
-            rm.clicked.connect(lambda _=False, n=cloud.get("name"): self._remove_cloud(n))
-            hl.addWidget(nm); hl.addStretch(1); hl.addWidget(cnt)
-            hl.addWidget(relink); hl.addWidget(rm)
-            self._cloud_list_lay.addWidget(row)
+        clouds = self._state.get("clouds", [])
+        grouped_names = set()
+        for grp in self._state.get("cloud_groups", []):
+            members = [c for c in clouds if c.get("group") == grp.get("name")]
+            if not members:
+                continue   # an empty group (e.g. mid-creation) has nothing to show
+            self._cloud_list_lay.addWidget(self._build_cloud_group_header(grp))
+            for cloud in members:
+                grouped_names.add(cloud.get("name"))
+                self._cloud_list_lay.addWidget(self._build_cloud_row(cloud, indent=True))
+        for cloud in clouds:
+            if cloud.get("name") in grouped_names:
+                continue
+            self._cloud_list_lay.addWidget(self._build_cloud_row(cloud))
         # The separator only makes sense between the row list and the "+" button;
         # with no clouds there is nothing above it to separate from.
-        self._cloud_sep.setVisible(bool(self._state.get("clouds")))
+        self._cloud_sep.setVisible(bool(clouds))
         self._refresh_props_clouds()
         # Cell size / transparent-background / tile-big-PNG sync now lives
         # in ProjectSettingsDialog.refresh() (v0.34.0) -- nothing to do here,
         # those controls no longer live in this panel.
+
+    def _toggle_group_clean(self, group_name: str, checked: bool):
+        grp = next((g for g in self._state.get("cloud_groups", [])
+                    if g.get("name") == group_name), None)
+        if grp is None or bool(grp.get("clean", False)) == checked:
+            return
+        grp["clean"] = checked
+        self._mark_dirty()
+        self._save()
+        state_txt = "enabled" if checked else "disabled"
+        self._status.showMessage(
+            f"Cleaning {state_txt} for '{group_name}' — "
+            "run Process > Clean point clouds… to apply", 4000
+        )
+
+    def _set_cloud_clean_override(self, cloud_name: str, combo_index: int):
+        cloud = next((c for c in self._state.get("clouds", [])
+                      if c.get("name") == cloud_name), None)
+        if cloud is None:
+            return
+        value = (None, True, False)[combo_index]
+        if cloud.get("clean") == value:
+            return
+        cloud["clean"] = value
+        self._mark_dirty()
+        self._save()
+        label = {None: "inherit its group's setting",
+                 True: "always clean", False: "never clean"}[value]
+        self._status.showMessage(f"'{cloud_name}' set to {label}", 4000)
+
+    def _remove_cloud_group(self, group_name: str):
+        """Remove a group and every cloud that belongs to it (with
+        confirmation) -- mirrors _remove_cloud's cleanup shape, applied to
+        each member."""
+        members = [c.get("name") for c in self._state.get("clouds", [])
+                   if c.get("group") == group_name]
+        resp = QMessageBox.question(
+            self, "Remove scan group",
+            f"Remove group '{group_name}' and its {len(members)} scan(s)?\n\n"
+            "This only removes them from the project -- the source files "
+            "themselves are untouched.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if resp != QMessageBox.StandardButton.Yes:
+            return
+        self._bg_cancel(requeue=True)
+        self._state["cloud_groups"] = [
+            g for g in self._state.get("cloud_groups", []) if g.get("name") != group_name
+        ]
+        self._state["clouds"] = [
+            c for c in self._state.get("clouds", []) if c.get("group") != group_name
+        ]
+        for grp in ("facades", "sections", "plans"):
+            for item in self._state.get(grp, []):
+                sel = item.get("clouds")
+                if sel:
+                    sel = [n for n in sel if n not in members]
+                    item["clouds"] = sel or None
+        self._rebuild_cloud_panel()
+        self._mark_dirty()
+        if self._state.get("clouds"):
+            self._save()
+            self._regenerate_preview()
+        else:
+            self._top_canvas.clear_image()
+            self._side_canvas.clear_image()
+            self._status.showMessage("No clouds", 3000)
 
     def _refresh_props_clouds(self):
         """Sync each props widget's 'Render from' checkboxes to the cloud list."""
@@ -3404,7 +3616,7 @@ class MainWindow(QMainWindow):
                    and c.get("path") == stored for c in clouds):
                 continue  # already present
             clouds.append({"name": self._unique_item_name("clouds", las_path.name),
-                           "path": stored})
+                           "path": stored, "group": None, "clean": None})
             added.append(clouds[-1]["name"])
         if not added:
             return
@@ -3416,6 +3628,74 @@ class MainWindow(QMainWindow):
         self._status.showMessage(f"Added cloud {label} — rendering preview…")
         # Adding a cloud makes the cached preview stale; there is no more manual
         # "Generate preview" button, so re-render it now.
+        self._regenerate_preview()
+
+    def _open_cloud_group_file(self):
+        """'Add scan group…' button handler: import many scan-position files
+        (e.g. up to ~300 individual .e57 exports from Cyclone REGISTER 360)
+        as one named group, sharing a default cleaning toggle (see
+        cloud_clean.py). Reuses the same multi-select file picker as the
+        ordinary 'Add point cloud' flow."""
+        start_dir = str(self._toml_path.parent) if self._toml_path else _last_dir()
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Add scan group", start_dir,
+            "Point clouds (*.laz *.las *.e57);;All files (*)",
+        )
+        if not paths:
+            return
+        suggested = _common_filename_prefix([Path(p).stem for p in paths]) or "Scan group"
+        group_name, ok = QInputDialog.getText(
+            self, "Add scan group", "Group name:", text=suggested,
+        )
+        if not ok or not group_name.strip():
+            return
+        self._add_cloud_group([Path(p) for p in paths], group_name.strip())
+
+    def _add_cloud_group(self, las_paths: list[Path], group_name: str):
+        """Add every path in `las_paths` as a [[clouds]] entry tagged with
+        `group_name`. Reuses an existing group of that EXACT name (so a
+        group can be grown incrementally across several "Add scan group…"
+        imports, e.g. as more scan positions become available) rather than
+        creating a same-named duplicate; any other name creates a new group
+        (de-duplicated via _unique_item_name, same as every other named
+        collection in this app)."""
+        if not las_paths:
+            return
+        _remember_dir(las_paths[0])
+        if not self._ensure_saved_location():
+            return
+
+        groups = self._state.setdefault("cloud_groups", [])
+        existing = next((g for g in groups if g.get("name") == group_name), None)
+        created_new = existing is None
+        if existing is None:
+            name = self._unique_item_name("cloud_groups", group_name)
+            groups.append({"name": name, "clean": False})   # off by default -- opt-in
+        else:
+            name = existing["name"]
+
+        clouds = self._state.setdefault("clouds", [])
+        added: list[str] = []
+        for las_path in las_paths:
+            stored = self._store_cloud_path(las_path)
+            if any(Path(c.get("path", "")).name == las_path.name
+                   and c.get("path") == stored for c in clouds):
+                continue  # already present
+            clouds.append({"name": self._unique_item_name("clouds", las_path.name),
+                           "path": stored, "group": name, "clean": None})
+            added.append(clouds[-1]["name"])
+        if not added:
+            if created_new:
+                groups.pop()   # nothing was actually added -- don't leave an empty group
+            return
+        self._bg_cancel(requeue=True)
+        self._rebuild_cloud_panel()
+        self._mark_dirty()
+        self._save()
+        verb = "Added" if created_new else "Added to"
+        self._status.showMessage(
+            f"{verb} scan group '{name}': {len(added)} file(s) — rendering preview…"
+        )
         self._regenerate_preview()
 
     def _start_cloud_load(self, las_paths):
@@ -3506,6 +3786,7 @@ class MainWindow(QMainWindow):
         self._gen_sel_act.setEnabled(not generating and self._selected_key is not None)
         has_cloud = bool(self._state.get("clouds"))
         self._regen_act.setEnabled(not generating and has_cloud)
+        self._clean_act.setEnabled(not generating)
         self._set_exporting(generating)
 
     def _generate_all(self):
@@ -3638,6 +3919,103 @@ class MainWindow(QMainWindow):
             self, "Generation failed",
             "Could not start the cloud2section CLI subprocess.\n\n"
             f"Command: {sys.executable} -m cloud2section run …",
+        )
+
+    # ── cloud cleaning (Process > Clean point clouds…) ────────────────────────
+    # Explicit batch action, not the instant-debounce background render queue
+    # -- cleaning is potentially a very long operation across many scan
+    # stations (see cloud_clean.py's performance notes) and needs visible,
+    # cancelable progress, same shape as _run_generate but its own subprocess
+    # (_clean_proc) so it can never clobber (or be clobbered by) a render.
+
+    def _clean_clouds(self):
+        if self._toml_path is None:
+            QMessageBox.warning(self, "No project", "Save the project first.")
+            return
+        if self._loader and self._loader.isRunning():
+            QMessageBox.warning(self, "Loading", "Wait for the cloud to finish loading.")
+            return
+        if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        if self._clean_proc and self._clean_proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        targets = [c for c in self._state.get("clouds", []) if self._effective_clean(c)]
+        if not targets:
+            QMessageBox.information(
+                self, "Nothing to clean",
+                "No clouds have cleaning enabled.\n\n"
+                "Toggle it for a scan group (or an individual cloud) in the "
+                "Clouds panel first."
+            )
+            return
+        self._bg_cancel(requeue=True)   # in-flight renders used the old cloud set
+        self._save()
+        self._clean_total = len(targets)
+        self._clean_done = 0
+        self._log_win.append(f"\n▶ cloud2section clean-clouds {self._toml_path.name}\n")
+        self._clean_proc = QProcess()
+        self._clean_proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self._clean_proc.setProcessEnvironment(_spawn_env())
+        self._clean_proc.readyReadStandardOutput.connect(self._on_clean_proc_output)
+        self._clean_proc.finished.connect(self._on_clean_proc_done)
+        self._clean_proc.errorOccurred.connect(self._on_clean_proc_error)
+        self._clean_proc.start(sys.executable,
+                               ["-m", "cloud2section", "clean-clouds", str(self._toml_path)])
+        self._set_generating(True)
+
+        try:
+            self._progress_dlg.cancel_requested.disconnect()
+        except Exception:
+            pass
+        self._progress_dlg.cancel_requested.connect(self._cancel_clean)
+        self._progress_dlg.set_message(f"Cleaning 0/{self._clean_total} scan(s)…")
+        self._progress_dlg.set_progress(0)
+        self._progress_dlg.setModal(True)
+        self._progress_dlg.show()
+
+    def _cancel_clean(self):
+        if self._clean_proc and self._clean_proc.state() != QProcess.ProcessState.NotRunning:
+            _kill_process_tree(self._clean_proc)
+        self._progress_dlg.hide()
+        self._set_generating(False)
+        self._log_win.append("\n✗ Cancelled\n")
+
+    def _on_clean_proc_output(self):
+        raw = bytes(self._clean_proc.readAllStandardOutput()).decode("utf-8", errors="replace")
+        self._log_win.append(raw)
+        # Count '▸ cleaning' markers (cli.py's clean-clouds emits one per
+        # station, in real completion order -- see its own docstring) to
+        # drive a genuinely determinate progress bar.
+        for line in raw.splitlines():
+            if "▸ cleaning" in line:
+                self._clean_done = min(self._clean_done + 1, self._clean_total)
+                pct = int(100 * self._clean_done / max(1, self._clean_total))
+                self._progress_dlg.set_progress(pct)
+                self._progress_dlg.set_message(
+                    f"Cleaning {self._clean_done}/{self._clean_total} scan(s)…"
+                )
+
+    def _on_clean_proc_done(self, code: int, _):
+        self._log_win.append(f"\n{'✓ Done' if code == 0 else f'✗ Exited {code}'}\n")
+        self._set_generating(False)
+        self._progress_dlg.hide()
+        if code == 0:
+            # Cleaned output invalidates cached point counts and the merged
+            # top/side preview (it now reads different -- cleaned -- data).
+            self._point_count_cache.clear()
+            self._rebuild_cloud_panel()
+            self._regenerate_preview()
+
+    def _on_clean_proc_error(self, err):
+        if err != QProcess.ProcessError.FailedToStart:
+            return
+        self._log_win.append("\n✗ Could not start the cloud2section CLI.\n")
+        self._set_generating(False)
+        self._progress_dlg.hide()
+        QMessageBox.critical(
+            self, "Cleaning failed",
+            "Could not start the cloud2section CLI subprocess.\n\n"
+            f"Command: {sys.executable} -m cloud2section clean-clouds …",
         )
 
     # ── background render queue ───────────────────────────────────────────────
@@ -4292,12 +4670,14 @@ class MainWindow(QMainWindow):
             event.ignore()
 
     def _is_rendering(self) -> bool:
-        """True while a foreground generate/export or the background render
-        queue has a subprocess actually running."""
+        """True while a foreground generate/export/clean or the background
+        render queue has a subprocess actually running."""
         return ((self._proc is not None
                  and self._proc.state() != QProcess.ProcessState.NotRunning)
                 or (self._export_proc is not None
                     and self._export_proc.state() != QProcess.ProcessState.NotRunning)
+                or (self._clean_proc is not None
+                    and self._clean_proc.state() != QProcess.ProcessState.NotRunning)
                 or self._bg_running())
 
     def closeEvent(self, event):

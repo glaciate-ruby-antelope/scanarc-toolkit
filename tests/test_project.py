@@ -232,6 +232,74 @@ path = "a.xyz"
 """))
 
 
+# ── Cloud groups + cleaning toggle (cloud_clean.py's data model) ──────────
+
+def test_cloud_group_roundtrip_and_effective_clean(tmp_path):
+    proj = load_project(_write(tmp_path, """
+[project]
+name = "x"
+
+[[cloud_groups]]
+name = "scans"
+clean = true
+
+[[clouds]]
+name = "a"
+path = "a.laz"
+group = "scans"
+
+[[clouds]]
+name = "b"
+path = "b.laz"
+group = "scans"
+clean = false
+
+[[clouds]]
+name = "c"
+path = "c.laz"
+"""))
+    assert [g.name for g in proj.cloud_groups] == ["scans"]
+    assert proj.cloud_groups[0].clean is True
+
+    by_name = {c.name: c for c in proj.clouds}
+    assert proj.effective_clean(by_name["a"]) is True   # inherits group default
+    assert proj.effective_clean(by_name["b"]) is False  # explicit per-cloud override
+    assert proj.effective_clean(by_name["c"]) is False  # standalone, no group -> off
+
+
+def test_cloud_group_absent_gives_empty_list(tmp_path):
+    proj = load_project(_write(tmp_path, BASIC))
+    assert proj.cloud_groups == []
+    assert proj.effective_clean(proj.clouds[0]) is False
+
+
+def test_duplicate_cloud_group_names_raise(tmp_path):
+    with pytest.raises(ValueError, match="Duplicate cloud group names"):
+        load_project(_write(tmp_path, """
+[project]
+name = "x"
+[[cloud_groups]]
+name = "g"
+[[cloud_groups]]
+name = "g"
+[[clouds]]
+name = "a"
+path = "a.laz"
+"""))
+
+
+def test_unknown_cloud_group_reference_raises(tmp_path):
+    with pytest.raises(ValueError, match="unknown group"):
+        load_project(_write(tmp_path, """
+[project]
+name = "x"
+[[clouds]]
+name = "a"
+path = "a.laz"
+group = "nope"
+"""))
+
+
 def test_inverted_plan_z_raises(tmp_path):
     with pytest.raises(ValueError, match="z_bottom"):
         load_project(_write(tmp_path, """

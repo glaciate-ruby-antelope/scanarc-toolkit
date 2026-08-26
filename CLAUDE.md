@@ -38,6 +38,7 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── geometry.py      vertical plane from 2 XY picks, projection math
 │   ├── projection.py    vectorised voxel X-ray + surface render (numpy only)
 │   ├── rooms.py         auto-detect room footprints + floor/ceiling per plan (numpy only)
+│   ├── cloud_clean.py   voxel-grid point-cloud cleaning + scan-group caching (numpy only)
 │   ├── project.py       TOML loader + dataclasses (Project, SectionDef, PlanDef)
 │   ├── layout.py        sections.json → flat-layout primitives shared by every exporter
 │   ├── freecad_macro.py .FCMacro emitter (consumes layout.py's Layout; optional TechDraw print pages)
@@ -48,7 +49,7 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── canvas.py        QGraphicsView canvases + interactive items
 │   └── resources/       bundled title-block SVG + utility .FCMacro files (package data;
 │                          single source of truth — see "Exports"/"Print pages" below)
-├── tests/              ← pytest suite (geometry/projection/rooms/project/CLI helpers/GUI TOML I/O/
+├── tests/              ← pytest suite (geometry/projection/rooms/cloud_clean/project/CLI helpers/GUI TOML I/O/
 │   │                     layout goldens/DXF readback/exports/GUI export+queue)
 │   └── data/           ← layout fixtures + golden .FCMacro files (see test_layout.py)
 ├── example/
@@ -178,7 +179,10 @@ Implementation: `project.CloudDef` + `SectionDef.clouds`/`PlanDef.clouds`;
 `load_project` parses `[[clouds]]` (or synthesizes one from legacy `las_file`),
 enforces unique names and valid references. The CLI loads all clouds **once** via
 `cli._load_all_clouds` into a single concatenated `points`/`colors` array plus a
-per-point `source` tag (uint8 cloud id); `cli._select_subset` returns the full
+per-point `source` tag (**uint16**, not uint8 — a scan-group import can carry
+up to ~300 clouds, and uint8 silently wraps at 256, misattributing points to
+the wrong cloud; found and fixed while building that feature, v0.38.0);
+`cli._select_subset` returns the full
 arrays uncopied when `clouds is None`, else masks by `source` — so the all-clouds
 default keeps the single-resident-set memory profile and only a disabled-cloud
 render pays a (small) subset copy. The GUI shows a **Clouds** panel (add/remove)
@@ -191,6 +195,232 @@ GUI/`project.py` legacy `las_file` synthesis, CLI `init` template) — this is t
 identifier used by the panel label, the Render-from checkboxes, and per-section
 `clouds = [...]` references, so it must stay consistent everywhere. Explicit
 `[[clouds]]` names a user chose are preserved verbatim.
+
+### Scan groups + point-cloud cleaning (cloud_clean.py; v0.38.0)
+
+Batch-imports many terrestrial scan-position files (the real workflow: Leica
+Cyclone REGISTER 360 exports each registered/cropped scan position as its
+own `.e57`, up to ~300 per project) as one named **group**, with an
+optional, off-by-default **cleaning** pass (noise/sensor-artifact and
+mirror/glass-reflection-artifact removal) toggled for the whole group and
+overridable per individual cloud.
+
+**Schema** (`project.py`): a new `[[cloud_groups]]` table (`name`,
+`clean: bool = False`) plus two new optional `[[clouds]]` keys: `group`
+(membership tag) and `clean: Optional[bool]` (`None` = inherit the group's
+default). `Project.effective_clean(cd)` resolves the tri-state: the cloud's
+own override if set, else its group's default, else off. A standalone
+cloud (`group` unset — every existing photogrammetry-cloud project is
+unaffected) is always off unless explicitly overridden itself. GUI mirror:
+`MainWindow._effective_clean(cloud_dict)`, same resolution on the dict
+state. **The `clean: None` inherit sentinel must never round-trip to an
+explicit `clean = false`** in the TOML (`gui._write_toml` only emits the
+key when `cloud.get("clean") is not None`) — writing it unconditionally
+would silently pin every group member to "don't clean" the moment the GUI
+saves.
+
+**Why classical statistics, not deep learning, and why voxel-grid, not
+KD-tree** (both decided through extended back-and-forth, not assumed):
+SOTA point-cloud denoising models (PointCleanNet, SSPCN, octree-CNN
+upsample-clean) are trained/benchmarked on small-scale synthetic
+object-level noise, not 100M+-point architectural surveys with
+multi-bounce laser-through-glass artifacts — using one out of domain would
+be a gamble, on top of a much heavier dependency (PyTorch/ONNX + model
+weights) than this app has ever carried. And even the classical route
+initially reached for scipy's `cKDTree` for genuine k-NN search, until a
+hard constraint — a 300-station batch must run on a normal laptop in hours,
+not days — ruled it out: true k-NN queries at this point scale, ×300,
+risks exactly that. The fix is the same **voxel-grid binning** technique
+`projection.py` and `rooms.py` already use elsewhere in this codebase for
+density/neighbor estimation (single O(N) `np.bincount` pass, no tree
+construction) — which also means the whole feature needs **no new hard
+dependency** at all.
+
+**Algorithm** (`cloud_clean.py`, numpy-only): a fixed `_CLEAN_VOXEL_SIZE_M
+= 0.05` grid (auto-doubles past `_MAX_CLEAN_VOXELS`, never hard-fails an
+unattended batch), `_box_sum_3d` (separable shift-and-add neighbor sum,
+in-place slice addition rather than building full zero-filled shift copies
+first — halves the full-size temporary arrays alive at once, which matters
+since `_MAX_CLEAN_VOXELS` allows grids up to 1.6 GB per float64 array; same
+technique as `rooms.py`'s `_binary_dilate`/`_binary_close` but a sum over a
+real 3D volume). Robust statistics throughout: **median + MAD, not
+mean/std** (skewed by the very outliers being detected) and not IQR (MAD's
+50% breakdown point stays reliable even when a whole spatially-localized
+cluster, not just scattered points, is corrupted) — per a box-plot/z-score
+outlier-removal reference the user found, which independently validated
+this as the same technique published literature and Cyclone 3DR's own
+non-AI "automatic filters" use, not a corner-cut.
+
+**The general signal's MAD runs on log(density), not raw density — a real
+bug found and fixed by testing against an actual building scan, not just
+synthetic data.** Raw voxel-neighbor density varies *multiplicatively*
+across a real surface (distance-squared falloff, angle of incidence,
+reflectivity) even for entirely valid points, so its MAD is wide enough
+that `median - k·1.4826·MAD` goes far below zero — the signal silently
+never fired at all (confirmed: 0% flagged on a real 4.5M-point room-scale
+crop, density median 1342 / MAD 794 at `_MAD_K=3.5`). Log-transforming
+density first (always defined — a point always includes itself in its own
+neighborhood count, so density ≥ 1) turns that multiplicative spread into
+an additive one MAD can actually characterize: the same real crop then
+flags a plausible 0.68% of points, and a 37M-point real building-wide scan
+flags 0.14% in ~5.6 s. **Residual known limitation**: this assumes a
+roughly unimodal population even in log-space — a genuinely bimodal
+density distribution (a large minority forming its own coherent
+low-density mode, not just scattered noise) could still inflate the MAD
+enough to disable the signal for that station. The `_MAX_REMOVED_FRAC`
+guardrail catches the opposite failure (too aggressive) but not this one
+(too permissive); a real project hitting this needs a real fix (e.g. a
+local rather than whole-station MAD), not a workaround.
+
+Four signals, **rejecting a point if ANY fires** (each tuned
+conservatively/high-precision, so OR-combining independent specialists
+catches structurally distinct artifact types without needing relative-weight
+calibration against labeled data that doesn't exist):
+1. **General density outlier** (always runs) — the CloudCompare-SOR
+   equivalent: abnormally sparse voxel-neighbor count.
+2. **Normal-consistency** (only if normals present): a point whose normal
+   disagrees with its neighborhood's mean, OR whose neighborhood's own
+   averaged-unit-normal length (a standard directional-concentration
+   measure — 1.0 = aligned, 0.0 = scattered) is itself too low to trust.
+3. **Intensity-anomaly + isolation** (only if intensity present): deviates
+   from the station's **global** median by more than a MAD threshold **AND**
+   is spatially isolated — both, not either. Deliberately compared against
+   the *global* median, not a local neighborhood mean: a tight cluster of
+   ghost/multi-path points (exactly the case this targets) tends to share
+   similarly anomalous intensity, so a local-mean comparison self-cancels
+   (found as a real bug while testing — a planted isolated+anomalous
+   cluster went undetected because each point's "neighbors" were the other
+   ghost points, making the cluster look internally consistent).
+4. **Row/column range-discontinuity** (structured E57 scans only, per scan
+   index — never across a concatenated multi-scan file): a point's range
+   from `scan_position` jumps by more than `_RANGE_JUMP_M` relative to its
+   4 immediate raster neighbors — the classic "mixed pixel"/edge
+   multi-bounce signature. Pure 2D array indexing, no voxel grid — the
+   cheapest signal of all.
+
+`_MAX_REMOVED_FRAC = 0.25` guardrail: a station over this is still cleaned
+and cached (never blocks an unattended 300-file batch) but emits a loud
+`[WARNING]`. `_CLEAN_ALGO_VERSION` is bumped on any constant/algorithm
+change, invalidating every cache in one step.
+
+**Normals: a real capability, but field name unverified.** Leica Cyclone
+REGISTER 360 can export normals in `.e57` via a **proprietary extension not
+part of the base ASTM E57 spec** (confirmed via Register 360's own docs and
+`pye57`'s source — `SUPPORTED_POINT_FIELDS` is a hardcoded whitelist of
+ASTM-standard names only). `read_e57_station` handles this defensively:
+inspects the scan's actual field list (`ScanHeader.point_fields`, the
+literal XML element names present) against a short candidate-name list
+(e.g. `nor:normalX/Y/Z`, an informal convention confirmed to require its
+own registered E57 extension namespace — verified empirically, `libe57`
+raises "path name not well formed" without it, which is a WRITER concern
+only, not a reader one). **If cleaning is enabled but nothing matches, it
+logs the actual field names found** — self-diagnosing, so the user's first
+real Leica-normals-exported file makes the true convention obvious instead
+of failing silently. Reading a matched field set requires patching
+`pye57.e57.SUPPORTED_POINT_FIELDS` at runtime (confirmed: a plain,
+patchable module dict) and a custom read path via `E57.make_buffers()` —
+`read_scan()`'s public API only exposes fixed `intensity`/`colors`/
+`row_column` kwargs, no way to request an extra field. **Normals are
+direction vectors — rotate only, never translate** (`header.rotation_matrix
+@ n`, no translation): reusing `E57.to_global` (which adds translation)
+here would silently corrupt every rotated station's normal field — verified
+correct end-to-end against a synthetic E57 built via raw `libe57`
+primitives (pye57's own `write_scan_raw()` cannot emit an unlisted/patched
+field — confirmed: it only builds prototype nodes for a hardcoded field
+set, silently dropping anything else even after `SUPPORTED_POINT_FIELDS` is
+patched) with a known 90° rotation + translation, asserting the read-back
+normals match a pure rotation and specifically do NOT match a
+rotate-and-translate result.
+
+Photogrammetry/LAS clouds get whichever signals their format actually
+carries: intensity via laspy's native `intensity` attribute (present in
+every point format, simply never read by this app before this feature);
+normals via **LAS 1.4 extra dimensions** (confirmed via `laspy 2.7.0`'s
+`point_format.extra_dimension_names`), a de facto convention tools like
+Metashape/RealityCapture use, checked case-insensitively against a short
+candidate list. No row/column signal ever (unstructured) — a bare XYZ+RGB
+cloud with neither gets baseline density-MAD filtering only, an explicit,
+expected capability floor, not a silent degradation.
+
+**Caching, not recomputed on every load.** `<output_dir>/clean_cache/
+<key>.laz` + `<key>.json`, `key` = 16-hex SHA1 of the resolved absolute
+source path (not basename — collisions are realistic across many
+sibling-folder files). Metadata JSON pins source path/mtime/size +
+`_CLEAN_ALGO_VERSION`; `is_cache_valid` checks all four. Cache format:
+laspy **point format 3** (confirmed — format 6 has no RGB, 3 does, the
+minimal format keeping surface-mode's colour intact); only XYZ+RGB
+persisted (intensity/normals/row-col were transient algorithm inputs with
+no downstream consumer today). `resolve_effective_clouds(proj)` swaps a
+`CloudDef`'s `.path` to its cache file when cleaning is enabled and valid,
+else returns it unchanged plus a warning — the **single swap point**,
+wired into `run()`'s and `probe()`'s existing `_load_all_clouds(proj.clouds)`
+call sites and the GUI's preview-load path, so cleaned data reaches every
+consumer with no separate plumbing.
+
+**Trigger: explicit batch action, not the debounce queue.** `cloud2section
+clean-clouds <toml> [--only NAME]... [--jobs N] [--force]` — every
+effectively-enabled, not-already-validly-cached cloud, via
+`ProcessPoolExecutor` (each worker opens its own file independently — no
+shared-memory forking trick, unlike `run`'s render jobs). New
+`_RAM_GB_PER_JOB_CLEAN = 4.0` budget (cleaning retains its whole per-point
+working set for one station at a time — no chunk-and-discard, since the
+full-station accept/reject mask must span the file to write the cache;
+~60 B/point), feeding `_auto_jobs_for_budget` (the render path's
+`_default_auto_jobs` refactored to share this core, parameterized on the
+per-job budget instead of hardcoding xray/surface). GUI: **Process > Clean
+point clouds…**, modelled on `_run_generate` but its own subprocess
+(`_clean_proc`, so a long cleaning batch can never clobber or be clobbered
+by a render) with a **determinate** progress bar — parses the CLI's
+flushed `▸ cleaning <name> …` marker, emitted in real completion order via
+`as_completed` (not submission order — markers must reflect real progress,
+unlike `run`'s parallel path, which has no per-job marker at all; cleaning
+runs far longer per item and specifically earns the extra bar-driving
+plumbing render didn't need). Performance, honestly hedged: read + O(N)
+cleaning passes + LAZ cache write (the dominant cost, ~1-3 M pts/s) is
+roughly 20-40 s/station: 1.7-3.3 h for 300 stations serial, ~20-60 min with
+`ProcessPoolExecutor` parallelism on a typical laptop — **unvalidated
+against a real 300-file project**, needs a real measurement.
+
+**GUI surface**: "Add scan group…" button beside the ordinary "+" (Clouds
+panel) reuses the already-multi-select `QFileDialog.getOpenFileNames`, then
+prompts for a group name (suggested from `_common_filename_prefix` of the
+selected files' stems). **Typing an EXISTING group's exact name grows that
+group instead of creating a same-named duplicate** (`_add_cloud_group`,
+found and fixed during review — the first version always minted a new
+`_unique_item_name`-suffixed group regardless, silently contradicting its
+own docstring) — lets a group be built up incrementally across several
+imports as more scan positions become available, without disturbing that
+group's already-set `clean` toggle. `_rebuild_cloud_panel` renders a
+grouped cloud under a bold header (name + shared `Clean` checkbox + remove)
+with indented member rows; each member gets a 3-item "Inherit / Clean /
+Don't clean" combo (not a tri-state checkbox — Qt's `PartiallyChecked`
+reads ambiguous for "inherit a boolean," an explicit combo entry is
+self-describing) — the direct analogue of `_CloudRenderRow`'s per-cloud
+override pattern. An ungrouped cloud (every existing photogrammetry-cloud
+project) renders as a flat row, byte-for-byte the same as before this
+feature existed; a cloud whose `group` dangles (references a group that no
+longer exists — e.g. a hand-edited TOML) degrades to the same flat
+treatment rather than crashing or vanishing. Removing a group removes its
+member clouds too (confirmed, same shape as single-cloud remove);
+`_ensure_clouds_present`'s existing batch-confirm-then-relink flow already
+handles "many missing files at once" with no changes needed.
+
+**One bad file must never abort an unattended ~300-file batch** — found
+during review: `clean-clouds` originally let a per-station exception
+(corrupt/unreadable file) propagate uncaught, killing the whole batch after
+whatever had completed so far. Fixed with the same "warn and keep going"
+posture `run()`'s own per-job try/except already applies to render jobs,
+in both the sequential and `ProcessPoolExecutor` (`fut.result()`) paths —
+verified against a real corrupt-file-in-a-batch case for both.
+
+**Not solved by this feature, stated explicitly**: aggregate render-time
+memory for a full 300-station project. `_load_all_clouds` resident-loads
+every cloud as float64 XYZ; 300 cropped stations at a plausible 10-20M
+points each is 3-6 **billion** points — 70+ GB, an order of magnitude past
+this app's documented tested ceiling (~225M points / 32 GB). Cleaning
+itself is per-station and bounded; *rendering* a fully-merged 300-station
+project is a separate, unsolved problem for a future iteration once a real
+project's point-count profile is known.
 
 ### Facade slab model
 
@@ -2475,7 +2705,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.37.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.38.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

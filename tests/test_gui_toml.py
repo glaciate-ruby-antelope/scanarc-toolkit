@@ -31,8 +31,8 @@ def test_full_project_roundtrips(tmp_path):
         dark_background=True, tile_big_png=True,
     )
     state["clouds"] = [
-        {"name": "lidar", "path": "cloud/scan.laz"},
-        {"name": "photo", "path": "../photo.e57"},
+        {"name": "lidar", "path": "cloud/scan.laz", "group": None, "clean": None},
+        {"name": "photo", "path": "../photo.e57", "group": None, "clean": None},
     ]
     state["facades"] = [{
         "name": "nord", "p1": [0.0, 0.0], "p2": [10.0, 0.0],
@@ -128,7 +128,54 @@ name = "x"
 las_file = "cloud/scan.e57"
 """, encoding="utf-8")
     out = _load_state_from_toml(p)
-    assert out["clouds"] == [{"name": "scan.e57", "path": "cloud/scan.e57"}]
+    assert out["clouds"] == [
+        {"name": "scan.e57", "path": "cloud/scan.e57", "group": None, "clean": None}
+    ]
+
+
+# ── Cloud groups (cloud_clean.py's data model) ────────────────────────────
+
+def test_cloud_group_roundtrips(tmp_path):
+    state = _default_state()
+    state["project"]["name"] = "X"
+    state["cloud_groups"] = [{"name": "scans", "clean": True}]
+    state["clouds"] = [
+        {"name": "a.e57", "path": "cloud/a.e57", "group": "scans", "clean": None},
+        {"name": "b.e57", "path": "cloud/b.e57", "group": "scans", "clean": False},
+        {"name": "photo.laz", "path": "cloud/photo.laz", "group": None, "clean": None},
+    ]
+    out = _roundtrip(state, tmp_path)
+    assert out["cloud_groups"] == [{"name": "scans", "clean": True}]
+    assert out["clouds"] == state["clouds"]
+
+
+def test_cloud_group_inherit_never_emits_a_clean_key(tmp_path):
+    """Regression guard: `clean: None` (inherit the group's default) must
+    NEVER round-trip to an explicit `clean = false` in the TOML -- that
+    would silently pin every group member to "don't clean" the moment the
+    GUI saves."""
+    state = _default_state()
+    state["project"]["name"] = "X"
+    state["cloud_groups"] = [{"name": "scans", "clean": True}]
+    state["clouds"] = [
+        {"name": "a.e57", "path": "cloud/a.e57", "group": "scans", "clean": None},
+    ]
+    p = tmp_path / "t.toml"
+    _write_toml(state, p)
+    text = p.read_text(encoding="utf-8")
+    assert "clean" not in text.split("[[clouds]]")[1]   # nothing under the [[clouds]] entry
+    out = _load_state_from_toml(p)
+    assert out["clouds"][0]["clean"] is None
+
+
+def test_no_cloud_groups_emits_no_key(tmp_path):
+    state = _default_state()
+    state["project"]["name"] = "X"
+    p = tmp_path / "t.toml"
+    _write_toml(state, p)
+    assert "cloud_groups" not in p.read_text(encoding="utf-8")
+    out = _load_state_from_toml(p)
+    assert out["cloud_groups"] == []
 
 
 def test_cell_size_change_survives_the_full_write_and_cli_load_path(tmp_path):

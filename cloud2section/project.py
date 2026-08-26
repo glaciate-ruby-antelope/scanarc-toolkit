@@ -53,6 +53,19 @@ path = "cloud/lidar.laz"          # relative to this TOML file
 name = "photo"
 path = "cloud/photo.e57"
 
+# Optional: a named group of scan-position clouds (e.g. up to ~300 individual
+# .e57 exports from Cyclone REGISTER 360), with an opt-in, off-by-default
+# cleaning pass (see cloud_clean.py) toggled for the whole group at once.
+# [[cloud_groups]]
+# name  = "EG scans"
+# clean = true                     # group-level default (default false)
+#
+# [[clouds]]
+# name  = "Scan_001.e57"
+# path  = "cloud/EG/Scan_001.e57"
+# group = "EG scans"               # membership tag; must match a [[cloud_groups]] name
+# # clean = false                  # optional per-cloud override; omitted = inherit the group's `clean`
+
 [[facades]]
 name   = "nord"
 points = [[0.0, 0.0], [10.0, 0.0]]   # 2 XY picks from CloudCompare
@@ -73,7 +86,7 @@ clouds   = ["photo"]   # render from only the sparse photogrammetry cloud
 """
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 from typing import Optional
@@ -119,6 +132,18 @@ class CloudDef:
     """A named point cloud file (the name is the user-facing tag)."""
     name: str
     path: Path   # resolved absolute path
+    group: Optional[str] = None  # membership in a [[cloud_groups]] entry; None = standalone
+    clean: Optional[bool] = None  # per-cloud cleaning override; None = inherit the group's
+                                   # `clean` default (see Project.effective_clean) -- not
+                                   # meaningful for a standalone (group=None) cloud
+
+
+@dataclass
+class CloudGroupDef:
+    """A named batch of clouds (e.g. many individual terrestrial scan-position
+    .e57 exports) sharing one default cleaning toggle. See cloud_clean.py."""
+    name: str
+    clean: bool = False   # off by default -- cleaning is strictly opt-in
 
 
 @dataclass
@@ -200,6 +225,9 @@ class Project:
     drawn_by:        str = ""
     drawn_date:      str = ""              # "DD/MM/YYYY", freeform display string
     scale:           str = SCALE_OPTIONS[0]  # one of SCALE_OPTIONS; default "1:100"
+    # Named batches of clouds sharing a default cleaning toggle (see
+    # cloud_clean.py) -- a [[clouds]] entry opts in via its own `group` field.
+    cloud_groups:    list["CloudGroupDef"] = field(default_factory=list)
     # Georeference of the project origin (the Z=0 door threshold), CH1903+/LV95.
     # Stored only (Title block dialog + TOML) -- never printed on the page.
     origin_e:         Optional[float] = None  # LV95 East (m), e.g. 2600000.0
@@ -211,6 +239,19 @@ class Project:
     @property
     def cloud_names(self) -> list[str]:
         return [c.name for c in self.clouds]
+
+    def effective_clean(self, cd: "CloudDef") -> bool:
+        """Whether cleaning (cloud_clean.py) should apply to this cloud:
+        the cloud's own override if set, else its group's default, else off.
+        A standalone cloud (cd.group is None) is always False unless it
+        carries an explicit per-cloud override of its own."""
+        if cd.clean is not None:
+            return cd.clean
+        if cd.group:
+            grp = next((g for g in self.cloud_groups if g.name == cd.group), None)
+            if grp is not None:
+                return grp.clean
+        return False
 
 
 def compute_drawing_numbers(proj: "Project") -> dict[str, dict[str, int]]:
@@ -441,11 +482,27 @@ def load_project(toml_path: Path) -> Project:
             drawing_number=(int(p["drawing_number"]) if "drawing_number" in p else None),
         )
 
+    # ── Cloud groups: named batches of clouds sharing a default `clean` toggle ─
+    raw_groups = data.get("cloud_groups", [])
+    cloud_groups = [
+        CloudGroupDef(name=str(g["name"]), clean=bool(g.get("clean", False)))
+        for g in raw_groups
+    ]
+    group_names = [g.name for g in cloud_groups]
+    if len(set(group_names)) != len(group_names):
+        raise ValueError(f"Duplicate cloud group names: {group_names}. Group names must be unique.")
+    known_groups = set(group_names)
+
     # ── Clouds: new [[clouds]] list, or legacy single las_file ────────────────
     raw_clouds = data.get("clouds")
     if raw_clouds:
         clouds = [
-            CloudDef(name=str(c["name"]), path=_resolve_cloud(c["path"], f"Cloud '{c.get('name')}'"))
+            CloudDef(
+                name=str(c["name"]),
+                path=_resolve_cloud(c["path"], f"Cloud '{c.get('name')}'"),
+                group=c.get("group"),
+                clean=(bool(c["clean"]) if "clean" in c else None),
+            )
             for c in raw_clouds
         ]
     elif "las_file" in proj:
@@ -460,6 +517,13 @@ def load_project(toml_path: Path) -> Project:
     names = [c.name for c in clouds]
     if len(set(names)) != len(names):
         raise ValueError(f"Duplicate cloud names: {names}. Cloud names must be unique.")
+
+    unknown_groups = [c.name for c in clouds if c.group and c.group not in known_groups]
+    if unknown_groups:
+        raise ValueError(
+            f"Cloud(s) {unknown_groups} reference unknown group(s). "
+            f"Known groups: {sorted(known_groups)}"
+        )
 
     facades = [parse_section(s) for s in data.get("facades", [])]
     sections = [parse_section(s) for s in data.get("sections", [])]
@@ -515,6 +579,7 @@ def load_project(toml_path: Path) -> Project:
         drawn_by=proj.get("drawn_by", ""),
         drawn_date=proj.get("drawn_date", ""),
         scale=proj.get("scale", SCALE_OPTIONS[0]),
+        cloud_groups=cloud_groups,
         origin_e=float(proj["origin_e"]) if proj.get("origin_e") is not None else None,
         origin_n=float(proj["origin_n"]) if proj.get("origin_n") is not None else None,
         origin_elevation=(

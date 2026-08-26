@@ -13,7 +13,7 @@ import multiprocessing as mp
 import os
 import shutil
 import sys
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import click
@@ -27,6 +27,7 @@ from .project import (
 )
 from .projection import generate_xray, generate_surface, overlay_section_cut
 from .rooms import detect_rooms
+from . import cloud_clean
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
@@ -47,6 +48,14 @@ _INF_DEPTH = 10_000.0  # practical "infinity" — further than any real building
 # or fewer than this picks.
 _RAM_GB_PER_JOB_XRAY = 3.0
 _RAM_GB_PER_JOB_SURFACE = 10.0
+# Cleaning (cloud_clean.py) retains its whole per-point working set for one
+# station at a time -- unlike rendering, there's no chunk-and-discard,
+# since the full-station accept/reject mask has to span the whole file to
+# write the cache. Budgeted from: XYZ f64 (24 B) + intensity f32 (4) +
+# normals f32 (12) + row/col i32x2 (8) + range f32 (4) + voxel-grid working
+# arrays (~8) ~= 60 B/point retained, rounded up with headroom for the
+# voxel box-sum passes -- a 20M-point station is roughly 1.2-1.5 GB.
+_RAM_GB_PER_JOB_CLEAN = 4.0
 # Reserved for the OS, the GUI process itself, and everything else running,
 # on top of _available_ram_gb() already excluding memory actively in use.
 _RAM_GB_RESERVED = 4.0
@@ -96,14 +105,27 @@ def _default_auto_jobs(has_surface: bool = False) -> int:
     will pull which job (any of them could land a large surface render), so
     sizing off the cheaper xray rate while surface jobs are in the mix would
     silently reintroduce the OOM risk this function exists to prevent."""
+    per_job = _RAM_GB_PER_JOB_SURFACE if has_surface else _RAM_GB_PER_JOB_XRAY
+    return _auto_jobs_for_budget(per_job)
+
+
+def _auto_jobs_for_budget(per_job_gb: float) -> int:
+    """Shared core of _default_auto_jobs, parameterized on a per-job RAM
+    budget -- also used by the cloud-cleaning batch job's own worker sizing
+    (_RAM_GB_PER_JOB_CLEAN), which needs a different budget than either
+    render mode."""
     cpu_n = os.cpu_count() or 1
     ram_gb = _available_ram_gb()
     if ram_gb is None:
         return min(cpu_n, 4)
     budget = max(0.0, ram_gb - _RAM_GB_RESERVED)
-    per_job = _RAM_GB_PER_JOB_SURFACE if has_surface else _RAM_GB_PER_JOB_XRAY
-    ram_jobs = max(1, int(budget // per_job))
+    ram_jobs = max(1, int(budget // per_job_gb))
     return max(1, min(cpu_n, ram_jobs, _AUTO_JOBS_CEILING))
+
+
+def _default_auto_jobs_clean() -> int:
+    """Worker count for the 'clean-clouds' batch job's `--jobs 0` (auto)."""
+    return _auto_jobs_for_budget(_RAM_GB_PER_JOB_CLEAN)
 
 # Worker-process globals.  On Linux the pool uses the "fork" start method, so
 # child processes inherit the parent's loaded cloud copy-on-write — no pickling
@@ -414,7 +436,9 @@ def _load_all_clouds(
 
     Returns (points, colors, source, name_to_idx):
       points (N,3) float64, colors (N,3) uint8 or None (None only if NO cloud has
-      RGB), source (N,) uint8 = which cloud each point came from, and the
+      RGB), source (N,) uint16 = which cloud each point came from (uint16, not
+      uint8 -- a scan-group import can carry up to ~300 clouds, and uint8
+      silently wraps at 256, misattributing points to the wrong cloud), and the
       name→source-id map.  Concatenation is done into preallocated arrays sized
       from the file headers, so peak memory stays near one resident set plus the
       single largest cloud's transient read buffer (avoids the ~2× np.vstack
@@ -426,7 +450,7 @@ def _load_all_clouds(
         # Single cloud (the common case): use the loaded arrays directly —
         # no concatenation buffer, no full-size copy.
         xyz, rgb = _load_points(clouds[0].path)
-        return xyz, rgb, np.zeros(len(xyz), dtype=np.uint8), name_to_idx
+        return xyz, rgb, np.zeros(len(xyz), dtype=np.uint16), name_to_idx
 
     counts = [_cloud_point_count(c.path) for c in clouds]
     if any(c is None for c in counts):
@@ -435,7 +459,7 @@ def _load_all_clouds(
 
     n_total = sum(counts)
     points = np.empty((n_total, 3), dtype=np.float64)
-    source = np.empty(n_total, dtype=np.uint8)
+    source = np.empty(n_total, dtype=np.uint16)
     colors: np.ndarray | None = None   # allocated lazily on the first RGB cloud
 
     off = 0
@@ -474,7 +498,7 @@ def _load_all_clouds_fallback(
         xyz, rgb = _load_points(cd.path)
         xyz_parts.append(xyz)
         rgb_parts.append(rgb)
-        src_parts.append(np.full(len(xyz), i, dtype=np.uint8))
+        src_parts.append(np.full(len(xyz), i, dtype=np.uint16))
         any_rgb = any_rgb or rgb is not None
     points = np.concatenate(xyz_parts, axis=0)
     source = np.concatenate(src_parts, axis=0)
@@ -802,8 +826,14 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
 
     # Load all clouds once (concatenated + source-tagged), then share with workers
     # via fork (see globals).  Per-render cloud selection masks this shared set.
+    # Swap in each cloud's cached cleaned LAZ where cleaning is enabled and a
+    # fresh cache exists (see cloud_clean.py) -- never triggers cleaning
+    # itself, that's the explicit 'clean-clouds' command's job.
+    effective_clouds, clean_warnings = cloud_clean.resolve_effective_clouds(proj)
+    for w in clean_warnings:
+        click.echo(f"  [WARNING] {w}", err=True)
     global _WORKER_POINTS, _WORKER_COLORS, _WORKER_SOURCE, _WORKER_NAME_TO_IDX
-    points, colors, source, name_to_idx = _load_all_clouds(proj.clouds)
+    points, colors, source, name_to_idx = _load_all_clouds(effective_clouds)
     _WORKER_POINTS, _WORKER_COLORS = points, colors
     _WORKER_SOURCE, _WORKER_NAME_TO_IDX = source, name_to_idx
     for cd in proj.clouds:
@@ -1126,6 +1156,121 @@ def export_images(project_file: Path, output: Path | None):
     click.echo(f"✓  {written} image(s) → {out_dir}/")
 
 
+@main.command("clean-clouds")
+@click.argument("project_file", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--only", "-o",
+    default=None, multiple=True,
+    help="Clean only these cloud names (repeatable). Default: every cloud "
+         "with cleaning effectively enabled (see [[cloud_groups]]/`clean`).",
+)
+@click.option(
+    "--jobs", "-j",
+    type=int, default=0,
+    help="Parallel worker processes (0 = auto, sized from CPU cores and "
+         "available RAM -- see _default_auto_jobs_clean(); N = N workers). "
+         "Each worker cleans one station independently -- no shared state, "
+         "unlike 'run's render jobs.",
+)
+@click.option(
+    "--force", is_flag=True, default=False,
+    help="Re-clean even if a fresh cache already exists.",
+)
+def clean_clouds_cmd(project_file: Path, only: tuple[str, ...], jobs: int, force: bool):
+    """
+    Clean point clouds (noise/reflection-artifact removal, see cloud_clean.py)
+    for every cloud with cleaning effectively enabled, writing a cached
+    cleaned LAZ that 'run'/'probe' pick up automatically. Cleaning is opt-in
+    per [[cloud_groups]] (default off), with per-cloud overrides -- this
+    command never renders anything and never touches sections.json.
+
+    \b
+    Example:
+      cloud2section clean-clouds myproject.toml
+      cloud2section clean-clouds myproject.toml --only "Scan_001.e57" --force
+    """
+    proj = load_project(project_file)
+    filter_names = set(only) if only else None
+
+    targets = [
+        cd for cd in proj.clouds
+        if proj.effective_clean(cd) and (filter_names is None or cd.name in filter_names)
+    ]
+    if not targets:
+        click.echo("No clouds have cleaning enabled" +
+                   (" among --only selection." if filter_names else "."))
+        return
+
+    jobs_list = targets if force else [
+        cd for cd in targets if not cloud_clean.is_cache_valid(cd, proj)
+    ]
+    n_cached = len(targets) - len(jobs_list)
+    click.echo(f"\ncloud2section clean-clouds :: {project_file.name}")
+    click.echo("─" * 52)
+    click.echo(f"Cleaning {len(jobs_list)} of {len(targets)} scan(s) "
+               f"({n_cached} already cached)")
+    if not jobs_list:
+        click.echo("✓  Nothing to do.")
+        return
+
+    n_jobs = _default_auto_jobs_clean() if jobs <= 0 else max(1, jobs)
+    n_jobs = min(n_jobs, len(jobs_list))
+    click.echo(f"  ({n_jobs} parallel worker(s))")
+
+    def _report(r: dict) -> None:
+        stats = r["stats"]
+        click.echo(
+            f"    {r['name']}: {stats['n_kept']:,}/{stats['n_total']:,} kept "
+            f"({stats['pct_removed']*100:.1f}% removed -- "
+            f"general {stats['n_general']}, normal {stats['n_normal']}, "
+            f"intensity {stats['n_intensity']}, range-jump {stats['n_rangejump']})"
+        )
+        for w in r["warnings"]:
+            click.echo(f"    [WARNING] {r['name']}: {w}", err=True)
+
+    # One bad file (corrupt/unreadable) must never abort an otherwise-
+    # successful unattended batch of up to ~300 -- same "warn and keep
+    # going" posture run()'s own per-job try/except already applies to
+    # render jobs, just against the wider set of exceptions a raw point-
+    # cloud file read can raise (OSError, pye57/laspy-specific errors, …).
+    n_done = 0
+    n_failed = 0
+    if n_jobs == 1:
+        for cd in jobs_list:
+            # Flushed marker per station -- the GUI's determinate progress
+            # bar parses this same convention run()'s sequential path uses.
+            click.echo(f"  ▸ cleaning {cd.name} …")
+            try:
+                _report(cloud_clean.clean_and_write_cache(cd.path, proj.output_dir))
+            except Exception as e:
+                click.echo(f"    [WARNING] {cd.name}: cleaning failed: {e}", err=True)
+                n_failed += 1
+            n_done += 1
+    else:
+        with ProcessPoolExecutor(max_workers=n_jobs) as ex:
+            futures = {
+                ex.submit(cloud_clean.clean_and_write_cache, cd.path, proj.output_dir): cd
+                for cd in jobs_list
+            }
+            # Report in COMPLETION order (as_completed), not submission order --
+            # markers must reflect real progress for the GUI's determinate bar,
+            # not fire all at once at submission time.
+            for fut in as_completed(futures):
+                cd = futures[fut]
+                n_done += 1
+                click.echo(f"  ▸ cleaning {cd.name} … ({n_done}/{len(jobs_list)})")
+                try:
+                    _report(fut.result())
+                except Exception as e:
+                    click.echo(f"    [WARNING] {cd.name}: cleaning failed: {e}", err=True)
+                    n_failed += 1
+    if n_failed:
+        click.echo(f"✓  Cleaned {len(jobs_list) - n_failed} of {len(jobs_list)} scan(s) "
+                   f"({n_failed} failed -- see warnings above).")
+    else:
+        click.echo(f"✓  Cleaned {len(jobs_list)} scan(s).")
+
+
 @main.command("init")
 @click.argument("project_name")
 @click.argument("las_file")
@@ -1296,7 +1441,10 @@ def probe(project_file: Path, section_name: str):
         )
     sec, sec_type = match
 
-    points, _colors, source, name_to_idx = _load_all_clouds(proj.clouds)
+    effective_clouds, clean_warnings = cloud_clean.resolve_effective_clouds(proj)
+    for w in clean_warnings:
+        click.echo(f"  [WARNING] {w}", err=True)
+    points, _colors, source, name_to_idx = _load_all_clouds(effective_clouds)
     cloud, _, _ = _select_subset(points, None, source, name_to_idx, sec.clouds)
     if sec.clouds:
         click.echo(f"  (clouds: {', '.join(sec.clouds)})")
