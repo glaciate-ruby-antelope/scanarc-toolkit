@@ -151,29 +151,70 @@ def test_normal_consistency_silent_on_coherent_surface():
     plane = _plane_cloud(rng, n=20000)
     normals = np.tile([0.0, 0.0, 1.0], (len(plane), 1))
     vm = cc._voxel_setup(plane, cc._CLEAN_VOXEL_SIZE_M, cc._MAX_CLEAN_VOXELS)
-    density = cc._point_density(vm)
-    mask = cc.normal_consistency_mask(vm, density, normals)
+    mask = cc.normal_consistency_mask(vm, normals)
     assert mask.mean() < 0.01
+
+
+def test_normal_consistency_ignores_invalid_normals_in_the_mean():
+    """A point whose own normal failed to compute (all-zero, a real,
+    common case) must not, by its mere presence in the neighborhood, drag
+    down the local mean's coherence for its VALID neighbors -- the
+    denominator must be the count of valid normals, not the raw point
+    count (see normal_consistency_mask's docstring)."""
+    rng = np.random.default_rng(9)
+    plane = _plane_cloud(rng, n=20000)
+    normals = np.tile([0.0, 0.0, 1.0], (len(plane), 1))
+    # Zero out a large, spatially uniform fraction of normals -- same shape
+    # as a real scan's "normal computation failed here" points.
+    zeroed = rng.random(len(plane)) < 0.5
+    normals[zeroed] = 0.0
+
+    vm = cc._voxel_setup(plane, cc._CLEAN_VOXEL_SIZE_M, cc._MAX_CLEAN_VOXELS)
+    mask = cc.normal_consistency_mask(vm, normals)
+    # The valid (non-zero) normals are still perfectly coherent -- diluting
+    # the local mean's denominator with the invalid ones must not flag them.
+    assert mask[~zeroed].mean() < 0.01
+    # A point with no own normal never fires the angle-deviation branch
+    # (own_valid is False) and its neighborhood still has plenty of valid
+    # data (~50%), so it isn't flagged either.
+    assert mask[zeroed].mean() < 0.01
+
+
+def test_normal_consistency_neighborhood_with_no_valid_normals_not_flagged():
+    """A neighborhood with ZERO valid normals carries no directional
+    information at all -- it must not be flagged purely for lack of data
+    (that's a different failure mode than genuine disagreement)."""
+    rng = np.random.default_rng(10)
+    plane = _plane_cloud(rng, n=5000)
+    normals = np.zeros((len(plane), 3))   # every normal failed to compute
+    vm = cc._voxel_setup(plane, cc._CLEAN_VOXEL_SIZE_M, cc._MAX_CLEAN_VOXELS)
+    mask = cc.normal_consistency_mask(vm, normals)
+    assert mask.sum() == 0
 
 
 # ── Signal 3: intensity anomaly + isolation ────────────────────────────────
 
-def test_intensity_signal_requires_both_anomalous_and_isolated():
+def test_intensity_signal_flags_strong_anomaly_even_when_dense():
+    """A whole coherent cluster of strongly anomalous intensity (e.g. a
+    mirror/glass-reflection cluster) must be flagged even though it is
+    dense, not isolated -- the self-cancellation bug this signal used to
+    have (see intensity_anomaly_mask's docstring)."""
     rng = np.random.default_rng(5)
     plane = _plane_cloud(rng)
     intensity_plane = rng.normal(100, 5, len(plane))
 
-    # Dense cluster, anomalous intensity -> NOT flagged (not isolated).
+    # Dense cluster, STRONGLY anomalous intensity -> flagged unconditionally.
     dense_xyz = np.column_stack([
         rng.uniform(2, 2.2, 2000), rng.uniform(2, 2.2, 2000), rng.uniform(-0.01, 0.01, 2000),
     ])
     dense_intensity = np.full(2000, 250.0)
 
-    # Isolated cluster, anomalous intensity -> flagged.
+    # Isolated cluster, only WEAKLY anomalous (between the isolated and the
+    # strong threshold) -> flagged via the weak+isolated tier.
     ghost_xyz = np.column_stack([
         rng.uniform(8, 8.5, 30), rng.uniform(8, 8.5, 30), rng.uniform(1, 1.5, 30),
     ])
-    ghost_intensity = np.full(30, 250.0)
+    ghost_intensity = np.full(30, 112.5)
 
     xyz = np.concatenate([plane, dense_xyz, ghost_xyz])
     intensity = np.concatenate([intensity_plane, dense_intensity, ghost_intensity])
@@ -182,8 +223,32 @@ def test_intensity_signal_requires_both_anomalous_and_isolated():
     mask = cc.intensity_anomaly_mask(vm, density, intensity)
 
     n_plane, n_dense, n_ghost = len(plane), 2000, 30
-    assert mask[n_plane:n_plane + n_dense].sum() == 0
+    assert mask[n_plane:n_plane + n_dense].sum() == n_dense
     assert mask[-n_ghost:].sum() == n_ghost
+
+
+def test_intensity_signal_moderate_dense_anomaly_not_flagged():
+    """A dense cluster that is only MODERATELY anomalous (below the strong,
+    unconditional bar) and not isolated must still be left alone -- the
+    isolated tier exists for small/sparse clusters, not as a blanket
+    lower bar for dense ones."""
+    rng = np.random.default_rng(7)
+    plane = _plane_cloud(rng)
+    intensity_plane = rng.normal(100, 5, len(plane))
+
+    dense_xyz = np.column_stack([
+        rng.uniform(2, 2.2, 2000), rng.uniform(2, 2.2, 2000), rng.uniform(-0.01, 0.01, 2000),
+    ])
+    dense_intensity = np.full(2000, 112.5)   # between the isolated and strong thresholds
+
+    xyz = np.concatenate([plane, dense_xyz])
+    intensity = np.concatenate([intensity_plane, dense_intensity])
+    vm = cc._voxel_setup(xyz, cc._CLEAN_VOXEL_SIZE_M, cc._MAX_CLEAN_VOXELS)
+    density = cc._point_density(vm)
+    mask = cc.intensity_anomaly_mask(vm, density, intensity)
+
+    n_plane = len(plane)
+    assert mask[n_plane:].sum() == 0
 
 
 def test_intensity_signal_disabled_when_all_zero():

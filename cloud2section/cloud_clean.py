@@ -25,9 +25,11 @@ against labeled data that doesn't exist):
      proprietary Leica Register 360 extension, or LAS 1.4 extra dimensions
      from photogrammetry software): a point whose normal disagrees with its
      neighborhood's average, or whose neighborhood disagrees with itself.
-  3. Intensity-anomaly + isolation (only if intensity is present): a point
-     whose intensity is a statistical outlier AND spatially isolated --
-     typical of specular/multi-path returns off glass/mirror/chrome.
+  3. Intensity-anomaly (only if intensity is present): a point whose
+     intensity is a strong statistical outlier (unconditionally), or a
+     weaker outlier that is ALSO spatially isolated -- typical of
+     specular/multi-path returns off glass/mirror/chrome, which usually
+     show up as a whole coherent cluster, not scattered noise.
   4. Row/column range-discontinuity (structured E57 scans only, per scan
      index): a sharp jump in range relative to a point's immediate raster
      neighbors -- the classic "mixed pixel"/edge multi-bounce signature.
@@ -56,12 +58,15 @@ _MAD_K = 3.5                 # general density-outlier threshold (MAD units)
 _NORMAL_ANGLE_DEG = 35.0     # normal-consistency: max deviation from a coherent local mean
 _NORMAL_COHERENCE_MIN = 0.5  # mean-resultant-length of neighborhood normals below this ->
                               # the neighborhood itself is too scattered to trust any point in it
-_INTENSITY_MAD_K = 4.0       # intensity-anomaly threshold (MAD units, global)
+_INTENSITY_MAD_K_STRONG = 3.0  # unconditional intensity-anomaly threshold (MAD units, global) --
+                                # fires regardless of isolation; see intensity_anomaly_mask
+_INTENSITY_MAD_K_ISOLATED = 2.0  # weaker threshold, only combined with isolation (small/sparse
+                                  # anomalous clusters that don't clear the unconditional bar)
 _ISOLATION_MAX_NEIGHBORS = 3 # spatial-isolation companion condition for the intensity signal
 _RANGE_JUMP_M = 0.15         # row/column range-discontinuity threshold, metres
 
 _MAX_REMOVED_FRAC = 0.25     # guardrail: warn (never block) past this removed fraction
-_CLEAN_ALGO_VERSION = 1      # bump on any constant/algorithm change -> invalidates all caches
+_CLEAN_ALGO_VERSION = 3      # bump on any constant/algorithm change -> invalidates all caches
 
 _NORMAL_FIELD_CANDIDATES = [
     ("nor:normalX", "nor:normalY", "nor:normalZ"),
@@ -202,6 +207,25 @@ def _point_local_mean(vm: _VoxelMeta, values: np.ndarray, density: np.ndarray) -
     return np.where(density > 0, point_sum / np.maximum(density, 1), 0.0)
 
 
+def _point_valid_count(vm: _VoxelMeta, valid_mask: np.ndarray) -> np.ndarray:
+    """Per-point count of neighbors (3x3x3 block, including itself) for
+    which `valid_mask` is True -- the denominator a local mean should use
+    when not every point carries meaningful data for that value (e.g. a
+    real non-zero normal; a scan commonly has some fraction of points where
+    normal computation failed and the field is exported as all-zero). Using
+    the RAW point density as the denominator there silently dilutes the
+    mean toward zero in proportion to the invalid fraction, which is a
+    different thing from genuine directional disagreement between valid
+    normals -- found as a real bug via a real terrestrial scan (~15% of
+    points carried an all-zero normal; diluting by the raw density alone
+    inflated normal_consistency_mask's flagged fraction by roughly a
+    quarter over the valid-only denominator, see normal_consistency_mask)."""
+    counts_flat = _bincount_chunked(vm.key, valid_mask.astype(np.float64), vm.n_vox)
+    counts_grid = counts_flat.reshape(_grid_shape(vm.dims))
+    counts_box = _box_sum_3d(counts_grid, radius=1)
+    return counts_box[vm.idx[:, 2], vm.idx[:, 1], vm.idx[:, 0]]
+
+
 # ── Robust statistics ──────────────────────────────────────────────────────
 
 def _mad(x: np.ndarray) -> float:
@@ -238,24 +262,37 @@ def _mad_low_outlier_mask(x: np.ndarray, k: float) -> np.ndarray:
 
 # ── The four signals ───────────────────────────────────────────────────────
 
-def normal_consistency_mask(vm: _VoxelMeta, density: np.ndarray, normals: np.ndarray) -> np.ndarray:
+def normal_consistency_mask(vm: _VoxelMeta, normals: np.ndarray) -> np.ndarray:
     """Flags a point if EITHER its local neighborhood's normals disagree
     with each other (mean-resultant-length of the averaged unit normals is
     low -- a standard directional-concentration measure: 1.0 = perfectly
     aligned, 0.0 = pointing every which way) OR this point's own normal
-    diverges sharply from an otherwise-coherent neighborhood mean."""
+    diverges sharply from an otherwise-coherent neighborhood mean.
+
+    The local mean is averaged over neighbors with a VALID (non-zero)
+    normal only (`_point_valid_count`), not over the neighborhood's raw
+    point density -- a point whose own normal failed to compute (exported
+    all-zero, common at edges/grazing incidence) contributes nothing to the
+    sum either way, but dividing by the full point count instead of the
+    valid count silently drags the mean length down in proportion to the
+    invalid fraction, which is dilution, not genuine directional
+    disagreement. A neighborhood with zero valid normals carries no
+    information at all and is never flagged from lack of data."""
+    own_len = np.linalg.norm(normals, axis=1)
+    own_valid = own_len > 1e-6
+    valid_count = _point_valid_count(vm, own_valid)
     mean = np.stack([
-        _point_local_mean(vm, normals[:, c].astype(np.float64), density)
+        _point_local_mean(vm, normals[:, c].astype(np.float64), valid_count)
         for c in range(3)
     ], axis=1)
     mean_len = np.linalg.norm(mean, axis=1)
-    incoherent = mean_len < _NORMAL_COHERENCE_MIN
+    has_data = valid_count > 0
+    incoherent = has_data & (mean_len < _NORMAL_COHERENCE_MIN)
 
-    own_len = np.linalg.norm(normals, axis=1)
-    own_valid = own_len > 1e-6
     dot = np.sum(normals * mean, axis=1)
     denom = np.maximum(own_len * mean_len, 1e-9)
-    cos_angle = np.where(own_valid & ~incoherent, np.clip(dot / denom, -1.0, 1.0), 1.0)
+    cos_angle = np.where(own_valid & has_data & ~incoherent,
+                          np.clip(dot / denom, -1.0, 1.0), 1.0)
     angle_deg = np.degrees(np.arccos(cos_angle))
 
     return incoherent | (angle_deg > _NORMAL_ANGLE_DEG)
@@ -265,9 +302,25 @@ def intensity_anomaly_mask(
     vm: _VoxelMeta, density: np.ndarray, intensity: np.ndarray,
 ) -> np.ndarray | None:
     """Flags a point whose intensity deviates from the station's GLOBAL
-    median by more than a MAD-based threshold AND is spatially isolated
-    (few voxel neighbors) -- both conditions, not either: an anomalous-but-
-    well-supported point is real detail, not an artifact.
+    median by more than a MAD-based threshold, in one of two ways:
+
+      - unconditionally, past a STRONG threshold (`_INTENSITY_MAD_K_STRONG`);
+      - past a weaker threshold (`_INTENSITY_MAD_K_ISOLATED`), but only if
+        ALSO spatially isolated (few voxel neighbors).
+
+    A prior version required isolation unconditionally -- reasonable for a
+    handful of stray ghost points, but self-cancelling for exactly the case
+    this signal exists to catch: a mirror/glass reflection or a specular
+    multi-path return is usually a whole COHERENT cluster (a window's worth
+    of ghost returns, a strip of retroreflective material), not scattered
+    noise, so `density <= _ISOLATION_MAX_NEIGHBORS` was almost never true for
+    it. Measured on a real terrestrial station: a `_ISOLATION_MAX_NEIGHBORS`-
+    or-fewer neighborhood affected under 0.001% of points, while a real
+    ~9%-of-scan
+    intensity-saturation spike (consistent with retroreflective/specular
+    returns) sat entirely above the unconditional threshold and was
+    previously invisible to this signal end to end -- the AND-isolation gate
+    was rejecting exactly the artifact class it was built for.
 
     Deliberately compared against the global median, not a local
     neighborhood mean -- a tight cluster of ghost/multi-path points (the
@@ -287,9 +340,10 @@ def intensity_anomaly_mask(
     if global_mad <= 0:
         return None
     deviation = np.abs(intensity.astype(np.float64) - global_median)
-    anomalous = deviation > (_INTENSITY_MAD_K * _MAD_TO_SIGMA * global_mad)
+    strongly_anomalous = deviation > (_INTENSITY_MAD_K_STRONG * _MAD_TO_SIGMA * global_mad)
+    weakly_anomalous = deviation > (_INTENSITY_MAD_K_ISOLATED * _MAD_TO_SIGMA * global_mad)
     isolated = density <= _ISOLATION_MAX_NEIGHBORS
-    return anomalous & isolated
+    return strongly_anomalous | (weakly_anomalous & isolated)
 
 
 def range_jump_mask(row: np.ndarray, col: np.ndarray, range_: np.ndarray) -> np.ndarray:
@@ -352,7 +406,7 @@ def clean_cloud(data: RawScanData) -> CleanResult:
 
     normal_flag = np.zeros(n, dtype=bool)
     if data.normals is not None:
-        normal_flag = normal_consistency_mask(vm, density, data.normals)
+        normal_flag = normal_consistency_mask(vm, data.normals)
 
     intensity_flag = np.zeros(n, dtype=bool)
     if data.intensity is not None:

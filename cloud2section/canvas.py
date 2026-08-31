@@ -686,6 +686,21 @@ class _CloudCanvas(QGraphicsView):
             self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
             event.accept()
             return
+        if (event.button() == Qt.MouseButton.LeftButton
+                and event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+                and not self._draw_mode):
+            # Trackpads commonly have no middle-click — Shift+drag pans
+            # instead (real user report). Only on empty canvas / the
+            # background image itself: an interactive item (a line, a
+            # resize handle) under the cursor keeps Shift for ITS OWN
+            # meaning (angle-locked resize — see FacadeItem), so this must
+            # never intercept a click that lands on one.
+            item = self.itemAt(event.pos())
+            if item is None or item is self._bg_item:
+                self._pan_last = event.pos()
+                self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
+                event.accept()
+                return
         if self._draw_mode and event.button() == Qt.MouseButton.LeftButton:
             self._draw_start = self.mapToScene(event.pos())
             event.accept()
@@ -709,7 +724,9 @@ class _CloudCanvas(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.MiddleButton:
+        if event.button() == Qt.MouseButton.MiddleButton or (
+            event.button() == Qt.MouseButton.LeftButton and self._pan_last is not None
+        ):
             self._pan_last = None
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             event.accept()

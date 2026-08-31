@@ -280,15 +280,29 @@ calibration against labeled data that doesn't exist):
    disagrees with its neighborhood's mean, OR whose neighborhood's own
    averaged-unit-normal length (a standard directional-concentration
    measure — 1.0 = aligned, 0.0 = scattered) is itself too low to trust.
-3. **Intensity-anomaly + isolation** (only if intensity present): deviates
-   from the station's **global** median by more than a MAD threshold **AND**
-   is spatially isolated — both, not either. Deliberately compared against
-   the *global* median, not a local neighborhood mean: a tight cluster of
-   ghost/multi-path points (exactly the case this targets) tends to share
-   similarly anomalous intensity, so a local-mean comparison self-cancels
-   (found as a real bug while testing — a planted isolated+anomalous
-   cluster went undetected because each point's "neighbors" were the other
-   ghost points, making the cluster look internally consistent).
+3. **Intensity-anomaly** (only if intensity present): deviates from the
+   station's **global** median by more than `_INTENSITY_MAD_K_STRONG` MAD
+   units — **unconditionally** — or by more than the weaker
+   `_INTENSITY_MAD_K_ISOLATED` **AND** is spatially isolated. Deliberately
+   compared against the *global* median, not a local neighborhood mean: a
+   tight cluster of ghost/multi-path points (exactly the case this targets)
+   tends to share similarly anomalous intensity, so a local-mean comparison
+   self-cancels (found as a real bug while testing — a planted
+   isolated+anomalous cluster went undetected because each point's
+   "neighbors" were the other ghost points, making the cluster look
+   internally consistent). **A second, closely related bug found later
+   against a real terrestrial scan**: requiring isolation *unconditionally*
+   (the original single-threshold design) reproduced the exact same
+   self-cancelling shape one level up — a mirror/glass-reflection or
+   specular multi-path return is normally a whole coherent cluster (a
+   window's worth of ghost returns), not scattered noise, so it is almost
+   never "isolated" by voxel-neighbor count either. On a real station this
+   left the signal permanently dead (0 points ever flagged) while a genuine
+   ~9%-of-scan intensity-saturation spike — consistent with
+   retroreflective/specular returns — sat entirely above even the old
+   4.0-MAD threshold, invisible end to end. Fixed by splitting into a strong
+   unconditional tier plus a weaker isolated-only tier for genuinely small,
+   sparse anomalous clusters that don't clear the strong bar.
 4. **Row/column range-discontinuity** (structured E57 scans only, per scan
    index — never across a concatenated multi-scan file): a point's range
    from `scan_position` jumps by more than `_RANGE_JUMP_M` relative to its
@@ -379,29 +393,93 @@ roughly 20-40 s/station: 1.7-3.3 h for 300 stations serial, ~20-60 min with
 `ProcessPoolExecutor` parallelism on a typical laptop — **unvalidated
 against a real 300-file project**, needs a real measurement.
 
-**GUI surface**: "Add scan group…" button beside the ordinary "+" (Clouds
-panel) reuses the already-multi-select `QFileDialog.getOpenFileNames`, then
-prompts for a group name (suggested from `_common_filename_prefix` of the
-selected files' stems). **Typing an EXISTING group's exact name grows that
-group instead of creating a same-named duplicate** (`_add_cloud_group`,
-found and fixed during review — the first version always minted a new
-`_unique_item_name`-suffixed group regardless, silently contradicting its
-own docstring) — lets a group be built up incrementally across several
-imports as more scan positions become available, without disturbing that
-group's already-set `clean` toggle. `_rebuild_cloud_panel` renders a
-grouped cloud under a bold header (name + shared `Clean` checkbox + remove)
-with indented member rows; each member gets a 3-item "Inherit / Clean /
-Don't clean" combo (not a tri-state checkbox — Qt's `PartiallyChecked`
-reads ambiguous for "inherit a boolean," an explicit combo entry is
-self-describing) — the direct analogue of `_CloudRenderRow`'s per-cloud
-override pattern. An ungrouped cloud (every existing photogrammetry-cloud
-project) renders as a flat row, byte-for-byte the same as before this
-feature existed; a cloud whose `group` dangles (references a group that no
-longer exists — e.g. a hand-edited TOML) degrades to the same flat
-treatment rather than crashing or vanishing. Removing a group removes its
-member clouds too (confirmed, same shape as single-cloud remove);
-`_ensure_clouds_present`'s existing batch-confirm-then-relink flow already
-handles "many missing files at once" with no changes needed.
+**GUI surface (reworked v0.39.0 — a `QTreeWidget`, replacing the old flat
+list of per-row buttons/combos).** "Add scan group…" button beside the
+ordinary "+" (Clouds panel) reuses the already-multi-select
+`QFileDialog.getOpenFileNames`, then prompts for a group name (suggested
+from `_common_filename_prefix` of the selected files' stems). **Typing an
+EXISTING group's exact name grows that group instead of creating a
+same-named duplicate** (`_add_cloud_group`, found and fixed during review —
+the first version always minted a new `_unique_item_name`-suffixed group
+regardless, silently contradicting its own docstring) — lets a group be
+built up incrementally across several imports as more scan positions become
+available, without disturbing that group's already-set `clean` toggle. An
+ungrouped cloud (every existing photogrammetry-cloud project) renders as a
+flat top-level leaf, unchanged in spirit from before this feature existed;
+a cloud whose `group` dangles (references a group that no longer exists —
+e.g. a hand-edited TOML) degrades to the same flat treatment rather than
+crashing or vanishing.
+
+A group is a collapsible top-level tree item — folds/expands exactly like
+the Sections tree's Plans/Facades/Sections roots — and **double-clicking its
+name renames it** (`_on_cloud_tree_double_click`; a plain `QInputDialog`,
+same pattern as renaming a facade/section/plan). A group's members are
+**populated lazily on first expand**, not eagerly on every
+`_rebuild_cloud_panel()` (`_on_cloud_tree_expanded` /
+`_cloud_group_populated`) — `_point_count_label` opens each file's header
+(real E57 XML-parsing cost, not free), and a ~300-station group would
+otherwise mean 300 synchronous reads on the UI thread whether or not the
+user ever looks inside that group. `_cloud_expanded_groups` remembers which
+groups were open across a rebuild (so toggling a checkbox elsewhere doesn't
+re-collapse a group the user had open); a freshly created/grown group is
+auto-added to it so the user immediately sees what was just imported.
+
+**No more per-row relink/remove buttons, per-cloud clean combo, or
+group-level clean checkbox** — all three are gone from the row widgets
+entirely (they also depended on a "🔗" glyph that doesn't render in every
+font/platform combination). Instead: right-click ANY selection — a single
+cloud, a single group (applies to every member), or a Ctrl/Shift multi-select
+of either (`setSelectionMode(ExtendedSelection)`, same as the Sections tree)
+— for a `QMenu` with **Re-link…**, a checkable **Clean** (checked when the
+selection is effectively clean; see `_effective_clean`), and **Remove**
+last. Right-clicking outside the current selection selects just that row
+first (`_on_cloud_tree_context_menu`), so the menu never silently acts on a
+stale selection.
+
+- **Clean** (`_toggle_clean_selection`) flips to the opposite of "is the
+  whole selection currently effectively clean" and applies that target
+  uniformly: a cloud row gets an explicit `clean` override; a group row sets
+  the group's own `clean` **and resets every member's override to `None`**
+  — the group toggle must be authoritative, or a stale per-scan
+  `clean=False` could silently exempt a scan from an "enable cleaning for
+  the whole group" click.
+- **Remove** (`_remove_selection`) generalizes the old single-cloud/
+  single-group removal into one confirmation covering the whole selection
+  (groups removed together with their members; a lone cloud selected inside
+  a group removes just that cloud, group untouched).
+- **Re-link…** (`_relink_selection`): a lone individual cloud gets the
+  original one-to-one file picker (`_relink_cloud_dialog`). A group or any
+  multi-selection instead expands to its member cloud dicts
+  (`_rows_to_clouds`) and asks for the new location of the FIRST one only;
+  the chosen file's parent folder is then applied to every other selected
+  scan by matching **its own existing filename** in that folder — one
+  dialog re-points an entire relocated scan-group folder instead of one
+  per station. A scan with no matching file in the new folder is left at
+  its old path and reported in a summary warning (`missing` list), never
+  silently dropped.
+- **Multi-select** (`ExtendedSelection`) also lets a batch of scans be
+  Ctrl/Shift-selected purely to toggle their cleaning state together,
+  independent of group membership.
+
+`_ensure_clouds_present`'s existing batch-confirm-then-relink flow (used
+before any cloud read, preview or generation) is unaffected by this
+rework — it drives `_relink_cloud` directly, the same helper the tree's
+single-cloud Re-link… reuses.
+
+**Cleaning state and missing files are visible directly in the tree, not
+only inside the right-click menu.** A third column (`_make_cloud_item`/the
+group-header item) shows the literal text `"Clean"` (green) whenever
+`_effective_clean(cloud)` is true for a leaf, or `group["clean"]` is true
+for a group header — without this, the state of ~300 scans would be
+invisible unless the user right-clicked each one to see the checkmark.
+**A group header's missing-file red highlight is computed from a cheap
+`Path.exists()` stat over every member, independent of whether the group
+has been expanded/populated** — deliberately NOT gated behind
+`_cloud_group_populated` (that gate exists specifically to avoid the
+*expensive* per-file header read `_point_count_label` does; existence
+checks are cheap even at ~300 files and skipping them for a collapsed
+group would hide exactly the case group re-link exists to fix — a
+relocated folder with some files missing).
 
 **One bad file must never abort an unattended ~300-file batch** — found
 during review: `clean-clouds` originally let a per-station exception
@@ -2295,7 +2373,9 @@ MainWindow:
     collapsible) — three independently resizable, bordered QGroupBox blocks
     on the LEFT (with the tab bar at the canvas bottom, this keeps the
     sidebar's bottom edges from visually competing with the tab bar):
-      QGroupBox "Clouds"     — cloud rows + [Add point cloud] + [Generate preview]
+      QGroupBox "Clouds"     — QTreeWidget (ungrouped clouds + collapsible scan
+                               groups; see "GUI surface" further down) +
+                               [Add point cloud] + [Add scan group…]
       QGroupBox "Sections"   — context buttons ABOVE the tree:
                                [+Plan][-]  or  [+Facade][+Section][-], then
                                QTreeWidget (roots Plans, Facades, Sections)
@@ -2310,6 +2390,21 @@ MainWindow:
 
 Sidebar stretch factors: `0` Clouds / `1` Sections / `1` Parameters
 (`setSizes([160, 340, 340])`).
+
+**Splitter handles are widened + hover-highlighted (v0.39.0, real user
+report: the default hairline handle was genuinely hard to grab).** Both
+`_h_split` (sidebar/canvas) and `_side_split` (the three sidebar blocks) get
+`setHandleWidth(10)` plus a stylesheet (`QSplitter::handle:hover`/`:pressed`
+→ `palette(highlight)`) so the grab target is both bigger and visibly
+discoverable on hover — purely cosmetic, doesn't change any layout
+behavior/stored sizes. **The stylesheet is set on each `QSplitter` directly
+(`splitter.setStyleSheet(...)`), never on the `QMainWindow`** — Qt's
+`QStyleSheetStyle` can make any stylesheet anywhere in the ancestor chain
+push every descendant widget onto the CSS-driven paint path, which has real
+quirks around a widget's own `setPalette()` calls (e.g. `_OptBlankMixin`'s
+grey placeholder text on a blank override field); scoping it to the two
+splitters, which have no other styled descendants that matter, avoids that
+risk entirely rather than trusting it can't happen.
 
 ### Menus
 
@@ -2405,11 +2500,15 @@ seed from the shown default rather than the internal sentinel value.
 `cut_point_size` use `minimum=0` so a literal `0` can be typed to disable the
 overlay, distinct from leaving the field blank (→ default 1).
 
-**Clouds panel**: one row per cloud — bold name + point count in millions +
-a "🔗" re-link button (v0.36.0 — was "⚙") + a "−" remove button. Below: **Add point cloud** and
-**Generate preview** buttons (adding a cloud no longer auto-renders the
-preview). Loading/preview/error status goes to the status bar, not an
-in-panel label.
+**Clouds panel**: a `QTreeWidget`, 3 columns (name · point count in
+millions · "Clean" state) — one top-level leaf per ungrouped cloud, one
+collapsible top-level item per scan group (its members as children, lazily
+populated on first expand) — see "GUI surface" under "Scan groups +
+point-cloud cleaning" above for the full right-click Re-link/Clean/Remove
+menu, folding, group-rename, and clean/missing-file visibility behavior.
+Below the tree: **Add point cloud** and **Add scan group…** buttons (adding
+a cloud no longer auto-renders the preview — it's triggered explicitly).
+Loading/preview/error status goes to the status bar, not an in-panel label.
 
 **Cell size / transparent PNG / dark background PNG / create tiles for PNG
 (Project settings > Settings tab, v0.34.0 — moved off the Clouds panel,
@@ -2432,11 +2531,12 @@ setting). Re-running the macro afterward syncs an already-open FreeCAD
 document for free — `_upsert_plane` updates `ImageFile`/`XSize`/`YSize` on
 the existing `ImagePlane` rather than creating a new one.
 
-**Re-linking a missing cloud.** A missing cloud's row shows in red. The 🔗
-button opens a file picker and repoints that cloud's `path` without changing
-its name. Before any cloud read (preview or generation),
-`_ensure_clouds_present()` prompts to re-link every missing cloud in turn;
-aborts the operation if the user declines or any remain missing.
+**Re-linking a missing cloud.** A missing cloud's row shows in red. Right-
+click it (or a group/multi-selection — see above) and choose **Re-link…** to
+open a file picker and repoint its `path` without changing its name. Before
+any cloud read (preview or generation), `_ensure_clouds_present()` prompts
+to re-link every missing cloud in turn; aborts the operation if the user
+declines or any remain missing.
 
 **Portable cloud paths.** All cloud paths are stored **relative to the TOML
 folder** (`_store_cloud_path`, `os.path.relpath`) so the project stays
@@ -2497,10 +2597,20 @@ Shift the line re-orients freely. (Different from drawing, which snaps to 90°.)
 **`PlanBandItem`** (in `SideViewCanvas`): horizontal band spanning full
 canvas width, top/bottom handles.
 
-### Middle-mouse pan
+### Middle-mouse pan / Shift+left pan
 
 `_CloudCanvas` manually tracks pan state and adjusts scroll bars directly on
 middle-press/move/release — does NOT use Qt's `ScrollHandDrag` (left-button only).
+
+**Shift+left-click also pans (v0.39.0, real user report: no middle-click on
+a trackpad).** Gated to when the click lands on empty canvas or the
+background image itself (`self.itemAt(event.pos()) in (None, self._bg_item)`)
+and `not self._draw_mode` — an interactive item under the cursor (a line, a
+resize handle) keeps Shift for its OWN meaning (drawing's axis-snap, or a
+handle's angle-locked resize — see "Shift+snap"/"Shift+lock on resize"
+above), so this must never intercept a click that lands on one. Shares the
+same `_pan_last` state as the middle-button path; release is triggered by
+either `MiddleButton`, or `LeftButton` while `_pan_last is not None`.
 
 ### Progress dialog
 
@@ -2539,8 +2649,81 @@ Regenerate preview button re-reads and re-caches on demand.
 
 **Preview loading is non-modal** — unlike Process (which still fully blocks
 via `_set_generating(True)`), a preview load shows its progress dialog
-non-modally so drawing/editing/the tree stay usable during the multi-GB
-cloud read. Guards against a second overlapping load.
+non-modally so drawing/editing/the tree — including Project settings…, so
+title-block/owner/site info can be filled in while a large scan group is
+still loading — stay usable during the multi-GB cloud read. Guards against
+a second overlapping load.
+
+**`CloudLoader` streams per-file, never resident-loads the whole project
+(v0.39.0 fix for a real crash: 100 .e57 stations loaded, 350 OOM-killed).**
+The old implementation read every cloud fully into one concatenated float64
+array before rendering either preview — for a ~300-station scan group that
+is the same tens-of-GB aggregate ceiling CLAUDE.md already documents as
+unsolved for the final per-section render (see "Not solved by this
+feature" under "Scan groups + point-cloud cleaning" above), except it hit
+on the very first preview, before the user could do anything at all.
+`CloudLoader.run()` calls `projection.render_top_and_side_streaming` — the
+GUI's actual call site — which reads each file only ONCE per pass (2
+reads/file total for both views together), not the 4 reads/file that
+calling the single-view `render_top_view_streaming`/`render_side_view_streaming`
+independently would cost (both views share the same x axis and the same
+two passes' worth of file I/O). Those two single-view functions still exist
+(built on the shared `_generate_xray_streaming` core) — kept as the parity
+oracle `tests/test_projection.py` checks the combined function against, and
+as standalone utilities for a hypothetical single-view-only caller — but
+CloudLoader itself only ever calls the combined one. Both share the same
+two-pass shape: a bounds pass (exact running min/max of the depth axis(es)
++ a capped, evenly-strided reservoir sample of the in-plane axes feeding
+the existing `_compute_grid_bounds`) and an accumulation pass (the same
+chunked voxel-id-encode-and-`np.unique`-dedup `generate_xray` already does
+per array-chunk, just chunked by FILE, with per-file unique-id arrays
+merged periodically) — never holding more than one file's points resident.
+Dedup happens on voxel ids (bounded by grid size, not point count), so the
+result is exact, not a per-file approximation that could double-count a
+voxel two overlapping stations both hit — verified bit-identical against
+the whole-array `render_top_view`/`render_side_view` (and the combined
+function verified bit-identical against the two independent streaming
+calls) in `tests/test_projection.py` whenever no file's points needed
+subsampling.
+
+**Known trade-off, stated plainly rather than engineered around: every
+file is now read TWICE regardless of project size** (once per pass), where
+the old whole-cloud-resident loader read it once. For a typical small
+project (1-2 photogrammetry/lidar clouds) — the common case — this makes
+the very first preview load measurably slower to fix a problem
+(OOM/wall-clock at ~300 files) that small project doesn't have. Grid-bounds
+outlier trimming is also now reservoir-sampled rather than exact. Both
+accepted since this is only ever the interactive on-screen preview, never a
+final exported render (those still go through the existing single-pass
+`generate_xray`/`_load_all_clouds` path, whose own aggregate-memory ceiling
+for a 300-station full render remains the stated open problem). A cheap
+future lever if the small-project slowdown matters: `_cloud_point_count`
+already sums file headers for free, so a total-points threshold could route
+a small project back to the old resident `render_top_view`/`render_side_view`
+— not implemented, since that's a product trade-off for the user to make,
+not to silently decide.
+
+**Cleaning can interrupt an in-flight preview load, not just wait for it
+(v0.39.0)** — `_clean_clouds()` used to hard-block ("Wait for the cloud to
+finish loading") whenever a preview was still loading, which was
+particularly painful right after "Add scan group…" on a large station
+count, since that's exactly when the user most wants to flip Clean on and
+start cleaning immediately. The preview loader touches no project state —
+only reads files and renders images — so terminating it mid-read is safe
+(the same `QThread.terminate()`+`wait()` the progress dialog's own Cancel
+button already uses, reused via the existing `_cancel_load()`). `
+_clean_clouds()` now offers a confirm ("Cancel it now and start cleaning?")
+instead of blocking; declining leaves the load running untouched.
+**`self._clean_interrupted_load` is set the moment a load is actually
+interrupted and consumed by `_restore_interrupted_preview()` on EVERY exit
+path** — not just a successful clean (`_on_clean_proc_done` already
+unconditionally refreshes the preview there, since cleaned output changed
+anyway) but also Cancel, a launch error, or bailing out before the clean
+subprocess even started (nothing was actually enabled to clean / another
+process already running) — a real gap found during review: the first
+version only restored the preview on success, so interrupting a load and
+then cancelling (or hitting "nothing to clean") left no preview at all and
+nothing retrying.
 
 ### Draw-preview lifetime (crash fix)
 
@@ -2597,7 +2780,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.38.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.39.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

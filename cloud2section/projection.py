@@ -432,6 +432,345 @@ def render_top_view(
     return img, u_min, u_max, v_min, v_max
 
 
+# ── Per-file streaming preview render (no whole-project resident array) ──────
+#
+# render_top_view/render_side_view above take one already-concatenated (N,3)
+# array — fine for a handful of clouds, but a scan-group import of ~300
+# terrestrial stations means concatenating every station's full-resolution
+# points into one float64 array first: 3-6 billion points at a plausible
+# 10-20M points/station, tens of GB, well past a normal laptop (this is the
+# same aggregate-memory ceiling CLAUDE.md documents as unsolved for the final
+# per-section render — see cli._load_all_clouds). The GUI's own top/side
+# preview doesn't need that: it's for on-screen orientation, not measurement,
+# so it can afford to read each file once, fold it into a shared accumulator,
+# and drop it before touching the next file — bounding memory to one file's
+# points instead of the whole project's.
+#
+# Two-pass, per file:
+#   1. bounds pass: track the TRUE running min/max of the depth axis (w) —
+#      cheap, exact, no sampling error — plus an evenly-strided reservoir
+#      sample of (u, v) from every file (capped total size, so it stays flat
+#      regardless of file count). The reservoir feeds the existing
+#      `_compute_grid_bounds` percentile/connected-range trim — an
+#      approximation of the true distribution rather than the exact one
+#      `generate_xray` computes from every point, acceptable for a preview.
+#   2. accumulation pass: re-read each file (points are not cached from pass
+#      1 — keeping them would defeat the point) and run the same chunked
+#      voxel-id encoding + `np.unique` dedup `generate_xray` already does
+#      per array-chunk, just chunked by FILE instead. The per-file unique-id
+#      arrays are periodically re-merged (`_STREAM_MERGE_EVERY` files) so the
+#      pending list can't grow past a bounded size. Because dedup happens on
+#      voxel ids (bounded by grid_cells x n_voxel_layers) rather than on raw
+#      points, the FINAL merge is exact — two overlapping scan stations
+#      hitting the same voxel still count once, unlike a naive per-file
+#      count-and-sum.
+_STREAM_RESERVOIR_CAP = 3_000_000
+_STREAM_MERGE_EVERY = 16
+
+
+def _stream_reservoir_sample(u: np.ndarray, v: np.ndarray, cap: int) -> tuple[np.ndarray, np.ndarray]:
+    """Evenly-strided (not random) sub-sample of up to `cap` points — deterministic,
+    and spreads the sample across the whole file rather than clustering."""
+    n = len(u)
+    if n <= cap:
+        return u, v
+    idx = np.linspace(0, n - 1, num=cap).astype(np.int64)
+    return u[idx], v[idx]
+
+
+def _tonemap_streamed_voxels(
+    unique_3d: np.ndarray, n_voxel_layers: int, n_rows: int, n_cols: int,
+) -> "Image.Image":
+    """Shared final step for every streaming render: `unique_3d` is the fully
+    merged, deduplicated set of occupied (row, col, layer) voxel ids (see
+    `_generate_xray_streaming`/`render_top_and_side_streaming`) — turn it
+    into the same sqrt-tone-mapped 8-bit greyscale image `generate_xray`
+    produces, without a v_min/`transparent`/`dark_background` mode (the
+    preview is always a plain opaque light-background render)."""
+    if len(unique_3d) == 0:
+        raise ValueError("No points found.")
+    unique_2d = unique_3d // n_voxel_layers
+    accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
+    accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
+    acc_max = float(accumulation.max())
+    acc_norm = np.sqrt(accumulation / acc_max) if acc_max > 0 else accumulation
+    acc_norm = np.flipud(acc_norm)
+    img_data = (255 * (1.0 - acc_norm)).astype(np.uint8)
+    return Image.fromarray(img_data, mode="L")
+
+
+def _generate_xray_streaming(
+    load_fn,
+    files: list,
+    u_hat: np.ndarray,
+    v_hat: np.ndarray,
+    n_hat: np.ndarray,
+    cell_size: float,
+    n_voxel_layers: int = 64,
+    clip_percentile: float = 0.001,
+    padding_m: float = 0.0,
+    reservoir_cap: int = _STREAM_RESERVOIR_CAP,
+    progress_cb=None,
+) -> tuple["Image.Image", float, float, float, float]:
+    """Streaming equivalent of `generate_xray` for a flat (no slab) full-depth
+    projection: reads `files` one at a time via `load_fn(path) -> (N,3) float64`,
+    never holding more than one file's points (plus the bounded reservoir/voxel
+    accumulator) at once. `origin` is always the zero vector here (both callers
+    below use it) so the per-axis dot product needs no origin subtraction.
+
+    Single-view utility, kept for a caller that only wants one of the two
+    views — the GUI's own preview loader wants both together and uses
+    `render_top_and_side_streaming` instead, which reads each file only
+    ONCE per pass (2 reads/file total) rather than the 4 reads/file two
+    independent calls to this function would cost.
+    """
+    if not files:
+        raise ValueError("No files to render.")
+    n_files = len(files)
+    per_file_cap = max(1, reservoir_cap // n_files)
+
+    # --- Pass 1: exact w range + reservoir sample of (u, v) ---
+    w_min = w_max = None
+    u_res_parts: list[np.ndarray] = []
+    v_res_parts: list[np.ndarray] = []
+    for i, f in enumerate(files):
+        if progress_cb:
+            progress_cb(i, 2 * n_files)
+        pts = load_fn(f)
+        w = pts @ n_hat
+        fw_min = float(w.min()); fw_max = float(w.max())
+        w_min = fw_min if w_min is None else min(w_min, fw_min)
+        w_max = fw_max if w_max is None else max(w_max, fw_max)
+        u = pts @ u_hat
+        v = pts @ v_hat
+        ru, rv = _stream_reservoir_sample(u, v, per_file_cap)
+        u_res_parts.append(ru.astype(np.float32, copy=True))
+        v_res_parts.append(rv.astype(np.float32, copy=True))
+        del pts, u, v, w
+
+    u_res = u_res_parts[0] if len(u_res_parts) == 1 else np.concatenate(u_res_parts)
+    v_res = v_res_parts[0] if len(v_res_parts) == 1 else np.concatenate(v_res_parts)
+    del u_res_parts, v_res_parts
+    u_min, u_max, v_min, v_max, n_cols, n_rows = _compute_grid_bounds(
+        u_res, v_res, cell_size, clip_percentile, padding_m
+    )
+    del u_res, v_res
+
+    # --- Pass 2: re-read each file, encode + dedup voxel ids, merge periodically ---
+    depth_range = w_max - w_min
+    uniq_parts: list[np.ndarray] = []
+
+    def _merge():
+        nonlocal uniq_parts
+        if len(uniq_parts) > 1:
+            uniq_parts = [np.unique(np.concatenate(uniq_parts))]
+
+    for i, f in enumerate(files):
+        if progress_cb:
+            progress_cb(n_files + i, 2 * n_files)
+        pts = load_fn(f)
+        u_f = (pts @ u_hat).astype(np.float32)
+        v_f = (pts @ v_hat).astype(np.float32)
+        w_f = (pts @ n_hat).astype(np.float32)
+        del pts
+        chunk = _chunk_pts()
+        for s in range(0, len(u_f), chunk):
+            col_idx, row_idx = _project_to_pixels(
+                u_f[s:s + chunk], v_f[s:s + chunk],
+                u_min, v_min, cell_size, n_cols, n_rows,
+            )
+            vox = row_idx.astype(np.int64) * n_cols + col_idx
+            vox *= n_voxel_layers
+            if depth_range >= 1e-9:
+                vox += np.clip(
+                    ((w_f[s:s + chunk] - w_min) / depth_range * n_voxel_layers)
+                    .astype(np.int64),
+                    0, n_voxel_layers - 1,
+                )
+            uniq_parts.append(np.unique(vox))
+        del u_f, v_f, w_f
+        if (i + 1) % _STREAM_MERGE_EVERY == 0:
+            _merge()
+    _merge()
+    unique_3d = uniq_parts[0] if uniq_parts else np.empty(0, dtype=np.int64)
+    img = _tonemap_streamed_voxels(unique_3d, n_voxel_layers, n_rows, n_cols)
+    if progress_cb:
+        progress_cb(2 * n_files, 2 * n_files)
+    return img, u_min, u_max, v_min, v_max
+
+
+def render_top_view_streaming(
+    load_fn, files: list, cell_size: float = 0.02, n_voxel_layers: int = 64,
+    progress_cb=None,
+) -> tuple["Image.Image", float, float, float, float]:
+    """Streaming equivalent of `render_top_view` — see `_generate_xray_streaming`."""
+    u_hat = np.array([1.0, 0.0, 0.0])
+    v_hat = np.array([0.0, 1.0, 0.0])
+    n_hat = np.array([0.0, 0.0, 1.0])
+    return _generate_xray_streaming(
+        load_fn, files, u_hat, v_hat, n_hat, cell_size, n_voxel_layers,
+        progress_cb=progress_cb,
+    )
+
+
+def render_side_view_streaming(
+    load_fn, files: list, cell_size: float = 0.02, n_voxel_layers: int = 64,
+    progress_cb=None,
+) -> tuple["Image.Image", float, float, float, float]:
+    """Streaming equivalent of `render_side_view` — see `_generate_xray_streaming`.
+
+    Unlike `render_side_view`, this does not compute a separate percentile/
+    connected-range Z-outlier `v_clip` pre-filter — `_compute_grid_bounds`
+    already trims the image bounds the same way from the (u, v) reservoir
+    sample, so an outlier is clamped into the edge row instead of being
+    excluded outright. A cosmetic difference only (a preview, never exported).
+    """
+    u_hat = np.array([1.0, 0.0, 0.0])
+    v_hat = np.array([0.0, 0.0, 1.0])
+    n_hat = np.array([0.0, 1.0, 0.0])
+    return _generate_xray_streaming(
+        load_fn, files, u_hat, v_hat, n_hat, cell_size, n_voxel_layers,
+        progress_cb=progress_cb,
+    )
+
+
+def render_top_and_side_streaming(
+    load_fn,
+    files: list,
+    cell_size: float = 0.02,
+    n_voxel_layers: int = 64,
+    clip_percentile: float = 0.001,
+    padding_m: float = 0.0,
+    reservoir_cap: int = _STREAM_RESERVOIR_CAP,
+    progress_cb=None,
+) -> tuple["Image.Image", tuple, "Image.Image", tuple]:
+    """Streaming top AND side view together, reading each file only ONCE per
+    pass (2 reads/file total) instead of the 4 reads/file that calling
+    `render_top_view_streaming` + `render_side_view_streaming` independently
+    would cost — both views share the same x axis and the same two passes'
+    worth of file I/O; the GUI's preview loader is the only real caller and
+    always wants both at once. Returns
+    (top_img, (tu_min, tu_max, tv_min, tv_max), side_img, (su_min, su_max, sv_min, sv_max)),
+    matching `render_top_view_streaming`/`render_side_view_streaming`'s own
+    per-view return shape.
+
+    `progress_cb(done, total)` runs 0..2*n_files across the WHOLE call (both
+    passes, both views combined) — there is only one shared bounds pass and
+    one shared accumulation pass, unlike two independent single-view calls.
+    """
+    if not files:
+        raise ValueError("No files to render.")
+    n_files = len(files)
+    per_file_cap = max(1, reservoir_cap // n_files)
+
+    # --- Pass 1: exact z range (top's depth axis) + exact y range (side's
+    # depth axis) + one shared reservoir sample of (x, y, z) ---
+    z_min = z_max = y_min = y_max = None
+    x_res_parts: list[np.ndarray] = []
+    y_res_parts: list[np.ndarray] = []
+    z_res_parts: list[np.ndarray] = []
+    for i, f in enumerate(files):
+        if progress_cb:
+            progress_cb(i, 2 * n_files)
+        pts = load_fn(f)
+        x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
+        fz_min, fz_max = float(z.min()), float(z.max())
+        fy_min, fy_max = float(y.min()), float(y.max())
+        z_min = fz_min if z_min is None else min(z_min, fz_min)
+        z_max = fz_max if z_max is None else max(z_max, fz_max)
+        y_min = fy_min if y_min is None else min(y_min, fy_min)
+        y_max = fy_max if y_max is None else max(y_max, fy_max)
+        n = len(x)
+        if n <= per_file_cap:
+            rx, ry, rz = x, y, z
+        else:
+            idx = np.linspace(0, n - 1, num=per_file_cap).astype(np.int64)
+            rx, ry, rz = x[idx], y[idx], z[idx]
+        x_res_parts.append(rx.astype(np.float32, copy=True))
+        y_res_parts.append(ry.astype(np.float32, copy=True))
+        z_res_parts.append(rz.astype(np.float32, copy=True))
+        del pts, x, y, z
+
+    x_res = x_res_parts[0] if len(x_res_parts) == 1 else np.concatenate(x_res_parts)
+    y_res = y_res_parts[0] if len(y_res_parts) == 1 else np.concatenate(y_res_parts)
+    z_res = z_res_parts[0] if len(z_res_parts) == 1 else np.concatenate(z_res_parts)
+    del x_res_parts, y_res_parts, z_res_parts
+    tu_min, tu_max, tv_min, tv_max, t_cols, t_rows = _compute_grid_bounds(
+        x_res, y_res, cell_size, clip_percentile, padding_m
+    )
+    su_min, su_max, sv_min, sv_max, s_cols, s_rows = _compute_grid_bounds(
+        x_res, z_res, cell_size, clip_percentile, padding_m
+    )
+    del x_res, y_res, z_res
+
+    # --- Pass 2: re-read each file once, encode + dedup voxel ids for BOTH
+    # grids from the same loaded points, merge periodically ---
+    top_depth_range = z_max - z_min
+    side_depth_range = y_max - y_min
+    top_parts: list[np.ndarray] = []
+    side_parts: list[np.ndarray] = []
+
+    def _merge(parts: list[np.ndarray]) -> list[np.ndarray]:
+        if len(parts) > 1:
+            return [np.unique(np.concatenate(parts))]
+        return parts
+
+    for i, f in enumerate(files):
+        if progress_cb:
+            progress_cb(n_files + i, 2 * n_files)
+        pts = load_fn(f)
+        x_f = pts[:, 0].astype(np.float32)
+        y_f = pts[:, 1].astype(np.float32)
+        z_f = pts[:, 2].astype(np.float32)
+        del pts
+        chunk = _chunk_pts()
+        for s in range(0, len(x_f), chunk):
+            xs = x_f[s:s + chunk]
+
+            col, row = _project_to_pixels(
+                xs, y_f[s:s + chunk], tu_min, tv_min, cell_size, t_cols, t_rows,
+            )
+            vox = row.astype(np.int64) * t_cols + col
+            vox *= n_voxel_layers
+            if top_depth_range >= 1e-9:
+                vox += np.clip(
+                    ((z_f[s:s + chunk] - z_min) / top_depth_range * n_voxel_layers)
+                    .astype(np.int64),
+                    0, n_voxel_layers - 1,
+                )
+            top_parts.append(np.unique(vox))
+
+            col2, row2 = _project_to_pixels(
+                xs, z_f[s:s + chunk], su_min, sv_min, cell_size, s_cols, s_rows,
+            )
+            vox2 = row2.astype(np.int64) * s_cols + col2
+            vox2 *= n_voxel_layers
+            if side_depth_range >= 1e-9:
+                vox2 += np.clip(
+                    ((y_f[s:s + chunk] - y_min) / side_depth_range * n_voxel_layers)
+                    .astype(np.int64),
+                    0, n_voxel_layers - 1,
+                )
+            side_parts.append(np.unique(vox2))
+        del x_f, y_f, z_f
+        if (i + 1) % _STREAM_MERGE_EVERY == 0:
+            top_parts = _merge(top_parts)
+            side_parts = _merge(side_parts)
+    top_parts = _merge(top_parts)
+    side_parts = _merge(side_parts)
+    top_unique = top_parts[0] if top_parts else np.empty(0, dtype=np.int64)
+    side_unique = side_parts[0] if side_parts else np.empty(0, dtype=np.int64)
+
+    top_img = _tonemap_streamed_voxels(top_unique, n_voxel_layers, t_rows, t_cols)
+    side_img = _tonemap_streamed_voxels(side_unique, n_voxel_layers, s_rows, s_cols)
+    if progress_cb:
+        progress_cb(2 * n_files, 2 * n_files)
+    return (
+        top_img, (tu_min, tu_max, tv_min, tv_max),
+        side_img, (su_min, su_max, sv_min, sv_max),
+    )
+
+
 def render_side_view(
     points: np.ndarray,
     cell_size: float = 0.02,

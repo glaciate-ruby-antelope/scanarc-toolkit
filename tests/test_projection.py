@@ -453,3 +453,131 @@ def test_chunked_pipeline_matches_single_pass(monkeypatch):
 def test_chunk_pts_is_bounded():
     from cloud2section.projection import _MAX_CHUNK_PTS, _MIN_CHUNK_PTS, _chunk_pts
     assert _MIN_CHUNK_PTS <= _chunk_pts() <= _MAX_CHUNK_PTS
+
+
+def test_streaming_top_view_matches_single_pass_when_no_sampling():
+    """With reservoir_cap far above the point count, no file gets subsampled,
+    so the streaming (per-file) and single-pass (whole-array) top view must
+    render bit-identical images -- this is the guarantee the preview loader
+    relies on when splitting a project's clouds into per-file reads."""
+    from cloud2section.projection import render_top_view, render_top_view_streaming
+
+    cloud = _wall_cloud(n=20000, seed=2)
+    parts = np.array_split(cloud, 4)   # simulate 4 separate scan files
+
+    img_single, *bounds_single = render_top_view(cloud, cell_size=0.05)
+    img_stream, *bounds_stream = render_top_view_streaming(
+        lambda i: parts[i], list(range(4)), cell_size=0.05
+    )
+    assert bounds_stream == bounds_single
+    assert np.array_equal(np.asarray(img_stream), np.asarray(img_single))
+
+
+def test_streaming_side_view_bounds_stay_finite_with_outlier():
+    """A stray far-away point in one 'file' must not blow up the streamed
+    image size, mirroring test_side_view_clips_z_outliers for the
+    single-pass path (the streaming path relies on _compute_grid_bounds'
+    own percentile/connected-range trim rather than a separate v_clip)."""
+    from cloud2section.projection import render_side_view_streaming
+
+    parts = [_wall_cloud(seed=3), np.array([[5.0, 0.0, 500.0]])]  # a bird
+    img, *_ = render_side_view_streaming(
+        lambda i: parts[i], list(range(2)), cell_size=0.05
+    )
+    assert img.height < 200
+
+
+def test_streaming_top_view_merges_across_many_files():
+    """Exercise the periodic uniq_parts merge (_STREAM_MERGE_EVERY) with more
+    files than the merge threshold, and confirm the result still matches a
+    single-pass render of the same merged cloud."""
+    from cloud2section import projection
+    from cloud2section.projection import render_top_view, render_top_view_streaming
+
+    cloud = _wall_cloud(n=40000, seed=4)
+    n_files = 20   # > _STREAM_MERGE_EVERY, forces at least one mid-run merge
+    parts = np.array_split(cloud, n_files)
+    assert projection._STREAM_MERGE_EVERY < n_files
+
+    img_single, *bounds_single = render_top_view(cloud, cell_size=0.05)
+    img_stream, *bounds_stream = render_top_view_streaming(
+        lambda i: parts[i], list(range(n_files)), cell_size=0.05
+    )
+    assert bounds_stream == bounds_single
+    assert np.array_equal(np.asarray(img_stream), np.asarray(img_single))
+
+
+def test_streaming_top_view_empty_files_raises():
+    from cloud2section.projection import render_top_view_streaming
+    with pytest.raises(ValueError):
+        render_top_view_streaming(lambda i: _wall_cloud(), [], cell_size=0.05)
+
+
+def test_streaming_progress_is_monotonic():
+    """progress_cb(done, total) must never go backwards across the whole
+    call -- a real regression: pass 1 used to report against `total=n_files`
+    while pass 2 reported against `total=2*n_files`, so a caller computing
+    done/total saw the fraction shoot up near 1.0 during pass 1, then drop
+    back to ~0.5 when pass 2 started."""
+    from cloud2section.projection import render_top_view_streaming
+
+    cloud = _wall_cloud(n=8000, seed=5)
+    parts = np.array_split(cloud, 4)
+    fractions = []
+
+    def _cb(done, total):
+        fractions.append(done / total)
+
+    render_top_view_streaming(lambda i: parts[i], list(range(4)),
+                               cell_size=0.05, progress_cb=_cb)
+    assert fractions == sorted(fractions)
+    assert fractions[0] >= 0.0
+    assert fractions[-1] <= 1.0
+
+
+def test_render_top_and_side_streaming_matches_independent_streaming_calls():
+    """The combined 2-reads/file function must produce the identical images
+    and bounds as calling render_top_view_streaming + render_side_view_streaming
+    independently (the 4-reads/file path it replaces as the GUI's preview
+    loader's actual call site)."""
+    from cloud2section.projection import (
+        render_side_view_streaming, render_top_and_side_streaming, render_top_view_streaming,
+    )
+
+    cloud = _wall_cloud(n=15000, seed=6)
+    parts = np.array_split(cloud, 5)
+    load_fn = lambda i: parts[i]
+    files = list(range(5))
+
+    top_expected, *top_bounds_expected = render_top_view_streaming(load_fn, files, cell_size=0.05)
+    side_expected, *side_bounds_expected = render_side_view_streaming(load_fn, files, cell_size=0.05)
+
+    top_img, top_bounds, side_img, side_bounds = render_top_and_side_streaming(
+        load_fn, files, cell_size=0.05
+    )
+
+    assert list(top_bounds) == top_bounds_expected
+    assert list(side_bounds) == side_bounds_expected
+    assert np.array_equal(np.asarray(top_img), np.asarray(top_expected))
+    assert np.array_equal(np.asarray(side_img), np.asarray(side_expected))
+
+
+def test_render_top_and_side_streaming_progress_spans_whole_call():
+    from cloud2section.projection import render_top_and_side_streaming
+
+    cloud = _wall_cloud(n=6000, seed=7)
+    parts = np.array_split(cloud, 3)
+    seen = []
+    render_top_and_side_streaming(
+        lambda i: parts[i], list(range(3)), cell_size=0.05,
+        progress_cb=lambda done, total: seen.append((done, total)),
+    )
+    assert all(total == 6 for _done, total in seen)   # 2 * n_files, both passes
+    assert [d for d, _t in seen] == sorted(d for d, _t in seen)
+    assert seen[-1][0] == 6
+
+
+def test_render_top_and_side_streaming_empty_files_raises():
+    from cloud2section.projection import render_top_and_side_streaming
+    with pytest.raises(ValueError):
+        render_top_and_side_streaming(lambda i: _wall_cloud(), [], cell_size=0.05)
