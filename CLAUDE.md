@@ -2614,10 +2614,17 @@ either `MiddleButton`, or `LeftButton` while `_pan_last is not None`.
 
 ### Progress dialog
 
-`ProgressDialog` is a shared modal dialog for both cloud loading and CLI
-generation — status label, progress bar (deterministic for loading,
-indeterminate for generation), Cancel (confirms before emitting
-`cancel_requested`, dynamically connected depending on context).
+`ProgressDialog` is a shared dialog for CLI generation and cleaning — status
+label, progress bar (indeterminate for generation, determinate for
+cleaning), Cancel (confirms before emitting `cancel_requested`, dynamically
+connected depending on context). **Cloud preview loading does NOT use it**
+(v0.39.0 — see "Preview loading is non-modal" below): a popup window, even
+non-modal, still visually sat in front of everything and could steal focus
+each time progress updated, which got in the way of the exact things a
+non-modal load was supposed to allow (real user report: couldn't
+comfortably edit Project settings or toggle Clean on a scan group while a
+large group was loading). Preview-load progress lives entirely in the
+status bar instead — see below.
 
 ### Freeze during generate
 
@@ -2648,11 +2655,31 @@ click Regenerate" if missing, warns if the cloud itself is missing); the
 Regenerate preview button re-reads and re-caches on demand.
 
 **Preview loading is non-modal** — unlike Process (which still fully blocks
-via `_set_generating(True)`), a preview load shows its progress dialog
-non-modally so drawing/editing/the tree — including Project settings…, so
-title-block/owner/site info can be filled in while a large scan group is
-still loading — stay usable during the multi-GB cloud read. Guards against
-a second overlapping load.
+via `_set_generating(True)`), a preview load never calls `_set_generating`,
+so drawing/editing/the tree — including Project settings…, so title-block/
+owner/site info can be filled in while a large scan group is still loading
+— stay usable during the multi-GB cloud read. Guards against a second
+overlapping load.
+
+**Preview-load progress shows ONLY in the status bar, not a popup dialog
+(v0.39.0, real user report).** `MainWindow._load_progress_bar` (a thin
+`QProgressBar`, `setFixedSize(140, 16)`) and `_load_cancel_btn` are
+permanent status-bar widgets (`self._status.addPermanentWidget(...)`,
+right end of the bar — Qt's own convention), created once, hidden until
+`_start_cloud_load` shows them and hidden again by every completion path
+(`_cancel_load`, `_on_load_ready`, `_on_load_error`). `_on_load_progress`
+sets the bar's value and folds the percentage into the status message
+text (`f"{msg} {pct}%"`) rather than a separate label. `_load_cancel_btn`
+reuses the same confirm-then-cancel UX `ProgressDialog._on_cancel` used to
+provide (`_on_load_cancel_clicked` → `QMessageBox.question` → `_cancel_load`
+on Yes) — cancelling a load is still possible, just from the status bar
+instead of a dialog button. `ProgressDialog` itself (`self._progress_dlg`)
+is never shown or touched anywhere in the cloud-loading flow any more —
+still used for Process/Clean, which are deliberately unaffected (Process
+already fully blocks via `_set_generating`; Clean already gained its own
+"interrupt an in-flight load" flow — see below — and stays modal since a
+cleaning batch is a deliberate, focused action, not something you'd want
+to keep editing project settings alongside).
 
 **`CloudLoader` streams per-file, never resident-loads the whole project
 (v0.39.0 fix for a real crash: 100 .e57 stations loaded, 350 OOM-killed).**

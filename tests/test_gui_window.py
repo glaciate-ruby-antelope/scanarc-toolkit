@@ -163,7 +163,11 @@ def test_project_info_refreshes_on_reopen(win):
 
 # ── preview load: non-blocking ───────────────────────────────────────────────
 
-def test_progress_dialog_non_modal_for_preview_load(win, monkeypatch):
+def test_preview_load_progress_shows_in_status_bar_not_a_dialog(win, monkeypatch):
+    """A preview load must never show the popup ProgressDialog (real user
+    report: it got in the way of editing Project settings / toggling Clean
+    while a scan group was loading) -- progress is the status bar's own
+    thin bar + Cancel button instead."""
     started = {}
 
     class FakeLoader:
@@ -182,9 +186,55 @@ def test_progress_dialog_non_modal_for_preview_load(win, monkeypatch):
     cloud_file = win._toml_path.parent / "cloud" / "lidar.laz"
     cloud_file.touch()
 
+    # win is never shown in this offscreen fixture, so a child widget's own
+    # isVisible() is always False regardless of setVisible() -- isHidden()
+    # reflects the widget's own explicit hidden flag instead, which is what
+    # setVisible(True/False) in the code under test actually controls.
+    assert win._progress_dlg.isHidden()
     win._start_cloud_load([cloud_file])
     assert started.get("started")
-    assert win._progress_dlg.isModal() is False
+    assert win._progress_dlg.isHidden()   # never shown for a preview load
+    assert not win._load_progress_bar.isHidden()
+    assert not win._load_cancel_btn.isHidden()
+
+    win._on_load_progress(42, "Rendering top view…")
+    assert win._load_progress_bar.value() == 42
+
+    img = Image.new("L", (4, 4))
+    win._on_load_ready(img, (0, 1, 0, 1), img, (0, 1, 0, 1), "lidar.laz")
+    assert win._load_progress_bar.isHidden()
+    assert win._load_cancel_btn.isHidden()
+
+
+def test_load_cancel_button_confirms_then_cancels(win, monkeypatch):
+    win._loader = type("L", (), {"isRunning": lambda self: True,
+                                  "terminate": lambda self: None,
+                                  "wait": lambda self: None})()
+    win._load_progress_bar.setVisible(True)
+    win._load_cancel_btn.setVisible(True)
+    monkeypatch.setattr("cloud2section.gui.QMessageBox.question",
+                        lambda *a, **k: QMessageBox.StandardButton.Yes)
+
+    win._on_load_cancel_clicked()
+
+    assert win._load_progress_bar.isHidden()
+    assert win._load_cancel_btn.isHidden()
+
+
+def test_load_cancel_button_declined_keeps_loading(win, monkeypatch):
+    win._loader = type("L", (), {"isRunning": lambda self: True,
+                                  "terminate": lambda self: (_ for _ in ()).throw(
+                                      AssertionError("must not cancel when declined")),
+                                  "wait": lambda self: None})()
+    win._load_progress_bar.setVisible(True)
+    win._load_cancel_btn.setVisible(True)
+    monkeypatch.setattr("cloud2section.gui.QMessageBox.question",
+                        lambda *a, **k: QMessageBox.StandardButton.No)
+
+    win._on_load_cancel_clicked()
+
+    assert not win._load_progress_bar.isHidden()
+    assert not win._load_cancel_btn.isHidden()
 
 
 def test_second_preview_load_is_refused_while_one_runs(win, monkeypatch):

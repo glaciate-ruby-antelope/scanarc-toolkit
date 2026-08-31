@@ -1930,6 +1930,23 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._status = QStatusBar()
         self.setStatusBar(self._status)
+        # Cloud-preview loading shows its progress here instead of a popup
+        # dialog (real user request: a modal-ish window in front of the
+        # canvas made it awkward to keep editing Project settings / toggle
+        # cleaning while a large scan group loaded) -- a thin bar + Cancel,
+        # both hidden until a load is actually running. Right end of the
+        # status bar (Qt's own convention for "permanent" widgets); the
+        # message text on the left already carries the stage description.
+        self._load_progress_bar = QProgressBar()
+        self._load_progress_bar.setRange(0, 100)
+        self._load_progress_bar.setFixedSize(140, 16)
+        self._load_progress_bar.setVisible(False)
+        self._load_cancel_btn = QPushButton("Cancel")
+        self._load_cancel_btn.setFixedWidth(70)
+        self._load_cancel_btn.setVisible(False)
+        self._load_cancel_btn.clicked.connect(self._on_load_cancel_clicked)
+        self._status.addPermanentWidget(self._load_progress_bar)
+        self._status.addPermanentWidget(self._load_cancel_btn)
         # Restore the last window size/position (falls back to the resize above).
         geo = _settings().value("window_geometry")
         if geo is not None:
@@ -3849,6 +3866,11 @@ class MainWindow(QMainWindow):
         # Non-modal (unlike Process all/selected): preview generation runs in
         # the background, same as the section-render queue -- the rest of the
         # GUI (drawing, editing, the tree) stays fully usable while it loads.
+        # Progress shows ONLY in the status bar (_load_progress_bar/
+        # _load_cancel_btn), never a popup dialog -- unlike a modal-ish
+        # window sitting in front of everything, this can never get in the
+        # way of editing Project settings or toggling Clean on a scan group
+        # mid-load (real user request).
         # A running loader is still a valid guard elsewhere (_run_generate,
         # _bg_maybe_start), so this can't race a foreground/queued render; the
         # check below just stops a second preview load from stacking.
@@ -3873,30 +3895,37 @@ class MainWindow(QMainWindow):
                                    self._on_load_error(msg, _lbl))
         self._loader.start()
 
-        try:
-            self._progress_dlg.cancel_requested.disconnect()
-        except Exception:
-            pass
-        self._progress_dlg.cancel_requested.connect(self._cancel_load)
-        self._progress_dlg.set_message(f"Loading {label}…")
-        self._progress_dlg.set_progress(0)
-        self._progress_dlg.setModal(False)   # don't block the rest of the GUI
-        self._progress_dlg.show()
+        # Progress shows only in the status bar (no popup dialog) -- unlike
+        # Process/Clean, a preview load must never get in the way of editing
+        # Project settings, toggling Clean on a scan group, or anything else
+        # while a large scan group loads (real user request).
+        self._load_progress_bar.setValue(0)
+        self._load_progress_bar.setVisible(True)
+        self._load_cancel_btn.setVisible(True)
+
+    def _on_load_cancel_clicked(self):
+        reply = QMessageBox.question(
+            self, "Cancel", "Cancel the current load?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._cancel_load()
 
     def _cancel_load(self):
         if self._loader and self._loader.isRunning():
             self._loader.terminate()
             self._loader.wait()
-        self._progress_dlg.hide()
+        self._load_progress_bar.setVisible(False)
+        self._load_cancel_btn.setVisible(False)
         self._status.showMessage("Loading cancelled", 3000)
 
     def _on_load_progress(self, pct: int, msg: str):
-        self._progress_dlg.set_progress(pct)
-        self._progress_dlg.set_message(msg)
-        self._status.showMessage(msg)
+        self._load_progress_bar.setValue(pct)
+        self._status.showMessage(f"{msg} {pct}%")
 
     def _on_load_ready(self, top_img, top_bounds, side_img, side_bounds, label: str):
-        self._progress_dlg.hide()
+        self._load_progress_bar.setVisible(False)
+        self._load_cancel_btn.setVisible(False)
         xu_min, xu_max, xv_min, xv_max = top_bounds
         su_min, su_max, sv_min, sv_max = side_bounds
         top_tf  = WorldTransform(xu_min, xu_max, xv_min, xv_max, top_img.width,  top_img.height)
@@ -3915,7 +3944,8 @@ class MainWindow(QMainWindow):
         self._bg_maybe_start()
 
     def _on_load_error(self, msg: str, label: str):
-        self._progress_dlg.hide()
+        self._load_progress_bar.setVisible(False)
+        self._load_cancel_btn.setVisible(False)
         self._status.showMessage(f"Error loading {label}", 5000)
         QMessageBox.critical(self, "Cloud load error", msg)
         self._bg_maybe_start()      # same unblock as _on_load_ready
