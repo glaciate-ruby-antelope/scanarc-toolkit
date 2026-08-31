@@ -43,6 +43,21 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.40.0" date="2026-08-31">
+      <description>
+        <p>fix OOM crash in scan-group cleaning on wide stations</p>
+      </description>
+    </release>
+    <release version="0.39.0" date="2026-08-31">
+      <description>
+        <p>Clouds panel rework, streaming preview, GUI polish</p>
+      </description>
+    </release>
+    <release version="0.38.0" date="2026-08-26">
+      <description>
+        <p>scan groups + voxel-grid point-cloud cleaning</p>
+      </description>
+    </release>
     <release version="0.36.0" date="2026-08-20">
       <description>
         <p>Sections auto-named A - A, B - B, ... by list order; multi-select cloud picker; window title shows the open project; sidebar layout is remembered</p>
