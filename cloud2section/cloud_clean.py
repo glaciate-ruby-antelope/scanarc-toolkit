@@ -3,16 +3,15 @@ Voxel-grid point-cloud cleaning: statistical outlier removal plus
 opportunistic mirror/glass-reflection-artifact heuristics, for terrestrial
 LiDAR (.e57) and photogrammetry (.las/.laz) point clouds.
 
-Numpy-only, no scipy/KD-tree -- same posture as rooms.py, for the same
-reason: a tree-based k-NN search at hundreds-of-millions-of-points scale,
-times up to ~300 scan stations in one project, risks a multi-day batch on a
-normal laptop. Bin points into a 3D voxel grid instead (single O(N) pass,
-`np.bincount`) and aggregate neighbor counts/sums from the surrounding voxel
-block via a separable box filter -- the same class of technique
-`projection.py`'s voxel accumulation and `rooms.py`'s density grid already
-use in this codebase, and the documented fast alternative to full
-statistical/radius KNN outlier removal (see e.g. Open3D's own docs on
-voxel-based outlier removal).
+Numpy-only, no scipy/KD-tree, for a load-bearing reason: a tree-based k-NN
+search at hundreds-of-millions-of-points scale, times up to ~300 scan
+stations in one project, risks a multi-day batch on a normal laptop. Bin
+points into a 3D voxel grid instead (single O(N) pass, `np.bincount`) and
+aggregate neighbor counts/sums from the surrounding voxel block via a
+separable box filter -- the same class of technique `projection.py`'s voxel
+accumulation already uses in this codebase, and the documented fast
+alternative to full statistical/radius KNN outlier removal (see e.g. Open3D's
+own docs on voxel-based outlier removal).
 
 Four signals, combined by rejecting a point if ANY fires (each signal is
 tuned conservatively/high-precision, so OR-combining independent specialists
@@ -34,7 +33,7 @@ against labeled data that doesn't exist):
      neighbors -- the classic "mixed pixel"/edge multi-bounce signature.
 
 All constants below are documented heuristics needing real-world tuning
-against actual projects -- same honesty standard as rooms.py's constants.
+against actual projects.
 """
 
 import hashlib
@@ -113,10 +112,8 @@ class _VoxelMeta:
 
 def _box_sum_3d(grid: np.ndarray, radius: int = 1) -> np.ndarray:
     """Sum of `grid` values within a (2r+1)^3 neighborhood, via `radius`
-    sequential separable shift-and-add passes along each axis in turn (same
-    idea as rooms.py's _binary_dilate/_binary_close, but a sum over a real
-    3D volume instead of an OR over 2D) -- O(n_vox), cheap even at tens of
-    millions of voxels.
+    sequential separable shift-and-add passes along each axis in turn --
+    O(n_vox), cheap even at tens of millions of voxels.
 
     Adds shifted slices of `out` directly into `acc` in place, rather than
     building full zero-filled shifted copies first -- halves the number of

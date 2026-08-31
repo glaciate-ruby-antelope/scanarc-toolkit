@@ -838,41 +838,6 @@ def _upsert_text(key, label, text, x, y, z, tag_h={tag_h}, tag_mult={tag_mult}):
     return obj
 
 
-def _create_space_once(key, name, cx_mm, cy_mm, width_mm, length_mm, angle_deg,
-                       floor_z_m, height_m, area_m2, z_mm):
-    """Create an auto-detected room's rectangle + text ONLY if nothing with
-    this key exists yet -- returns (None, None) otherwise. Unlike every
-    other upsert-style helper in this file, a re-run NEVER touches an
-    already-created room's geometry or text again: rooms are meant to be
-    hand-tuned in FreeCAD after cloud2section's auto-detected first guess
-    (design philosophy: generate with as little user input as possible,
-    refine by hand in FreeCAD afterward) -- a live-synced upsert would
-    silently discard that refinement. Re-detecting a room means deleting
-    its rectangle/text in FreeCAD by hand and re-running."""
-    if _find_by_key_any(key) is not None:
-        return None, None
-    make_rect = getattr(Draft, "make_rectangle", None) or getattr(Draft, "makeRectangle", None)
-    if make_rect is None:
-        FreeCAD.Console.PrintError(
-            "[cloud2section] This FreeCAD's Draft workbench has no "
-            "make_rectangle()/makeRectangle() -- skipping room '%s'.\\n" % name)
-        return None, None
-    rect = make_rect(length_mm, width_mm)
-    rect.Placement = FreeCAD.Placement(
-        FreeCAD.Vector(cx_mm, cy_mm, z_mm),
-        FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), angle_deg))
-    rect.Label = name + ' Room'
-    _adopt_key(rect, key + 'Rect')
-    text_lines = [
-        name,
-        '%+.2f m' % floor_z_m,
-        'H: %.2f m' % height_m,
-        '%.2f m²' % area_m2,
-    ]
-    txt = _upsert_text(key + 'Text', name + ' Text', text_lines, cx_mm, cy_mm, z_mm)
-    return rect, txt
-
-
 def _north_symbol(z_mm, north_deg):
     """North arrow at the project origin (0, 0): a ring around a snappable
     centre vertex plus a needle, fitting a 500x500 mm box. The centre vertex
@@ -1442,25 +1407,6 @@ def render_macro(
                 lines.append("_nest(_level, _origin_txt)")
             else:
                 lines.append(f"_remove_by_key({repr(origin_key)})")
-
-            # Auto-detected room rectangle + text (see rooms.py): CREATE
-            # ONCE, never upserted -- a re-run must never overwrite a room
-            # the user has hand-tuned in FreeCAD (see _create_space_once's
-            # own docstring). Filed into this Level like every other
-            # element object, on the Datum layer like every other piece of
-            # cloud2section-authored reference/annotation geometry.
-            for room in el.spaces:
-                lines.append(
-                    f"_room_rect, _room_txt = _create_space_once("
-                    f"{room.key!r}, {room.name!r}, "
-                    f"{room.cx:.3f}, {room.cy:.3f}, "
-                    f"{room.width:.3f}, {room.length:.3f}, {room.angle_deg:.2f}, "
-                    f"{room.floor_z_m:.3f}, {room.height_m:.3f}, {room.area_m2:.3f}, "
-                    f"{_Z_FLAT_MM + _Z_LINE_LIFT_MM:.1f})"
-                )
-                lines.append(f"_assign_layer({_LAYER_VARS['Datum']}, _room_rect)")
-                lines.append(f"_assign_layer({_LAYER_VARS['Datum']}, _room_txt)")
-                lines.append("_nest(_level, _room_rect, _room_txt)")
 
         if page_template and include_layout:
             toprint_name = base + "ToPrint"

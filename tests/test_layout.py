@@ -21,13 +21,7 @@ Z0 altitude annotation helpers — _remove_by_key, list-text _upsert_text,
 and the proj=None _remove_by_key cleanup emissions; the v0.33.0 lossless
 CAD tiling — every per-element image call now routes through the new
 _upsert_image_tiles/_expected_names runtime helpers, wrapping the untiled
-case's single ImagePlane in a one-entry tiles list with no other change;
-the auto-detected room rectangle/text feature — a new _create_space_once
-runtime helper added to the header prelude, present in EVERY generated
-macro regardless of whether any plan actually has rooms, so this is the
-one change in this list that touches all three fixtures even though none
-of them carry a "spaces" key -- the per-element body is otherwise
-untouched, confirmed by diffing before regenerating).
+case's single ImagePlane in a one-entry tiles list with no other change).
 """
 
 import json
@@ -167,42 +161,6 @@ def test_internal_names_and_labels(layout):
     assert el.image.label == "1. OG Image"
     assert el.datum_a.name == "1OGDatumA"
     assert el.datum_b.label == "1. OG Datum B"
-
-
-def test_plan_spaces_empty_by_default(layout):
-    """layout_fixture.json's plans carry no "spaces" key -- every element's
-    .spaces is () (facades/sections included), matching every existing
-    golden .FCMacro (no "spaces" key -> byte-identical output)."""
-    assert all(el.spaces == () for el in layout.elements)
-
-
-def test_plan_spaces_populated_and_converted_to_mm():
-    """A plan's "spaces" entries (world metres, written by cli.py's
-    detect_rooms) become SpaceRoom primitives in mm -- the same conversion
-    p1_xy/p1_xy_mm already applies to a different field a few lines away."""
-    meta = json.loads((DATA / "layout_fixture.json").read_text())
-    for img in meta["images"]:
-        if img["type"] == "plan" and img["name"] == "EG":
-            img["spaces"] = [{
-                "key": "Space_2_3", "name": "Room 1",
-                "cx_m": 2.5, "cy_m": 3.0, "width_m": 4.6, "length_m": 5.6,
-                "angle_deg": 12.5, "floor_z_m": 0.15, "height_m": 2.5,
-                "area_m2": 25.76,
-            }]
-    el = next(e for e in compute_layout(meta).elements if e.name == "EG")
-    assert len(el.spaces) == 1
-    room = el.spaces[0]
-    assert room.key == "Space_2_3"
-    assert room.name == "Room 1"
-    assert (room.cx, room.cy) == (2500.0, 3000.0)
-    assert (room.width, room.length) == (4600.0, 5600.0)
-    assert room.angle_deg == 12.5
-    assert room.floor_z_m == 0.15
-    assert room.height_m == 2.5
-    assert room.area_m2 == 25.76
-    # Every other plan/facade/section is untouched.
-    others = [e for e in compute_layout(meta).elements if e.name != "EG"]
-    assert all(e.spaces == () for e in others)
 
 
 def test_empty_project_name_falls_back():

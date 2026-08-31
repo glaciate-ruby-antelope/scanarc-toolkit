@@ -829,54 +829,6 @@ def test_annotations_layer_created(project_dir):
             "(0.0, 0.0, 0.0), 2.0, 'Solid')") in text
 
 
-# ── auto-detected rooms (rooms.py) ────────────────────────────────────────────
-
-def test_room_header_helper_present():
-    """_create_space_once is always in the header prelude, proj=None or not
-    -- it's the runtime helper, present regardless of whether any plan
-    actually has rooms (same category as _upsert_image_tiles)."""
-    text = render_macro(load_layout(DATA / "layout_fixture.json"))
-    assert "def _create_space_once(" in text
-    assert "_room_rect, _room_txt = _create_space_once(" not in text
-
-
-def test_room_created_once_not_upserted(project_dir):
-    """A plan carrying a "spaces" entry in sections.json (written by
-    cli.py's detect_rooms call, not by proj/the print-page system) emits a
-    _create_space_once call -- CREATE ONCE, never an _upsert_* -- so a
-    later macro run can never clobber a room the user hand-tuned in
-    FreeCAD."""
-    sections_json = project_dir / "sections" / "sections.json"
-    meta = json.loads(sections_json.read_text())
-    for img in meta["images"]:
-        if img["type"] == "plan" and img["name"] == "EG":
-            img["spaces"] = [{
-                "key": "Space_2_3", "name": "Room 1",
-                "cx_m": 2.5, "cy_m": 3.0, "width_m": 4.6, "length_m": 5.6,
-                "angle_deg": 0.0, "floor_z_m": 0.0, "height_m": 2.5,
-                "area_m2": 25.76,
-            }]
-    sections_json.write_text(json.dumps(meta), encoding="utf-8")
-
-    layout = load_layout(sections_json)
-    text = render_macro(layout)
-    z = freecad_macro._Z_FLAT_MM + freecad_macro._Z_LINE_LIFT_MM
-    assert (
-        "_room_rect, _room_txt = _create_space_once('Space_2_3', 'Room 1', "
-        f"2500.000, 3000.000, 4600.000, 5600.000, 0.00, "
-        f"0.000, 2.500, 25.760, {z:.1f})"
-    ) in text
-    assert "_assign_layer(_layer_datum, _room_rect)" in text
-    assert "_assign_layer(_layer_datum, _room_txt)" in text
-    assert "_nest(_level, _room_rect, _room_txt)" in text
-
-    # A plan with no "spaces" key at all (every other plan here, and this
-    # same plan on a version of sections.json predating the feature) emits
-    # no call site -- only the always-present header def.
-    plain = render_macro(load_layout(DATA / "layout_fixture.json"))
-    assert "_room_rect, _room_txt = _create_space_once(" not in plain
-
-
 # ── per-kind template variants on pages ──────────────────────────────────────
 
 def test_pages_use_per_kind_template_variants(project_dir):

@@ -37,7 +37,6 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── cli.py           entry point: cloud loading, section dispatch, probe/init/run/info/export
 │   ├── geometry.py      vertical plane from 2 XY picks, projection math
 │   ├── projection.py    vectorised voxel X-ray + surface render (numpy only)
-│   ├── rooms.py         auto-detect room footprints + floor/ceiling per plan (numpy only)
 │   ├── cloud_clean.py   voxel-grid point-cloud cleaning + scan-group caching (numpy only)
 │   ├── project.py       TOML loader + dataclasses (Project, SectionDef, PlanDef)
 │   ├── layout.py        sections.json → flat-layout primitives shared by every exporter
@@ -49,7 +48,7 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── canvas.py        QGraphicsView canvases + interactive items
 │   └── resources/       bundled title-block SVG + utility .FCMacro files (package data;
 │                          single source of truth — see "Exports"/"Print pages" below)
-├── tests/              ← pytest suite (geometry/projection/rooms/cloud_clean/project/CLI helpers/GUI TOML I/O/
+├── tests/              ← pytest suite (geometry/projection/cloud_clean/project/CLI helpers/GUI TOML I/O/
 │   │                     layout goldens/DXF readback/exports/GUI export+queue)
 │   └── data/           ← layout fixtures + golden .FCMacro files (see test_layout.py)
 ├── example/
@@ -231,7 +230,7 @@ initially reached for scipy's `cKDTree` for genuine k-NN search, until a
 hard constraint — a 300-station batch must run on a normal laptop in hours,
 not days — ruled it out: true k-NN queries at this point scale, ×300,
 risks exactly that. The fix is the same **voxel-grid binning** technique
-`projection.py` and `rooms.py` already use elsewhere in this codebase for
+`projection.py` already uses elsewhere in this codebase for
 density/neighbor estimation (single O(N) `np.bincount` pass, no tree
 construction) — which also means the whole feature needs **no new hard
 dependency** at all.
@@ -241,9 +240,8 @@ dependency** at all.
 unattended batch), `_box_sum_3d` (separable shift-and-add neighbor sum,
 in-place slice addition rather than building full zero-filled shift copies
 first — halves the full-size temporary arrays alive at once, which matters
-since `_MAX_CLEAN_VOXELS` allows grids up to 1.6 GB per float64 array; same
-technique as `rooms.py`'s `_binary_dilate`/`_binary_close` but a sum over a
-real 3D volume). Robust statistics throughout: **median + MAD, not
+since `_MAX_CLEAN_VOXELS` allows grids up to 1.6 GB per float64 array).
+Robust statistics throughout: **median + MAD, not
 mean/std** (skewed by the very outliers being detected) and not IQR (MAD's
 50% breakdown point stays reliable even when a whole spatially-localized
 cluster, not just scattered points, is corrupted) — per a box-plot/z-score
@@ -1840,112 +1838,6 @@ one-off macro) ever needs to find a Level/BuildingPart/Building/Site object
 by type, check `Proxy.Type`/module, not `TypeId`** — `freecad_macro.py`'s own
 `_find_by_key`/`_find_by_label` never had this bug because they key off
 `C2SKey`/`hasattr(o, "IfcType")` instead of TypeId.
-
-## Auto-detected room rectangles + labels (rooms.py; v0.37.0)
-
-For each plan, cloud2section auto-detects room footprints and floor/ceiling
-heights from the point cloud and places a rectangle + text label at each
-room's centre in the FreeCAD macro — **fully automatic, no user input, no
-GUI panel**. This follows the app's core design philosophy: generate with
-as little user input as possible; refinement happens by hand in FreeCAD
-afterward, not by round-tripping into cloud2section's own GUI/TOML. Small
-or non-rectangular rooms are silently skipped (with a `[WARNING]`) and left
-for the user to trace by hand.
-
-**Detection (`cloud2section/rooms.py`, numpy-only, no new dependency):**
-1. **Room-footprint segmentation** reuses the same wall-density signal a
-   plan's own X-ray render produces (`projection.compute_density_grid` —
-   the raw voxel-accumulation grid `generate_xray` builds before tone
-   mapping, factored out as its own function for this reuse) — but at a
-   **fixed, coarse `_ROOM_DETECT_CELL_SIZE_M = 0.05`** grid, independent of
-   the plan's render `cell_size` (same reasoning CLAUDE.md's "Why
-   surface-mode facades render slower" note gives for why a flood fill must
-   never run on the fine render grid). Wall cells are thresholded
-   (`_WALL_DENSITY_FRAC`), the wall mask gets a small binary closing
-   (`_WALL_CLOSE_ITERS`, hand-rolled, no scipy) to plug small 1-2 cell
-   sampling gaps without affecting a real doorway opening, then 4-connected
-   components of the remaining free space are room candidates — any
-   component touching the grid border is exterior (the plan's own 10%
-   proportional margin guarantees this) and excluded.
-2. Each candidate gets a **convex hull** (hand-rolled Andrew's monotone
-   chain) and a **minimum-area bounding rectangle** (rotating calipers) —
-   the rectangle is what gets drawn in FreeCAD; the room's reported area
-   always comes from the exact pixel count, never the rectangle, so it
-   stays correct even for an irregular room.
-3. **Floor/ceiling height** is auto-detected too (not typed in): every
-   point in the plan's cloud subset (full height, not just the render
-   slab — a plan's slab is a thin cut for showing wall cross-sections,
-   nowhere near a real room height) is assigned to a room via the same
-   grid, then each room's Z values are histogrammed to find floor/ceiling
-   as density peaks. The search window is bounded to
-   `[z_bottom - _FLOOR_SEARCH_MARGIN_M, z_top + _CEILING_SEARCH_MARGIN_M]`
-   and the ceiling candidate must be `_MIN_ROOM_HEIGHT_M`–`_MAX_ROOM_HEIGHT_M`
-   above the floor peak, picking the **strongest** (most points) qualifying
-   peak in that window — an unbounded search was tried first and found (on
-   a real multi-story test scan) to pick up a *different story's* own
-   floor/ceiling slab at the same XY footprint, reporting a ~9.7 m "room
-   height"; both the window bound and the strongest-not-nearest-or-farthest
-   peak choice are load-bearing fixes for that failure mode, not
-   speculative hardening.
-4. **Three skip reasons** (candidate dropped, a `[WARNING]` emitted
-   instead): too small (`_MIN_ROOM_AREA_M2`) or too large relative to the
-   grid's free footprint (`_MAX_ROOM_AREA_FRAC`, likely leaked through an
-   open doorway); the minimum-area rectangle overshoots the true pixel area
-   by more than `_MAX_RECT_OVERFILL_FRAC` (non-rectangular room — L-shaped,
-   irregular); no qualifying ceiling peak found (open/double-height space,
-   or poor scan coverage). All constants are documented empirical
-   heuristics (same category as `_WALL_DENSITY_FRAC`-adjacent constants in
-   `projection.py`) — expect tuning against real projects.
-5. **Stable FreeCAD identity key**: `_room_key(cx, cy)` rounds the room's
-   centroid to a `_KEY_GRID_M = 1.0` m grid **anchored at the world/project
-   origin (0, 0)**, deliberately not at the detection grid's own
-   `u_min`/`v_min` (which can drift by sub-pixel amounts between runs as
-   `_compute_grid_bounds`' percentile/gap-connected clip reacts to new
-   points) — this is what makes the key insensitive to that drift. A
-   genuine room-boundary change large enough to cross the 1 m grid mints a
-   new key (a second rectangle appears near the first) — an accepted,
-   infrequent limitation; cleanup is a FreeCAD action (delete the stale
-   object), not a cloud2section round-trip.
-
-**Wiring**: runs inside `cli.py`'s `_process_plan`, for every plan
-regardless of `render_mode`, on the same per-plan cloud subset already
-loaded there — no extra cloud read. Results land in `sections.json`'s
-per-plan meta as a `"spaces"` list (world metres: `cx_m`, `cy_m`, `width_m`,
-`length_m`, `angle_deg`, `floor_z_m`, `height_m`, `area_m2`, plus the stable
-`key`/`name`) — **not** in the project TOML; there is nothing here for the
-GUI to show or the user to edit. `layout.py`'s `ElementLayout` gained a
-`spaces: tuple[SpaceRoom, ...]` field (mm, converted from `sections.json`'s
-metres the same way `p1_xy`/`p1_xy_mm` already convert a different field);
-empty by default, so a `sections.json` without the key — every fixture that
-predates this feature — produces byte-identical macro output.
-
-**FreeCAD emission — create ONCE, never upserted.** `_create_space_once`
-(a runtime helper in the generated macro's header prelude, beside
-`_upsert_text`) is the one object type in the whole macro that is **not**
-an `_upsert_*`: it returns immediately, doing nothing, if an object with
-its key already exists. Every other generated object (image, datum,
-origin/Z0 text, layers) is fully idempotent/live-synced — always reflects
-the latest render on every re-run. Rooms are the opposite by design: the
-auto-detected rectangle + text is a **starting point** the user hand-tunes
-in FreeCAD afterward (drag the rectangle, correct the text), and a
-live-synced upsert would silently discard that refinement on the next
-`cloud2section run`. Re-detecting a room for real means deleting its
-objects in FreeCAD by hand and re-running — there is no "re-sync" action.
-The rectangle (`Draft.make_rectangle`/`makeRectangle`, looked up
-defensively both ways like `_upsert_layer` already does for
-`Draft.make_layer`) and text (reusing `_upsert_text`, four lines: room
-name, floor elevation `±0.00 m`, `H: 0.00 m`, `0.00 m²` — always 2
-decimals) are both filed onto the `Datum` layer (cloud2section's own
-auto-generated reference/annotation geometry, same as origin/Z0 text and
-section letter tags — `Annotations` is reserved empty for the user's own
-hand-traced content) and nested into the plan's own Level, placed at the
-room's centroid, `_Z_FLAT_MM + _Z_LINE_LIFT_MM` (same lift trick as every
-other plan annotation, so it isn't hidden under the opaque plan image).
-
-**Not built yet, confirmed cheap later**: DXF/IFC export of room labels —
-both `write_dxf`/`write_ifc` already accept optional data through
-`layout.py`'s `Layout`/`ElementLayout` (the same object `el.spaces` lives
-on), so no plumbing changes are needed when that follow-up is scoped.
 
 ## Background render queue
 
