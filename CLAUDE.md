@@ -240,7 +240,35 @@ dependency** at all.
 unattended batch), `_box_sum_3d` (separable shift-and-add neighbor sum,
 in-place slice addition rather than building full zero-filled shift copies
 first — halves the full-size temporary arrays alive at once, which matters
-since `_MAX_CLEAN_VOXELS` allows grids up to 1.6 GB per float64 array).
+since the grid can still reach tens of millions of cells even under
+`_MAX_CLEAN_VOXELS`'s own cap).
+
+**`_MAX_CLEAN_VOXELS` lowered 200M → 25M (v0.40.0 fix for a real crash: a
+350-station cleaning batch OOM-killed the whole app).** Grid size scales
+with a station's PHYSICAL EXTENT (`n_vox = extent_x/size * extent_y/size *
+extent_z/size`), not point count — the per-job RAM budget
+(`cli._RAM_GB_PER_JOB_CLEAN`) only ever modeled per-POINT costs, so a
+spatially WIDE station (a long hallway, an outdoor courtyard) with an
+entirely ordinary point count could build a huge grid regardless of how
+sparse or dense its points actually were. Traced to a real station in the
+user's crashing project: 59.8 × 36.2 × 7.7 m, only 8.6M points (unremarkable)
+— but a 134.6M-voxel grid under the old 200M cap, 1.08 GB for a single
+float64 array, and the pipeline builds several such grids (density,
+valid-normal-count, one per normal-consistency axis — see below). Measured
+fresh-process peak RSS for that one station: 4.2 GB, essentially the whole
+`_RAM_GB_PER_JOB_CLEAN` budget by itself. Lowering the cap makes
+`_auto_voxel_size` double the edge (0.05 m → 0.10 m for that station, an 8x
+smaller grid — cubic) much earlier for a spatially wide station; the same
+real station then peaks at 1.78 GB, in line with a normal compact-room
+station and comfortably inside budget — confirmed by re-running the user's
+full real 347-station batch to completion after the fix (it OOM-crashed
+before, at the default `--jobs 0` auto worker count). A typical room-sized
+station's grid was never anywhere near either cap, so this is invisible for
+the common case — cloud_clean.py's own log(density)/MAD approach already
+tolerates the coarser grid this produces for an affected station; the
+auto-doubling escape hatch already existed, it just wasn't conservative
+enough to catch a real station's shape, only a pathological one.
+
 Robust statistics throughout: **median + MAD, not
 mean/std** (skewed by the very outliers being detected) and not IQR (MAD's
 50% breakdown point stays reliable even when a whole spatially-localized
@@ -2807,7 +2835,7 @@ For local dev use an editable venv install (`pip install -e ".[gui]"`).
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.39.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.40.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

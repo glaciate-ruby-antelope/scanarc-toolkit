@@ -51,7 +51,31 @@ from .projection import _chunk_pts
 # ── Tunable constants ──────────────────────────────────────────────────────
 
 _CLEAN_VOXEL_SIZE_M = 0.05   # fixed neighbor-count voxel edge, independent of render cell_size
-_MAX_CLEAN_VOXELS = 200_000_000   # guard; the voxel edge auto-doubles past this (never hard-fails)
+# Guard: the voxel edge auto-doubles past this (never hard-fails) -- see
+# _auto_voxel_size. This is a MEMORY cap, not a statistical-quality knob:
+# grid size is n_vox = extent_x/size * extent_y/size * extent_z/size, so it
+# scales with a station's PHYSICAL EXTENT (how spread out it is), not its
+# point count -- a wide/sparse scan (a long hallway, an outdoor courtyard)
+# can blow the grid up even with a modest point count, while a compact
+# room-sized station stays small regardless of density. A real crash traced
+# to this: a 350-station batch OOM-killed the whole app; one real station
+# (59.8 x 36.2 x 7.7 m, only 8.6M points -- unremarkable) built a 134.6M-
+# voxel grid under the OLD 200M cap (1.08 GB for a single float64 array),
+# and the pipeline builds several such grids (density, valid-normal-count,
+# one per normal-consistency axis) -- verified empirically: that one
+# station's fresh-process peak RSS was 4.2 GB (essentially the ENTIRE
+# _RAM_GB_PER_JOB_CLEAN budget by itself, whose own budget comment only
+# accounts for per-POINT array costs, not this). Lowering the cap here
+# doubles the voxel edge much earlier for a spatially wide station (0.05 m
+# -> 0.10 m here, an 8x smaller grid since it's cubic) -- confirmed the
+# same real station then peaks at 1.78 GB, back in line with a normal
+# compact-room station and comfortably inside budget. A typical room-sized
+# station is unaffected either way (its grid was never anywhere near either
+# cap). cloud_clean.py's own log(density)/MAD approach already tolerates a
+# coarser grid for exactly this "unusually large station" case -- the
+# auto-doubling escape hatch already existed, it just wasn't conservative
+# enough to catch a REAL station's shape, only a pathological one.
+_MAX_CLEAN_VOXELS = 25_000_000
 _MAD_TO_SIGMA = 1.4826       # MAD-to-sigma consistency constant for a normal distribution
 
 _MAD_K = 3.5                 # general density-outlier threshold (MAD units)
@@ -66,7 +90,7 @@ _ISOLATION_MAX_NEIGHBORS = 3 # spatial-isolation companion condition for the int
 _RANGE_JUMP_M = 0.15         # row/column range-discontinuity threshold, metres
 
 _MAX_REMOVED_FRAC = 0.25     # guardrail: warn (never block) past this removed fraction
-_CLEAN_ALGO_VERSION = 3      # bump on any constant/algorithm change -> invalidates all caches
+_CLEAN_ALGO_VERSION = 4      # bump on any constant/algorithm change -> invalidates all caches
 
 _NORMAL_FIELD_CANDIDATES = [
     ("nor:normalX", "nor:normalY", "nor:normalZ"),
@@ -123,8 +147,10 @@ def _box_sum_3d(grid: np.ndarray, radius: int = 1) -> np.ndarray:
     Adds shifted slices of `out` directly into `acc` in place, rather than
     building full zero-filled shifted copies first -- halves the number of
     full-size temporary arrays alive at once (2 -- `out`/`acc` -- instead of
-    4), which matters here specifically because `_MAX_CLEAN_VOXELS` allows
-    grids up to 200M cells (1.6 GB per float64 array)."""
+    4), which matters here specifically because grid size scales with a
+    station's physical extent, not point count, and can still reach tens of
+    millions of cells even under `_MAX_CLEAN_VOXELS`'s own cap (see that
+    constant's docstring for the real crash this was tuned against)."""
     out = grid.astype(np.float64, copy=True)
     for axis in range(3):
         acc = out.copy()

@@ -59,6 +59,35 @@ def test_auto_voxel_size_doubles_when_over_budget():
     assert size > 0.01   # had to coarsen from the base size
 
 
+def test_max_clean_voxels_bounds_a_wide_sparse_station():
+    """Regression test for a real crash: a spatially WIDE station (a long
+    hallway/courtyard shape) with an entirely ORDINARY point count built a
+    134.6M-voxel grid under the old 200M cap -- 1.08 GB for a single
+    float64 array, with several such grids built during cleaning, enough by
+    itself to exceed the whole per-job RAM budget on a 350-station batch
+    and OOM-kill the app. Uses the REAL default `_MAX_CLEAN_VOXELS` (not a
+    test-local override) so raising the cap back up without reconsidering
+    this would be caught here."""
+    rng = np.random.default_rng(11)
+    n = 200_000   # small point count on purpose -- the bug is extent-driven
+    x = rng.uniform(0, 60.0, n)     # matches the real station's ~60 x 36 x 8 m
+    y = rng.uniform(0, 36.0, n)
+    z = rng.uniform(0, 8.0, n)
+    xyz = np.column_stack([x, y, z])
+
+    vm = cc._voxel_setup(xyz, cc._CLEAN_VOXEL_SIZE_M, cc._MAX_CLEAN_VOXELS)
+    bytes_per_grid_array = vm.n_vox * 8
+    assert bytes_per_grid_array < 300_000_000   # well under 300 MB/array
+    assert vm.size > cc._CLEAN_VOXEL_SIZE_M     # had to coarsen from 0.05 m
+
+
+def test_max_clean_voxels_default_is_conservative():
+    """A hard ceiling on the constant itself, independent of any specific
+    station shape -- guards against silently raising it back toward the old
+    200M (1.6 GB/array) value without re-deriving _RAM_GB_PER_JOB_CLEAN."""
+    assert cc._MAX_CLEAN_VOXELS <= 25_000_000
+
+
 # ── Signal 1: general density outlier ──────────────────────────────────────
 
 def test_general_signal_flags_sparse_scatter_not_the_surface():

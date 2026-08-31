@@ -54,6 +54,15 @@ _RAM_GB_PER_JOB_SURFACE = 10.0
 # normals f32 (12) + row/col i32x2 (8) + range f32 (4) + voxel-grid working
 # arrays (~8) ~= 60 B/point retained, rounded up with headroom for the
 # voxel box-sum passes -- a 20M-point station is roughly 1.2-1.5 GB.
+# This estimate is per-POINT only -- it does NOT account for the cleaning
+# voxel grid's own size, which scales with a station's physical extent, not
+# point count (see cloud_clean._MAX_CLEAN_VOXELS's docstring). That gap
+# used to let a spatially wide but ordinary-point-count station blow well
+# past this whole budget by itself (a real crash: 4.2 GB for one station,
+# see the docstring above); _MAX_CLEAN_VOXELS was lowered to keep the grid
+# itself small regardless of extent, which is what makes this per-point
+# estimate trustworthy again -- if that cap is ever raised, this budget
+# needs re-deriving too, not just re-measuring point counts.
 _RAM_GB_PER_JOB_CLEAN = 4.0
 # Reserved for the OS, the GUI process itself, and everything else running,
 # on top of _available_ram_gb() already excluding memory actively in use.
