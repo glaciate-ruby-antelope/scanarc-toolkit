@@ -232,16 +232,15 @@ path = "a.xyz"
 """))
 
 
-# ── Cloud groups + cleaning toggle (cloud_clean.py's data model) ──────────
+# ── Cloud groups ────────────────────────────────────────────────────────────
 
-def test_cloud_group_roundtrip_and_effective_clean(tmp_path):
+def test_cloud_group_roundtrip(tmp_path):
     proj = load_project(_write(tmp_path, """
 [project]
 name = "x"
 
 [[cloud_groups]]
 name = "scans"
-clean = true
 
 [[clouds]]
 name = "a"
@@ -252,25 +251,21 @@ group = "scans"
 name = "b"
 path = "b.laz"
 group = "scans"
-clean = false
 
 [[clouds]]
 name = "c"
 path = "c.laz"
 """))
     assert [g.name for g in proj.cloud_groups] == ["scans"]
-    assert proj.cloud_groups[0].clean is True
-
     by_name = {c.name: c for c in proj.clouds}
-    assert proj.effective_clean(by_name["a"]) is True   # inherits group default
-    assert proj.effective_clean(by_name["b"]) is False  # explicit per-cloud override
-    assert proj.effective_clean(by_name["c"]) is False  # standalone, no group -> off
+    assert by_name["a"].group == "scans"
+    assert by_name["b"].group == "scans"
+    assert by_name["c"].group is None
 
 
 def test_cloud_group_absent_gives_empty_list(tmp_path):
     proj = load_project(_write(tmp_path, BASIC))
     assert proj.cloud_groups == []
-    assert proj.effective_clean(proj.clouds[0]) is False
 
 
 def test_duplicate_cloud_group_names_raise(tmp_path):
@@ -312,6 +307,59 @@ path = "a.laz"
 name = "p"
 z_bottom = 2.0
 z_top = 1.0
+"""))
+
+
+def test_plan_region_roundtrips(tmp_path):
+    proj = load_project(_write(tmp_path, """
+[project]
+name = "x"
+[[clouds]]
+name = "a"
+path = "a.laz"
+[[plans]]
+name = "EG"
+z_bottom = 0.0
+z_top = 3.0
+
+[[plans.regions]]
+name = "wing_a"
+points = [[1.0, 2.0], [5.0, 8.0]]
+z_bottom = 0.0
+z_top = 3.5
+"""))
+    plan = proj.plans[0]
+    assert len(plan.regions) == 1
+    r = plan.regions[0]
+    assert r.name == "wing_a"
+    assert r.points == [[1.0, 2.0], [5.0, 8.0]]
+    assert (r.z_bottom, r.z_top) == (0.0, 3.5)
+
+
+def test_plan_without_regions_gets_empty_list(tmp_path):
+    _touch_cloud(tmp_path)
+    proj = load_project(_write(tmp_path, BASIC))
+    assert proj.plans[0].regions == []
+
+
+def test_inverted_plan_region_z_raises(tmp_path):
+    with pytest.raises(ValueError, match="wing_a.*z_bottom"):
+        load_project(_write(tmp_path, """
+[project]
+name = "x"
+[[clouds]]
+name = "a"
+path = "a.laz"
+[[plans]]
+name = "EG"
+z_bottom = 0.0
+z_top = 3.0
+
+[[plans.regions]]
+name = "wing_a"
+points = [[1.0, 2.0], [5.0, 8.0]]
+z_bottom = 3.5
+z_top = 0.0
 """))
 
 

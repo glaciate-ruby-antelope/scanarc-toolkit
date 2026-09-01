@@ -31,8 +31,8 @@ def test_full_project_roundtrips(tmp_path):
         dark_background=True, tile_big_png=True,
     )
     state["clouds"] = [
-        {"name": "lidar", "path": "cloud/scan.laz", "group": None, "clean": None},
-        {"name": "photo", "path": "../photo.e57", "group": None, "clean": None},
+        {"name": "lidar", "path": "cloud/scan.laz", "group": None},
+        {"name": "photo", "path": "../photo.e57", "group": None},
     ]
     state["facades"] = [{
         "name": "nord", "p1": [0.0, 0.0], "p2": [10.0, 0.0],
@@ -97,6 +97,36 @@ w_back = 0.3
     assert out["sections"][0]["w_back"] == 0.3      # kept (section)
 
 
+def test_plan_region_roundtrips(tmp_path):
+    state = _default_state()
+    state["project"]["name"] = "X"
+    state["plans"] = [{
+        "name": "EG", "z_bottom": 0.0, "z_top": 3.0,
+        "cell_size": None, "n_voxel_layers": None, "render_mode": "xray",
+        "point_size": None, "clouds": None, "cloud_point_sizes": None,
+        "include_layout": True, "drawing_number": None,
+        "regions": [{
+            "name": "wing_a", "points": [[1.0, 2.0], [5.0, 8.0]],
+            "z_bottom": 0.0, "z_top": 3.5,
+        }],
+    }]
+    out = _roundtrip(state, tmp_path)
+    assert out["plans"] == state["plans"]
+
+
+def test_plan_with_no_regions_roundtrips_empty_list(tmp_path):
+    state = _default_state()
+    state["project"]["name"] = "X"
+    state["plans"] = [{
+        "name": "EG", "z_bottom": 0.0, "z_top": 3.0,
+        "cell_size": None, "n_voxel_layers": None, "render_mode": "xray",
+        "point_size": None, "clouds": None, "cloud_point_sizes": None,
+        "include_layout": False, "drawing_number": None, "regions": [],
+    }]
+    out = _roundtrip(state, tmp_path)
+    assert out["plans"][0]["regions"] == []
+
+
 class TestSameCloudFiles:
     """Preview-cache key: compare cloud paths as files, not raw strings."""
 
@@ -129,43 +159,24 @@ las_file = "cloud/scan.e57"
 """, encoding="utf-8")
     out = _load_state_from_toml(p)
     assert out["clouds"] == [
-        {"name": "scan.e57", "path": "cloud/scan.e57", "group": None, "clean": None}
+        {"name": "scan.e57", "path": "cloud/scan.e57", "group": None}
     ]
 
 
-# ── Cloud groups (cloud_clean.py's data model) ────────────────────────────
+# ── Cloud groups ────────────────────────────────────────────────────────────
 
 def test_cloud_group_roundtrips(tmp_path):
     state = _default_state()
     state["project"]["name"] = "X"
-    state["cloud_groups"] = [{"name": "scans", "clean": True}]
+    state["cloud_groups"] = [{"name": "scans"}]
     state["clouds"] = [
-        {"name": "a.e57", "path": "cloud/a.e57", "group": "scans", "clean": None},
-        {"name": "b.e57", "path": "cloud/b.e57", "group": "scans", "clean": False},
-        {"name": "photo.laz", "path": "cloud/photo.laz", "group": None, "clean": None},
+        {"name": "a.e57", "path": "cloud/a.e57", "group": "scans"},
+        {"name": "b.e57", "path": "cloud/b.e57", "group": "scans"},
+        {"name": "photo.laz", "path": "cloud/photo.laz", "group": None},
     ]
     out = _roundtrip(state, tmp_path)
-    assert out["cloud_groups"] == [{"name": "scans", "clean": True}]
+    assert out["cloud_groups"] == [{"name": "scans"}]
     assert out["clouds"] == state["clouds"]
-
-
-def test_cloud_group_inherit_never_emits_a_clean_key(tmp_path):
-    """Regression guard: `clean: None` (inherit the group's default) must
-    NEVER round-trip to an explicit `clean = false` in the TOML -- that
-    would silently pin every group member to "don't clean" the moment the
-    GUI saves."""
-    state = _default_state()
-    state["project"]["name"] = "X"
-    state["cloud_groups"] = [{"name": "scans", "clean": True}]
-    state["clouds"] = [
-        {"name": "a.e57", "path": "cloud/a.e57", "group": "scans", "clean": None},
-    ]
-    p = tmp_path / "t.toml"
-    _write_toml(state, p)
-    text = p.read_text(encoding="utf-8")
-    assert "clean" not in text.split("[[clouds]]")[1]   # nothing under the [[clouds]] entry
-    out = _load_state_from_toml(p)
-    assert out["clouds"][0]["clean"] is None
 
 
 def test_no_cloud_groups_emits_no_key(tmp_path):

@@ -377,9 +377,21 @@ def generate_xray(
     accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
     accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
 
-    # --- Tone mapping ---
-    # sqrt scale: moderate compression, preserves gradation better than log
-    # for architectural sections (not as aggressive as point cloud terrain maps)
+    img = _tonemap_xray(accumulation, transparent, dark_background)
+    return img, u_min, u_max, v_min, v_max
+
+
+def _tonemap_xray(
+    accumulation: np.ndarray, transparent: bool, dark_background: bool,
+) -> Image.Image:
+    """Shared tail of generate_xray()/generate_xray_plan_regions(): sqrt
+    tone-map an occupied-depth-layer accumulation grid into a PIL Image.
+    Kept as one function so the two callers can never tone-map differently.
+
+    sqrt scale: moderate compression, preserves gradation better than log
+    for architectural sections (not as aggressive as point cloud terrain
+    maps).
+    """
     acc_max = float(accumulation.max())
     if acc_max > 0:
         acc_norm = np.sqrt(accumulation / acc_max)
@@ -405,12 +417,111 @@ def generate_xray(
         alpha = (acc_norm * 255).astype(np.uint8)
         img_data = np.full((*alpha.shape, 2), ink, dtype=np.uint8)
         img_data[..., 1] = alpha
-        img = Image.fromarray(img_data, mode="LA")
-    else:
-        # Tone-map between paper (density 0) and ink (density 1). Reduces to
-        # the historical `(1 - acc_norm) * 255` when light (ink=0, paper=255).
-        img_data = (paper + (ink - paper) * acc_norm).astype(np.uint8)
-        img = Image.fromarray(img_data, mode="L")
+        return Image.fromarray(img_data, mode="LA")
+    # Tone-map between paper (density 0) and ink (density 1). Reduces to
+    # the historical `(1 - acc_norm) * 255` when light (ink=0, paper=255).
+    img_data = (paper + (ink - paper) * acc_norm).astype(np.uint8)
+    return Image.fromarray(img_data, mode="L")
+
+
+def generate_xray_plan_regions(
+    points: np.ndarray,
+    z_bottom: float,
+    z_top: float,
+    regions: list[tuple[float, float, float, float, float, float]],
+    cell_size: float,
+    n_voxel_layers: int = 64,
+    padding_m: float = 0.0,
+    clip_percentile: float = 0.001,
+    transparent: bool = False,
+    dark_background: bool = False,
+) -> tuple[Image.Image, float, float, float, float]:
+    """Plan xray render where one or more rectangular XY sub-regions each
+    carry their OWN z_bottom/z_top, overriding the plan's global range just
+    within that rectangle -- lets one floor plan span mixed ceiling/floor
+    heights (e.g. a split-level building, or two wings built at different
+    storey heights) as a single composed image instead of forcing one
+    uniform slice across the whole footprint.
+
+    `regions` is a list of `(x_min, y_min, x_max, y_max, z_bottom, z_top)`
+    tuples (already normalised min/max, world metres). A point inside more
+    than one region's rectangle uses whichever region comes LAST in the
+    list (regions are conceptually stacked back-to-front, later wins,
+    matching TOML/tree order). A point outside every region falls back to
+    the plan's own `(z_bottom, z_top)`. Regions only ever change which
+    Z-range test a point must pass and which local voxel-depth encoding it
+    uses -- never its XY position -- so the accumulation/tone-mapping tail
+    is identical to generate_xray (shared via _tonemap_xray).
+
+    A plan is always axis-aligned in world X/Y/Z (u_hat=X, v_hat=Y, n_hat=Z
+    -- see generate_xray's u_hat/v_hat/n_hat docs), so this works directly
+    off points[:, 0:3] instead of the general project_to_plane machinery
+    facades/sections need for an arbitrarily rotated plane.
+
+    generate_xray() itself is completely untouched by this function and
+    remains the path for every facade/section render and every plan with
+    no regions -- this exists purely to add region support without risking
+    that existing, golden-tested path.
+    """
+    if not regions:
+        raise ValueError("generate_xray_plan_regions requires at least one region")
+
+    chunk = _chunk_pts()
+    u_parts: list[np.ndarray] = []
+    v_parts: list[np.ndarray] = []
+    w_parts: list[np.ndarray] = []
+    wmin_parts: list[np.ndarray] = []
+    wmax_parts: list[np.ndarray] = []
+    for s in range(0, len(points), chunk):
+        x = points[s:s + chunk, 0]
+        y = points[s:s + chunk, 1]
+        z = points[s:s + chunk, 2]
+        # Per-point applicable (w_min, w_max): starts at the plan's global
+        # range, overridden by each region a point's XY falls inside, in
+        # list order (later regions win on overlap).
+        w_min_eff = np.full(len(x), z_bottom, dtype=np.float64)
+        w_max_eff = np.full(len(x), z_top, dtype=np.float64)
+        for rx_min, ry_min, rx_max, ry_max, rz_bottom, rz_top in regions:
+            in_rect = (x >= rx_min) & (x <= rx_max) & (y >= ry_min) & (y <= ry_max)
+            w_min_eff = np.where(in_rect, rz_bottom, w_min_eff)
+            w_max_eff = np.where(in_rect, rz_top, w_max_eff)
+        mask = (z >= w_min_eff) & (z <= w_max_eff)
+        if not mask.any():
+            continue
+        u_parts.append(x[mask].astype(np.float32, copy=False))
+        v_parts.append(y[mask].astype(np.float32, copy=False))
+        w_parts.append(z[mask].astype(np.float32, copy=False))
+        wmin_parts.append(w_min_eff[mask].astype(np.float32, copy=False))
+        wmax_parts.append(w_max_eff[mask].astype(np.float32, copy=False))
+
+    if not u_parts:
+        raise ValueError(
+            f"No points found across the plan's slab or any region "
+            f"(z_bottom={z_bottom:.3f}, z_top={z_top:.3f})."
+        )
+    u_f = np.concatenate(u_parts) if len(u_parts) > 1 else u_parts[0]
+    v_f = np.concatenate(v_parts) if len(v_parts) > 1 else v_parts[0]
+    w_f = np.concatenate(w_parts) if len(w_parts) > 1 else w_parts[0]
+    w_min_f = np.concatenate(wmin_parts) if len(wmin_parts) > 1 else wmin_parts[0]
+    w_max_f = np.concatenate(wmax_parts) if len(wmax_parts) > 1 else wmax_parts[0]
+    del u_parts, v_parts, w_parts, wmin_parts, wmax_parts
+
+    u_min, u_max, v_min, v_max, n_cols, n_rows = _compute_grid_bounds(
+        u_f, v_f, cell_size, clip_percentile, padding_m
+    )
+
+    depth_range_f = np.maximum(w_max_f - w_min_f, 1e-9)
+    layer = np.clip(
+        ((w_f - w_min_f) / depth_range_f * n_voxel_layers).astype(np.int64),
+        0, n_voxel_layers - 1,
+    )
+    col_idx, row_idx = _project_to_pixels(u_f, v_f, u_min, v_min, cell_size, n_cols, n_rows)
+    vox = (row_idx.astype(np.int64) * n_cols + col_idx) * n_voxel_layers + layer
+    unique_2d = np.unique(vox) // n_voxel_layers
+    accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
+    accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
+
+    img = _tonemap_xray(accumulation, transparent, dark_background)
     return img, u_min, u_max, v_min, v_max
 
 

@@ -353,8 +353,6 @@ def _write_toml(state: dict, path: Path) -> None:
     for grp in state.get("cloud_groups", []):
         lines.append("[[cloud_groups]]")
         lines.append(f'name = {repr(grp.get("name", ""))}')
-        if grp.get("clean"):
-            lines.append("clean = true")
         lines.append("")
     for cloud in state.get("clouds", []):
         lines.append("[[clouds]]")
@@ -362,12 +360,6 @@ def _write_toml(state: dict, path: Path) -> None:
         lines.append(f'path = {repr(cloud.get("path", ""))}')
         if cloud.get("group"):
             lines.append(f'group = {repr(cloud["group"])}')
-        # `clean` is a tri-state override (None = inherit the group's
-        # default) -- None must NEVER round-trip to an explicit `false`, or
-        # every group member silently pins itself to "don't clean" the
-        # moment the GUI saves.
-        if cloud.get("clean") is not None:
-            lines.append(f'clean = {"true" if cloud["clean"] else "false"}')
         lines.append("")
     for sec in state.get("facades", []):
         lines += _sec_lines(sec, "facades")
@@ -389,6 +381,15 @@ def _write_toml(state: dict, path: Path) -> None:
         lines += _clouds_line(plan.get("clouds"))
         lines += _cloud_point_sizes_line(plan.get("cloud_point_sizes"))
         lines.append("")
+        for region in plan.get("regions", []):
+            lines.append("[[plans.regions]]")
+            lines.append(f'name     = {repr(region["name"])}')
+            p1, p2 = region["points"]
+            lines.append(f"points   = [[{_fmt_float(p1[0], 4)}, {_fmt_float(p1[1], 4)}], "
+                          f"[{_fmt_float(p2[0], 4)}, {_fmt_float(p2[1], 4)}]]")
+            lines.append(f"z_bottom = {_fmt_float(region['z_bottom'], 4)}")
+            lines.append(f"z_top    = {_fmt_float(region['z_top'], 4)}")
+            lines.append("")
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -469,6 +470,17 @@ def _load_state_from_toml(path: Path) -> dict:
             "drawing_number": (int(s["drawing_number"]) if "drawing_number" in s else None),
         }
 
+    def _regions(p: dict) -> list:
+        return [
+            {
+                "name":     str(r["name"]),
+                "points":   [list(r["points"][0]), list(r["points"][1])],
+                "z_bottom": float(r["z_bottom"]),
+                "z_top":    float(r["z_top"]),
+            }
+            for r in p.get("regions", [])
+        ]
+
     def _plan(p: dict) -> dict:
         return {
             "name":           p["name"],
@@ -482,6 +494,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "cloud_point_sizes": _cloud_point_sizes(p),
             "include_layout": bool(p.get("include_layout", False)),
             "drawing_number": (int(p["drawing_number"]) if "drawing_number" in p else None),
+            "regions":        _regions(p),
         }
 
     # Clouds: new [[clouds]] tables, or a synthesized entry from legacy las_file.
@@ -491,20 +504,16 @@ def _load_state_from_toml(path: Path) -> dict:
             {
                 "name": str(c["name"]), "path": str(c["path"]),
                 "group": c.get("group"),
-                "clean": (bool(c["clean"]) if "clean" in c else None),
             }
             for c in raw_clouds
         ]
     elif proj.get("las_file"):
         las = str(proj["las_file"])
-        clouds = [{"name": Path(las).name, "path": las, "group": None, "clean": None}]
+        clouds = [{"name": Path(las).name, "path": las, "group": None}]
     else:
         clouds = []
 
-    cloud_groups = [
-        {"name": str(g["name"]), "clean": bool(g.get("clean", False))}
-        for g in data.get("cloud_groups", [])
-    ]
+    cloud_groups = [{"name": str(g["name"])} for g in data.get("cloud_groups", [])]
 
     return {
         "project": {
@@ -589,6 +598,13 @@ def _default_state() -> dict:
 
 # ── Cloud loader thread ────────────────────────────────────────────────────────
 
+class _LoadInterrupted(Exception):
+    """Cooperative-cancel sentinel for CloudLoader.run() -- deliberately NOT
+    a subclass of InterruptedError (an OSError subclass): a real file-read
+    failure inside the loop must still surface as an error, not be silently
+    swallowed as "the user cancelled"."""
+
+
 class CloudLoader(QThread):
     progress = pyqtSignal(int, str)
     ready    = pyqtSignal(object, tuple, object, tuple)
@@ -615,7 +631,20 @@ class CloudLoader(QThread):
             # (see projection.render_top_and_side_streaming). More I/O than
             # the old whole-cloud-resident version, but bounded memory
             # instead of an OOM crash on a large scan group.
+            #
+            # This callback also doubles as the cooperative-cancel
+            # checkpoint (see _cancel_load): render_top_and_side_streaming
+            # calls it once per file in both passes, so raising here bounds
+            # the delay before this thread actually stops to roughly one
+            # file's read+process time -- NOT QThread.terminate(), which was
+            # the real bug (forcibly killing a thread mid numpy/pye57 C call
+            # can leave the GIL or an allocator lock held forever, hanging
+            # the whole process -- not just this thread -- until it's force-
+            # quit; this was reported as "interrupting an in-flight 350-scan
+            # load freezes the app and it never recovers").
             def _progress(done, total):
+                if self.isInterruptionRequested():
+                    raise _LoadInterrupted()
                 self.progress.emit(5 + int(90 * done / max(1, total)), "Rendering preview…")
             top_img, top_bounds, side_img, side_bounds = render_top_and_side_streaming(
                 _load_xyz, self._las_files, cell_size=0.02, n_voxel_layers=64,
@@ -629,8 +658,38 @@ class CloudLoader(QThread):
                 top_img,  (xu_min, xu_max, xv_min, xv_max),
                 side_img, (su_min, su_max, sv_min, sv_max),
             )
+        except _LoadInterrupted:
+            return   # cancelled cooperatively -- no ready/error, nothing to report
         except Exception as exc:
             self.error.emit(str(exc))
+
+
+class _PointCountWorker(QThread):
+    """Background header-only point-count fetch for the Clouds panel (see
+    MainWindow._point_count_label / _maybe_start_count_fetch). A scan-group
+    import of ~300 stations used to mean ~300 synchronous file-header reads
+    (E57 header XML parsing is not free) on the GUI thread the moment the
+    freshly-added group auto-expanded -- a real reported freeze ("adding a
+    350-scan group freezes the app for a short while"). This offloads that
+    work; the panel shows '…' for a pending count until it resolves.
+
+    Writes an entry (possibly None, for a header that failed to read) for
+    EVERY path it's given -- a path left absent from the result dict would
+    look identical to "never queried" and get silently re-queued forever."""
+    done = pyqtSignal(dict)
+
+    def __init__(self, paths: list[Path]):
+        super().__init__()
+        self._paths = list(paths)
+
+    def run(self):
+        from .cli import _cloud_point_count
+        result: dict[str, Optional[int]] = {}
+        for p in self._paths:
+            if self.isInterruptionRequested():
+                break
+            result[str(p)] = _cloud_point_count(p) if p.exists() else None
+        self.done.emit(result)
 
 
 # ── Optional spin helpers ──────────────────────────────────────────────────────
@@ -1456,26 +1515,62 @@ def _make_form() -> QFormLayout:
     return f
 
 
-class _CloudRenderRow(QGroupBox):
-    """'Render from' group: one [checkbox, point-size] row per project cloud.
+def _render_from_rows(state: dict) -> list[tuple[str, str, list[str]]]:
+    """(row_key, label, member_cloud_names) for the 'Render from' panel --
+    one row per scan group, labelled with just the group's name (however
+    many members it has), and one row per ungrouped cloud, labelled with
+    its own name -- in the order each first appears in state['clouds'].
+    A group row's checkbox/point-size control applies to every one of its
+    members at once (see _CloudRenderRow), so changing the splat size for
+    a ~300-station group is one click instead of one per scan."""
+    clouds = state.get("clouds", [])
+    rows: list[tuple[str, str, list[str]]] = []
+    seen_groups: set[str] = set()
+    for c in clouds:
+        gname = c.get("group")
+        name = c.get("name", "")
+        if gname:
+            if gname in seen_groups:
+                continue
+            seen_groups.add(gname)
+            members = [m.get("name", "") for m in clouds if m.get("group") == gname]
+            rows.append((gname, gname, members))
+        else:
+            rows.append((name, name, [name]))
+    return rows
 
-    All checked = render from every cloud (stored as None). Unchecking a cloud
-    excludes it from this render (e.g. disable LiDAR on the roof plan) and
-    disables (greys) its point-size field, since an override is moot for a
-    cloud that isn't rendered here at all — but does NOT clear a stored value,
-    so re-checking restores it. Never lets the user uncheck the last remaining
-    box.
+
+class _CloudRenderRow(QGroupBox):
+    """'Render from' group: one [checkbox, point-size] row per project cloud
+    OR per scan group (see _render_from_rows) -- a group with several
+    members collapses to a single row showing just the group's name, so its
+    checkbox/point-size applies to every member uniformly in one click
+    instead of one row per scan.
+
+    All checked = render from every cloud (stored as None). Unchecking a row
+    excludes every cloud it represents from this render (e.g. disable LiDAR
+    on the roof plan) and disables (greys) its point-size field, since an
+    override is moot for a cloud that isn't rendered here at all — but does
+    NOT clear a stored value, so re-checking restores it. Never lets the
+    user uncheck the last remaining box.
 
     The point-size field is the per-cloud splat-size override (TOML:
     cloud_point_sizes): a plain spin box, defaulting to
     `_DEFAULT_SURFACE_POINT_SIZE` (2 px, the render default as of v0.16.0);
-    any value other than that default is stored as an override for just that
-    cloud -- including 1, which now means "smaller than default" rather than
-    "no override". Point size only affects surface renders (it's the splat footprint), so
-    the owning props widget hides the size column via `set_sizes_visible`
-    while render mode is xray. With a single cloud the checkbox is hidden
-    too (no render-from choice to make); the whole group disappears when
-    neither column has anything to show.
+    any value other than that default is stored as an override -- for every
+    member of a group row's underlying clouds, all at once -- including 1,
+    which now means "smaller than default" rather than "no override". A
+    group's displayed value is its first member's stored size (or the
+    default); editing it overwrites every member uniformly, so a
+    pre-existing per-member divergence (e.g. a hand-edited TOML) collapses
+    to one value the moment the control is touched -- an accepted
+    simplification for a one-click group control. Point size only affects
+    surface renders (it's the splat footprint), so the owning props widget
+    hides the size column via `set_sizes_visible` while render mode is
+    xray. With a single row (one lone cloud, or one lone group holding
+    every cloud) the checkbox is hidden too (no render-from choice to
+    make); the whole group box disappears when neither column has
+    anything to show.
     """
     def __init__(self, on_changed, parent=None):
         super().__init__("Render from", parent)
@@ -1483,24 +1578,25 @@ class _CloudRenderRow(QGroupBox):
         self._lay = QVBoxLayout(self)
         self._lay.setContentsMargins(6, 4, 6, 4)
         self._lay.setSpacing(2)
-        self._rows: dict[str, tuple[QCheckBox, QSpinBox]] = {}
+        self._rows: dict[str, tuple[QCheckBox, QSpinBox, list[str]]] = {}
         self._single = False
         self._sizes_visible = True
 
-    def set_clouds(self, names: list[str]):
-        """Rebuild the row set for the current project clouds (all checked,
-        size defaulted to _DEFAULT_SURFACE_POINT_SIZE)."""
-        for cb, spin in self._rows.values():
+    def set_clouds(self, rows: list[tuple[str, str, list[str]]]):
+        """Rebuild the row set from (row_key, label, member_names) tuples --
+        see _render_from_rows. All checked, size defaulted to
+        _DEFAULT_SURFACE_POINT_SIZE."""
+        for cb, spin, _members in self._rows.values():
             cb.setParent(None); cb.deleteLater()
             spin.setParent(None); spin.deleteLater()
         self._rows.clear()
-        self._single = len(names) <= 1
-        for n in names:
+        self._single = len(rows) <= 1
+        for key, label, members in rows:
             row = QWidget()
             hl = QHBoxLayout(row)
             hl.setContentsMargins(0, 0, 0, 0)
             hl.setSpacing(4)
-            cb = QCheckBox(n)
+            cb = QCheckBox(label)
             cb.setChecked(True)
             cb.toggled.connect(self._on_toggle)
             spin = QSpinBox()
@@ -1508,19 +1604,23 @@ class _CloudRenderRow(QGroupBox):
             spin.setSuffix(" px")
             spin.setValue(_DEFAULT_SURFACE_POINT_SIZE)
             spin.setFixedWidth(120)
-            spin.setToolTip(
+            tip = (
                 "Point size for this cloud in surface renders.\n"
                 f"{_DEFAULT_SURFACE_POINT_SIZE} px is the default; raise it if this\n"
                 "cloud renders too sparse / see-through here, or lower it (down to\n"
                 "1 px, true native size) for a finer footprint "
-                "(TOML: cloud_point_sizes).")
+                "(TOML: cloud_point_sizes)."
+            )
+            if len(members) > 1:
+                tip += f"\nApplies to all {len(members)} scans in this group at once."
+            spin.setToolTip(tip)
             cb.toggled.connect(spin.setEnabled)
             spin.valueChanged.connect(lambda _v: self._on_changed())
             hl.addWidget(cb)
             hl.addStretch(1)
             hl.addWidget(spin)
             self._lay.addWidget(row)
-            self._rows[n] = (cb, spin)
+            self._rows[key] = (cb, spin, members)
         self._apply_visibility()
 
     def set_sizes_visible(self, visible: bool):
@@ -1529,15 +1629,15 @@ class _CloudRenderRow(QGroupBox):
         self._apply_visibility()
 
     def _apply_visibility(self):
-        for cb, spin in self._rows.values():
-            cb.setVisible(not self._single)   # no real choice with a single cloud
+        for cb, spin, _members in self._rows.values():
+            cb.setVisible(not self._single)   # no real choice with a single row
             spin.setVisible(self._sizes_visible)
         self.setVisible(bool(self._rows)
                         and (self._sizes_visible or not self._single))
 
     def _on_toggle(self, _checked: bool):
         # Never allow zero checked — re-check the box the user just cleared.
-        if self._rows and not any(cb.isChecked() for cb, _ in self._rows.values()):
+        if self._rows and not any(cb.isChecked() for cb, _, _ in self._rows.values()):
             s = self.sender()
             if isinstance(s, QCheckBox):
                 s.blockSignals(True); s.setChecked(True); s.blockSignals(False)
@@ -1546,27 +1646,34 @@ class _CloudRenderRow(QGroupBox):
 
     def load(self, sel, sizes: dict | None = None):
         sizes = sizes or {}
-        for n, (cb, spin) in self._rows.items():
-            checked = sel is None or n in sel
+        for cb, spin, members in self._rows.values():
+            checked = sel is None or all(m in sel for m in members)
             cb.blockSignals(True)
             cb.setChecked(checked)
             cb.blockSignals(False)
             spin.blockSignals(True)
-            spin.setValue(sizes.get(n, _DEFAULT_SURFACE_POINT_SIZE))
+            spin.setValue(sizes.get(members[0], _DEFAULT_SURFACE_POINT_SIZE))
             spin.blockSignals(False)
             spin.setEnabled(checked)
 
     def get_optional(self):
-        checked = [n for n, (cb, _) in self._rows.items() if cb.isChecked()]
-        if not self._rows or len(checked) == len(self._rows):
+        all_members = [m for _, _, members in self._rows.values() for m in members]
+        checked_members = [m for cb, _, members in self._rows.values()
+                            if cb.isChecked() for m in members]
+        if not self._rows or len(checked_members) == len(all_members):
             return None          # all (or none defined) → omit = all clouds
-        return checked
+        return checked_members
 
     def get_point_sizes(self):
         # _DEFAULT_SURFACE_POINT_SIZE is the render-time default; only a
-        # value that actually differs from it is a real override worth storing.
-        out = {n: spin.value() for n, (_, spin) in self._rows.items()
-               if spin.value() != _DEFAULT_SURFACE_POINT_SIZE}
+        # value that actually differs from it is a real override worth
+        # storing -- applied to every member of the row (all of a group's
+        # scans at once, or the single cloud for an ungrouped row).
+        out: dict[str, int] = {}
+        for _, spin, members in self._rows.values():
+            if spin.value() != _DEFAULT_SURFACE_POINT_SIZE:
+                for m in members:
+                    out[m] = spin.value()
         return out or None
 
 
@@ -1670,8 +1777,8 @@ class FacadePropsWidget(_PropsBase):
     def _sync_sizes_visible(self, _text: str = ""):
         self.cloud_row.set_sizes_visible(self.render_combo.currentText() == "surface")
 
-    def set_clouds(self, names: list[str]):
-        self.cloud_row.set_clouds(names)
+    def set_clouds(self, rows: list[tuple[str, str, list[str]]]):
+        self.cloud_row.set_clouds(rows)
         self._sync_sizes_visible()
 
     def load(self, d: dict, render_default: str = "xray"):
@@ -1777,8 +1884,8 @@ class PlanPropsWidget(_PropsBase):
     def _sync_sizes_visible(self, _text: str = ""):
         self.cloud_row.set_sizes_visible(self.render_combo.currentText() == "surface")
 
-    def set_clouds(self, names: list[str]):
-        self.cloud_row.set_clouds(names)
+    def set_clouds(self, rows: list[tuple[str, str, list[str]]]):
+        self.cloud_row.set_clouds(rows)
         self._sync_sizes_visible()
 
     def load(self, d: dict, render_default: str = "xray"):
@@ -1806,6 +1913,55 @@ class PlanPropsWidget(_PropsBase):
             "clouds":         self.cloud_row.get_optional(),
             "cloud_point_sizes": self.cloud_row.get_point_sizes(),
             "include_layout": self.include_layout_cb.isChecked(),
+        }
+
+
+class PlanRegionPropsWidget(_PropsBase):
+    """Minimal props form for a plan region (see PlanRegionDef): Name + its
+    own Z range. Deliberately no render_mode/clouds/point-size fields -- a
+    region always inherits the parent plan's rendering settings, only its
+    rectangle (edited on the top-view canvas) and Z range (here, or dragged
+    on the side-view canvas) are its own."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        layout.setContentsMargins(4, 4, 4, 4)
+
+        form = _make_form()
+        self.name_edit = _std_field(QLineEdit())
+        form.addRow(self._mk_label("Name:"), self.name_edit)
+        self.z_bottom = _std_field(QDoubleSpinBox())
+        self.z_bottom.setRange(-999, 999); self.z_bottom.setDecimals(_SPIN_DECIMALS); self.z_bottom.setSuffix(" m")
+        self.z_bottom.setToolTip(
+            "Floor elevation of this region, overriding the parent plan's\n"
+            "own Z range just within this rectangle (TOML: z_bottom).")
+        self.z_top = _std_field(QDoubleSpinBox())
+        self.z_top.setRange(-999, 999); self.z_top.setDecimals(_SPIN_DECIMALS); self.z_top.setSuffix(" m")
+        self.z_top.setToolTip(
+            "Ceiling elevation of this region, overriding the parent plan's\n"
+            "own Z range just within this rectangle (TOML: z_top).")
+        form.addRow(self._mk_label("Floor Z:"),   self.z_bottom)
+        form.addRow(self._mk_label("Ceiling Z:"), self.z_top)
+        layout.addLayout(form)
+        layout.addStretch(1)
+
+        self.name_edit.textChanged.connect(self.changed)
+        self.z_bottom.valueChanged.connect(self.changed)
+        self.z_top.valueChanged.connect(self.changed)
+
+    def load(self, d: dict):
+        self.name_edit.blockSignals(True)
+        self.name_edit.setText(d.get("name", ""))
+        self.name_edit.blockSignals(False)
+        self.z_bottom.setValue(d.get("z_bottom", 0.0))
+        self.z_top.setValue(d.get("z_top", 1.0))
+
+    def get_state(self) -> dict:
+        return {
+            "name":     self.name_edit.text(),
+            "z_bottom": self.z_bottom.value(),
+            "z_top":    self.z_top.value(),
         }
 
 
@@ -1903,7 +2059,18 @@ class MainWindow(QMainWindow):
         self._loader: Optional[CloudLoader] = None
         self._canvas_items: dict[tuple, object] = {}
         self._point_count_cache: dict[str, Optional[int]] = {}
+        self._point_count_pending: set[str] = set()
+        self._count_worker: Optional[_PointCountWorker] = None
         self._selected_key: Optional[tuple] = None
+        # Plan regions (rectangular XY sub-areas with their own Z range,
+        # see PlanRegionDef): a plan's regions are only materialised as
+        # canvas items (PlanRegionItem in the top view, a narrower
+        # PlanBandItem in the side view) while that plan itself is the
+        # active tree selection -- see _show_plan_regions/_hide_plan_regions.
+        # Keyed by (plan_index, region_index) -> (top_item, band_item).
+        self._region_canvas_items: dict[tuple[int, int], tuple] = {}
+        self._regions_shown_for_plan: Optional[int] = None
+        self._selected_region: Optional[tuple[int, int]] = None
         self._block_prop_signals = False
         self._block_tree_signals = False
 
@@ -1932,9 +2099,9 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self._status)
         # Cloud-preview loading shows its progress here instead of a popup
         # dialog (real user request: a modal-ish window in front of the
-        # canvas made it awkward to keep editing Project settings / toggle
-        # cleaning while a large scan group loaded) -- a thin bar + Cancel,
-        # both hidden until a load is actually running. Right end of the
+        # canvas made it awkward to keep editing Project settings while a
+        # large scan group loaded) -- a thin bar + Cancel, both hidden until
+        # a load is actually running. Right end of the
         # status bar (Qt's own convention for "permanent" widgets); the
         # message text on the left already carries the stage description.
         self._load_progress_bar = QProgressBar()
@@ -2030,16 +2197,6 @@ class MainWindow(QMainWindow):
         self._regen_act.triggered.connect(self._regenerate_preview)
         pm.addAction(self._regen_act)
 
-        pm.addSeparator()
-        self._clean_act = QAction("Clean point clouds…", self)
-        self._clean_act.setToolTip(
-            "Run noise/reflection-artifact removal (see cloud_clean.py) for every\n"
-            "cloud with cleaning enabled (Clouds panel, per scan group). Off by\n"
-            "default -- only clouds you've toggled on are affected."
-        )
-        self._clean_act.triggered.connect(self._clean_clouds)
-        pm.addAction(self._clean_act)
-
         # File → Export submenu (created above, populated here)
         xm = self._export_menu
         self._export_dxf_act = QAction("Export DXF…", self)
@@ -2119,6 +2276,7 @@ class MainWindow(QMainWindow):
         self._side_canvas.item_selected.connect(self._on_canvas_select)
         self._top_canvas.facade_draw_requested.connect(self._on_facade_drawn)
         self._side_canvas.plan_draw_requested.connect(self._on_plan_drawn)
+        self._top_canvas.region_draw_requested.connect(self._on_region_drawn)
 
         # ── LEFT panel: Clouds / Sections / Parameters, each its own bordered,
         # independently resizable block (vertical splitter). Sitting on the left
@@ -2138,12 +2296,12 @@ class MainWindow(QMainWindow):
         # A scan group is a collapsible top-level tree item (fold like Plans/
         # Facades/Sections); its members are populated lazily on first expand
         # (see _on_cloud_tree_expanded) so a ~300-station group costs nothing
-        # up front. Right-click for Re-link/Clean/Remove (single cloud, a
-        # whole group, or any multi-selection); double-click a group's name
-        # to rename it. Column 1 (point count) mirrors the old grey label.
+        # up front. Right-click for Re-link/Remove (single cloud, a whole
+        # group, or any multi-selection); double-click a group's name to
+        # rename it. Column 1 (point count) mirrors the old grey label.
         self._cloud_tree = QTreeWidget()
         self._cloud_tree.setHeaderHidden(True)
-        self._cloud_tree.setColumnCount(3)
+        self._cloud_tree.setColumnCount(2)
         self._cloud_tree.setIndentation(14)
         self._cloud_tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._cloud_tree.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -2165,8 +2323,7 @@ class MainWindow(QMainWindow):
         self._add_cloud_group_btn = QPushButton("Add scan group…")
         self._add_cloud_group_btn.setToolTip(
             "Import many terrestrial scan-position files (e.g. up to ~300 .e57\n"
-            "exports from Cyclone REGISTER 360) as one named, manageable group\n"
-            "with a shared cleaning toggle -- see Process > Clean point clouds…"
+            "exports from Cyclone REGISTER 360) as one named, manageable group."
         )
         self._add_cloud_group_btn.clicked.connect(self._open_cloud_group_file)
         add_hl.addWidget(self._add_cloud_group_btn)
@@ -2204,10 +2361,20 @@ class MainWindow(QMainWindow):
         self._btn_plan_grp = QWidget()
         pg = QHBoxLayout(self._btn_plan_grp); pg.setContentsMargins(0,0,0,0); pg.setSpacing(3)
         self._btn_add_plan = QPushButton("+ Plan"); self._btn_add_plan.setFixedHeight(26)
+        self._btn_add_region = QPushButton("+ Region"); self._btn_add_region.setFixedHeight(26)
+        self._btn_add_region.setToolTip(
+            "Add a rectangular sub-area with its own Z range to the selected\n"
+            "plan (or the plan owning the selected region) -- e.g. a wing of\n"
+            "the building with a different ceiling/floor height. Switches to\n"
+            "the top view (Facades & Sections tab) to draw the rectangle."
+        )
+        self._btn_add_region.setEnabled(False)
         self._btn_del_plan = QPushButton("-");      self._btn_del_plan.setFixedSize(28, 26)
         pg.addWidget(self._btn_add_plan)
+        pg.addWidget(self._btn_add_region)
         pg.addStretch(); pg.addWidget(self._btn_del_plan)
         self._btn_add_plan.clicked.connect(lambda: self._start_draw("plan"))
+        self._btn_add_region.clicked.connect(lambda: self._start_draw("region"))
         self._btn_del_plan.clicked.connect(self._delete_selected_items)
         self._btn_plan_grp.setVisible(False)
 
@@ -2239,15 +2406,18 @@ class MainWindow(QMainWindow):
         self._facade_props  = FacadePropsWidget("facade")  # 1
         self._section_props = FacadePropsWidget("section") # 2
         self._plan_props    = PlanPropsWidget()             # 3
-        for w in (self._facade_props, self._section_props, self._plan_props):
+        self._region_props  = PlanRegionPropsWidget()        # 4
+        for w in (self._facade_props, self._section_props, self._plan_props, self._region_props):
             self._props_stack.addWidget(w)
         # Shared label column width across all three forms, not per-widget, so
         # input fields start at the same x on every page (see _mk_label).
-        _finalize_labels_shared([self._facade_props, self._section_props, self._plan_props])
+        _finalize_labels_shared([self._facade_props, self._section_props, self._plan_props,
+                                  self._region_props])
 
         self._facade_props.changed.connect(lambda: self._on_props_changed("facade"))
         self._section_props.changed.connect(lambda: self._on_props_changed("section"))
         self._plan_props.changed.connect(lambda: self._on_props_changed("plan"))
+        self._region_props.changed.connect(self._on_region_props_changed)
 
         params_scroll = QScrollArea()
         params_scroll.setWidgetResizable(True)
@@ -2303,20 +2473,6 @@ class MainWindow(QMainWindow):
         # Export subprocess (separate from the generate proc so a slow FreeCAD
         # export can never clobber the generate flow's single-proc guard).
         self._export_proc: Optional[QProcess] = None
-        # 'clean-clouds' batch subprocess (see cloud_clean.py) -- separate
-        # from _proc for the same reason _export_proc is: a long cleaning
-        # batch must never clobber (or be clobbered by) the render flow's
-        # single-proc guard. _clean_done/_clean_total drive the determinate
-        # progress bar by counting '▸ cleaning' markers as the CLI emits them.
-        self._clean_proc: Optional[QProcess] = None
-        self._clean_done = 0
-        self._clean_total = 0
-        # Set when _clean_clouds() interrupts an in-flight preview load to
-        # start cleaning sooner (see there) -- consumed by every exit path
-        # (success, cancel, error, or an early bail-out before the clean
-        # subprocess even launches) to restore the preview that was killed,
-        # not just the success path.
-        self._clean_interrupted_load = False
         # Export kind waiting for a foreground render to finish (chained from
         # _on_proc_done when the user accepted the "render first" prompt).
         self._pending_export: Optional[str] = None
@@ -2396,6 +2552,19 @@ class MainWindow(QMainWindow):
         for i, plan in enumerate(self._state.get("plans", [])):
             ch = QTreeWidgetItem(self._tree_roots["plan"], [plan["name"] or f"plan_{i+1}"])
             ch.setData(0, Qt.ItemDataRole.UserRole, ("plan", i))
+            # Regions nest under their plan -- lets "this new rectangle" be
+            # selected directly from the tree even when several regions
+            # overlap/stack visually on the canvas (real user request).
+            for r_i, region in enumerate(plan.get("regions", [])):
+                rch = QTreeWidgetItem(ch, [region.get("name", "") or f"region_{r_i+1}"])
+                rch.setData(0, Qt.ItemDataRole.UserRole, ("region", (i, r_i)))
+                # No drag-reorder for regions (unlike facades/sections/plans)
+                # -- _SectionTree.dropEvent assumes an int index, and a
+                # region's index is a (plan, region) tuple; region order
+                # isn't meaningful enough to justify teaching it that shape.
+                rch.setFlags(rch.flags() & ~Qt.ItemFlag.ItemIsDragEnabled)
+            if plan.get("regions"):
+                ch.setExpanded(True)
         for key in ("facade","section","plan"):
             n = len(self._state.get(key+"s", []))
             lbl = {"facade":"Facades","section":"Sections","plan":"Plans"}[key]
@@ -2413,8 +2582,24 @@ class MainWindow(QMainWindow):
             self._tree.setCurrentItem(root.child(index))
             self._block_tree_signals = False
 
-    def _selected_tree_keys(self) -> list[tuple[str, int]]:
-        """(sec_type, index) for every non-root item currently selected in the tree."""
+    def _tree_select_region(self, plan_index: int, region_index: int):
+        """Select exactly a region's tree row (nested under its plan) —
+        mirrors _tree_select_item for the region case."""
+        root = self._tree_roots.get("plan")
+        if not root or not (0 <= plan_index < root.childCount()):
+            return
+        plan_item = root.child(plan_index)
+        if not (0 <= region_index < plan_item.childCount()):
+            return
+        self._block_tree_signals = True
+        self._tree.clearSelection()
+        self._tree.setCurrentItem(plan_item.child(region_index))
+        self._block_tree_signals = False
+
+    def _selected_tree_keys(self) -> list[tuple]:
+        """(sec_type, index) for every non-root item currently selected in the
+        tree -- for a region, `index` is itself a (plan_index, region_index)
+        tuple (see _populate_tree)."""
         keys = []
         for it in self._tree.selectedItems():
             data = it.data(0, Qt.ItemDataRole.UserRole)
@@ -2430,13 +2615,19 @@ class MainWindow(QMainWindow):
         keys = self._selected_tree_keys()
         if len(keys) == 1:
             sec_type, index = keys[0]
-            self._select_item(sec_type, index, from_tree=True)
+            if sec_type == "region":
+                self._select_region(index[0], index[1], from_tree=True)
+            else:
+                self._select_item(sec_type, index, from_tree=True)
         else:
             self._show_no_props()
 
     def _show_no_props(self):
         """Deselect on canvas and blank the props panel (0 or 2+ tree items selected)."""
         self._selected_key = None
+        self._selected_region = None
+        self._hide_plan_regions()
+        self._btn_add_region.setEnabled(False)
         for item in self._canvas_items.values():
             item.set_selected(False)
         self._props_stack.setCurrentIndex(0)
@@ -2450,6 +2641,9 @@ class MainWindow(QMainWindow):
         if not data or str(data[0]).endswith("_root"):
             return
         sec_type, index = data
+        if sec_type == "region":
+            self._rename_region(index[0], index[1])
+            return
         items = self._state.get(sec_type + "s", [])
         if not (0 <= index < len(items)):
             return
@@ -2489,6 +2683,35 @@ class MainWindow(QMainWindow):
         self._update_tree_label(sec_type, index, new_name)
         if self._selected_key == (sec_type, index):
             self._load_props(sec_type, items[index])
+        self._mark_dirty()
+
+    def _rename_region(self, plan_index: int, region_index: int):
+        """Free-form rename via double-click, mirroring _rename_item -- a
+        region's name is purely cosmetic (the render only reads its
+        rectangle + Z range), so unlike a facade/section/plan rename this
+        never needs to touch a cached PNG or trigger a re-render."""
+        plans = self._state.get("plans", [])
+        if not (0 <= plan_index < len(plans)):
+            return
+        regions = plans[plan_index].get("regions", [])
+        if not (0 <= region_index < len(regions)):
+            return
+        current_name = regions[region_index].get("name", "")
+        new_name, ok = QInputDialog.getText(
+            self, "Rename", f"Rename '{current_name}':", text=current_name
+        )
+        if not ok or not new_name.strip():
+            return
+        new_name = new_name.strip()
+        regions[region_index]["name"] = new_name
+        items = self._region_canvas_items.get((plan_index, region_index))
+        if items:
+            for it in items:
+                it.set_name(new_name)
+        self._populate_tree()
+        self._tree_select_region(plan_index, region_index)
+        if self._selected_region == (plan_index, region_index):
+            self._load_region_props(regions[region_index])
         self._mark_dirty()
 
     def _try_rename_metadata_only(self, sec_type: str, old_name: str, new_name: str) -> bool:
@@ -2846,12 +3069,29 @@ class MainWindow(QMainWindow):
         self._top_canvas.clear_items()
         self._side_canvas.clear_items()
         self._canvas_items.clear()
+        # clear_items() above already removed any region items from the
+        # scene (they were added via the same self._items list) -- drop the
+        # now-stale references rather than leave them for _hide_plan_regions
+        # to try to remove a second time.
+        self._region_canvas_items.clear()
+        self._regions_shown_for_plan = None
         for i, sec in enumerate(self._state.get("facades", [])):
             self._add_facade_canvas_item("facade", i, sec)
         for i, sec in enumerate(self._state.get("sections", [])):
             self._add_facade_canvas_item("section", i, sec)
         for i, plan in enumerate(self._state.get("plans", [])):
             self._add_plan_canvas_item(i, plan)
+        # Re-materialise the current selection's regions (a plan itself, or
+        # one of its regions) -- otherwise they'd silently vanish from both
+        # canvases after an undo/redo or project reload until re-selected.
+        if self._selected_key is not None and self._selected_key[0] == "plan":
+            self._show_plan_regions(self._selected_key[1])
+        if self._selected_region is not None:
+            plan_index, r_index = self._selected_region
+            items = self._region_canvas_items.get((plan_index, r_index))
+            if items:
+                for it in items:
+                    it.set_selected(True)
 
     def _add_facade_canvas_item(self, sec_type: str, index: int, sec: dict):
         w_front, w_back = _effective_slab(sec, sec_type)
@@ -2876,6 +3116,82 @@ class MainWindow(QMainWindow):
         )
         self._canvas_items[key] = item
 
+    # ── plan regions ─────────────────────────────────────────────────────────
+    # A region is only materialised as canvas items while its OWNING plan is
+    # the active tree selection (selecting a region also selects its plan --
+    # see _select_region) -- avoids permanently cluttering the top view with
+    # rectangles from plans nobody is currently editing, the way facades/
+    # sections (which have no such "owner" concept) are always shown.
+
+    def _region_world_x_range(self, region: dict) -> tuple[float, float]:
+        (x1, _), (x2, _) = region["points"]
+        return (x1, x2) if x1 <= x2 else (x2, x1)
+
+    def _show_plan_regions(self, plan_index: int):
+        """(Re)materialise every region of plans[plan_index] as canvas items.
+        Safe to call repeatedly (e.g. after an edit) -- always clears first."""
+        self._hide_plan_regions()
+        plans = self._state.get("plans", [])
+        if not (0 <= plan_index < len(plans)):
+            return
+        plan = plans[plan_index]
+        for r_index, region in enumerate(plan.get("regions", [])):
+            self._add_region_canvas_items(plan_index, r_index, region)
+        self._regions_shown_for_plan = plan_index
+
+    def _hide_plan_regions(self):
+        for top_item, band_item in self._region_canvas_items.values():
+            self._top_canvas.remove_item(top_item)
+            self._side_canvas.remove_item(band_item)
+        self._region_canvas_items.clear()
+        self._regions_shown_for_plan = None
+
+    def _add_region_canvas_items(self, plan_index: int, r_index: int, region: dict):
+        key = (plan_index, r_index)
+        top_item = self._top_canvas.add_region_item(
+            p1=region["points"][0], p2=region["points"][1], name=region["name"],
+            on_geometry_changed=lambda p1, p2, _k=key: self._canvas_region_rect_changed(_k, p1, p2),
+            on_selected=lambda _item, _k=key: self._select_region(_k[0], _k[1], from_canvas=True),
+        )
+        band_item = self._side_canvas.add_region_band_item(
+            z_bottom=region["z_bottom"], z_top=region["z_top"], name=region["name"],
+            x_range=self._region_world_x_range(region),
+            on_geometry_changed=lambda zb, zt, _k=key: self._canvas_region_band_changed(_k, zb, zt),
+            on_selected=lambda _item, _k=key: self._select_region(_k[0], _k[1], from_canvas=True),
+        )
+        self._region_canvas_items[key] = (top_item, band_item)
+
+    def _canvas_region_rect_changed(self, key: tuple[int, int], p1: list, p2: list):
+        plan_index, r_index = key
+        plans = self._state.get("plans", [])
+        if not (0 <= plan_index < len(plans)):
+            return
+        regions = plans[plan_index].get("regions", [])
+        if not (0 <= r_index < len(regions)):
+            return
+        regions[r_index]["points"] = [list(p1), list(p2)]
+        items = self._region_canvas_items.get(key)
+        if items:
+            _, band_item = items
+            band_item.set_x_range(self._region_world_x_range(regions[r_index]))
+        self._mark_dirty()
+        self._bg_enqueue(plans[plan_index].get("name", ""))
+
+    def _canvas_region_band_changed(self, key: tuple[int, int], z_bottom: float, z_top: float):
+        plan_index, r_index = key
+        plans = self._state.get("plans", [])
+        if not (0 <= plan_index < len(plans)):
+            return
+        regions = plans[plan_index].get("regions", [])
+        if not (0 <= r_index < len(regions)):
+            return
+        regions[r_index]["z_bottom"] = z_bottom
+        regions[r_index]["z_top"] = z_top
+        if self._selected_region == key:
+            self._load_region_props(regions[r_index])
+        self._mark_dirty()
+        self._bg_enqueue(plans[plan_index].get("name", ""))
+
     # ── selection ─────────────────────────────────────────────────────────────
 
     def _props_for(self, sec_type: str):
@@ -2895,9 +3211,42 @@ class MainWindow(QMainWindow):
         self._props_for(sec_type)[0].load(item, default)
         self._block_prop_signals = False
 
+    def _load_region_props(self, region: dict):
+        self._block_prop_signals = True
+        self._region_props.load(region)
+        self._block_prop_signals = False
+
+    def _on_region_props_changed(self):
+        if self._block_prop_signals or self._selected_region is None:
+            return
+        plan_index, r_index = self._selected_region
+        plans = self._state.get("plans", [])
+        if not (0 <= plan_index < len(plans)):
+            return
+        regions = plans[plan_index].get("regions", [])
+        if not (0 <= r_index < len(regions)):
+            return
+        d = self._region_props.get_state()
+        regions[r_index].update(d)
+        items = self._region_canvas_items.get((plan_index, r_index))
+        if items:
+            top_item, band_item = items
+            top_item.set_name(d["name"])
+            band_item.set_name(d["name"])
+            band_item.set_geometry(d["z_bottom"], d["z_top"])
+        self._update_tree_region_label(plan_index, r_index, d["name"])
+        self._mark_dirty()
+        self._bg_enqueue(plans[plan_index].get("name", ""))
+
     def _select_item(self, sec_type: str, index: int,
                      from_tree=False, from_canvas=False):
         self._selected_key = (sec_type, index)
+        self._selected_region = None
+        self._btn_add_region.setEnabled(sec_type == "plan")
+        if sec_type == "plan":
+            self._show_plan_regions(index)   # no-op if already shown for this plan
+        else:
+            self._hide_plan_regions()
 
         target_widget = self._side_canvas if sec_type == "plan" else self._top_canvas
         target_tab = self._tabs.indexOf(target_widget)
@@ -2923,7 +3272,45 @@ class MainWindow(QMainWindow):
         self._gen_sel_act.setText(f"Process {name}" if name else "Process selected")
         self._gen_sel_act.setEnabled(True)
 
+    def _select_region(self, plan_index: int, region_index: int,
+                       from_tree=False, from_canvas=False):
+        """Select a plan region: the owning plan becomes (and stays) the
+        active selection -- its own band/canvas items are what "Process
+        selected" etc. still operate on, since a region has no render job
+        of its own -- but the SPECIFIC region's rectangle/band get the
+        selected highlight and the props panel shows the region's own
+        (Name, Z bottom, Z top) mini-form instead of the plan's."""
+        plans = self._state.get("plans", [])
+        if not (0 <= plan_index < len(plans)):
+            return
+        regions = plans[plan_index].get("regions", [])
+        if not (0 <= region_index < len(regions)):
+            return
+        self._select_item("plan", plan_index, from_tree=True, from_canvas=from_canvas)
+        self._selected_region = (plan_index, region_index)
+        self._btn_add_region.setEnabled(True)
+
+        for top_item, band_item in self._region_canvas_items.values():
+            top_item.set_selected(False)
+            band_item.set_selected(False)
+        items = self._region_canvas_items.get((plan_index, region_index))
+        if items:
+            for it in items:
+                it.set_selected(True)
+
+        if not from_tree:
+            self._tree_select_region(plan_index, region_index)
+
+        self._load_region_props(regions[region_index])
+        self._props_stack.setCurrentIndex(4)
+        name = regions[region_index].get("name", "")
+        self._gen_sel_act.setText(f"Process {plans[plan_index].get('name','')}" if name else "Process selected")
+
     def _on_canvas_select(self, item):
+        for key, items in self._region_canvas_items.items():
+            if item in items:
+                self._select_region(key[0], key[1], from_canvas=True)
+                return
         for (sec_type, index), ci in self._canvas_items.items():
             if ci is item:
                 self._select_item(sec_type, index, from_canvas=True)
@@ -3034,18 +3421,40 @@ class MainWindow(QMainWindow):
             root.child(index).setText(0, name or f"{sec_type}_{index+1}")
             self._block_tree_signals = False
 
+    def _update_tree_region_label(self, plan_index: int, region_index: int, name: str):
+        root = self._tree_roots.get("plan")
+        if not root or not (0 <= plan_index < root.childCount()):
+            return
+        plan_item = root.child(plan_index)
+        if 0 <= region_index < plan_item.childCount():
+            self._block_tree_signals = True
+            plan_item.child(region_index).setText(0, name or f"region_{region_index+1}")
+            self._block_tree_signals = False
+
     # ── delete ────────────────────────────────────────────────────────────────
 
     def _delete_selected_items(self):
-        """Delete every currently tree-selected facade/section/plan (ctrl/shift
-        multi-select aware; a single selection behaves exactly as before)."""
+        """Delete every currently tree-selected facade/section/plan/region
+        (ctrl/shift multi-select aware; a single selection behaves exactly
+        as before). A region has no render/PNG of its own -- deleting one
+        only ever touches its parent plan's `regions` list, handled
+        separately from the facade/section/plan path below."""
         keys = self._selected_tree_keys()
         if not keys:
             return
+        region_keys = [idx for st, idx in keys if st == "region"]
+        other_keys = [(st, idx) for st, idx in keys if st != "region"]
+
         if len(keys) == 1:
-            sec_type, index = keys[0]
-            items = self._state.get(sec_type + "s", [])
-            name = items[index].get("name", "item") if 0 <= index < len(items) else "item"
+            if region_keys:
+                plan_index, r_index = region_keys[0]
+                plans = self._state.get("plans", [])
+                regions = plans[plan_index].get("regions", []) if 0 <= plan_index < len(plans) else []
+                name = regions[r_index].get("name", "region") if 0 <= r_index < len(regions) else "region"
+            else:
+                sec_type, index = other_keys[0]
+                items = self._state.get(sec_type + "s", [])
+                name = items[index].get("name", "item") if 0 <= index < len(items) else "item"
             prompt = f"Delete '{name}'?"
         else:
             prompt = f"Delete {len(keys)} selected items?"
@@ -3055,10 +3464,28 @@ class MainWindow(QMainWindow):
         ) != QMessageBox.StandardButton.Yes:
             return
 
+        # Group regions by owning plan, delete each plan's region indices in
+        # descending order (independent of every other plan's own list).
+        touched_plans: set[int] = set()
+        by_plan: dict[int, list[int]] = {}
+        for plan_index, r_index in region_keys:
+            by_plan.setdefault(plan_index, []).append(r_index)
+        plans = self._state.get("plans", [])
+        for plan_index, r_indices in by_plan.items():
+            if not (0 <= plan_index < len(plans)):
+                continue
+            regions = plans[plan_index].setdefault("regions", [])
+            for r_index in sorted(set(r_indices), reverse=True):
+                if 0 <= r_index < len(regions):
+                    regions.pop(r_index)
+            touched_plans.add(plan_index)
+        for plan_index in touched_plans:
+            self._bg_enqueue(plans[plan_index].get("name", ""))
+
         # Group by type and delete each type's indices in descending order so
         # removing one doesn't shift the meaning of the others still queued.
         by_type: dict[str, list[int]] = {}
-        for sec_type, index in keys:
+        for sec_type, index in other_keys:
             by_type.setdefault(sec_type, []).append(index)
 
         for sec_type, indices in by_type.items():
@@ -3163,6 +3590,7 @@ class MainWindow(QMainWindow):
             "render_mode": "xray", "point_size": None, "clouds": None,
             "cloud_point_sizes": None,
             "include_layout": True,
+            "regions": [],
         }
         self._state.setdefault("plans", []).append(new_plan)
         index = len(self._state["plans"]) - 1
@@ -3171,6 +3599,45 @@ class MainWindow(QMainWindow):
         self._mark_dirty()
         self._bg_enqueue(new_plan["name"])
         self._select_item("plan", index)
+
+    def _unique_region_name(self, plan: dict, base: str) -> str:
+        existing = {r.get("name") for r in plan.get("regions", [])}
+        if base not in existing:
+            return base
+        i = 2
+        while f"{base}_{i}" in existing:
+            i += 1
+        return f"{base}_{i}"
+
+    def _on_region_drawn(self, p1: list, p2: list):
+        """A rectangle was drawn in the top view while a plan (or one of its
+        regions) was selected -- see _btn_add_region / _start_draw("region").
+        New region defaults to the parent plan's OWN Z range, so it starts
+        as a visual no-op until its side-view handles are dragged to
+        actually diverge (see _canvas_region_band_changed)."""
+        plan_index = None
+        if self._selected_region is not None:
+            plan_index = self._selected_region[0]
+        elif self._selected_key is not None and self._selected_key[0] == "plan":
+            plan_index = self._selected_key[1]
+        plans = self._state.get("plans", [])
+        if plan_index is None or not (0 <= plan_index < len(plans)):
+            self._status.showMessage(
+                "Select a plan first, then Add Region.", 4000)
+            return
+        plan = plans[plan_index]
+        new_region = {
+            "name": self._unique_region_name(plan, "new_region"),
+            "points": [list(p1), list(p2)],
+            "z_bottom": plan["z_bottom"],
+            "z_top": plan["z_top"],
+        }
+        plan.setdefault("regions", []).append(new_region)
+        r_index = len(plan["regions"]) - 1
+        self._populate_tree()
+        self._mark_dirty()
+        self._bg_enqueue(plan.get("name", ""))
+        self._select_region(plan_index, r_index)
 
     # ── cloud loading ──────────────────────────────────────────────────────────
 
@@ -3229,20 +3696,6 @@ class MainWindow(QMainWindow):
         """Cloud entries whose resolved file does not exist on disk."""
         return [c for c in self._state.get("clouds", [])
                 if not self._resolve_cloud_path(c).exists()]
-
-    def _effective_clean(self, cloud: dict) -> bool:
-        """Dict-based mirror of project.Project.effective_clean, for the GUI's
-        own dict state -- the cloud's own override if set, else its group's
-        default, else off."""
-        if cloud.get("clean") is not None:
-            return bool(cloud["clean"])
-        grp_name = cloud.get("group")
-        if grp_name:
-            grp = next((g for g in self._state.get("cloud_groups", [])
-                        if g.get("name") == grp_name), None)
-            if grp is not None:
-                return bool(grp.get("clean", False))
-        return False
 
     def _cloud_key(self) -> list[str]:
         """Ordered list of cloud path strings used to key the preview cache."""
@@ -3326,16 +3779,72 @@ class MainWindow(QMainWindow):
     # ── clouds panel ────────────────────────────────────────────────────────────
 
     def _point_count_label(self, cloud: dict) -> str:
-        """'2.5 Mio.' point count from the file header (cached), or '' if unknown."""
+        """'2.5 Mio.' point count from the file header (cached); '…' while a
+        background fetch for it is pending/in-flight (see
+        _maybe_start_count_fetch); '' if unknown (header read failed on an
+        existing file). NEVER reads the file header itself on this (GUI)
+        thread -- a cache miss is queued and returns a placeholder instead."""
         p = self._resolve_cloud_path(cloud)
+        if not p.exists():
+            return "missing"
         key = str(p)
         if key not in self._point_count_cache:
-            from .cli import _cloud_point_count
-            self._point_count_cache[key] = _cloud_point_count(p) if p.exists() else None
+            self._point_count_pending.add(key)
+            self._maybe_start_count_fetch()
+            return "…"
         n = self._point_count_cache[key]
         if n is None:
-            return "missing" if not p.exists() else ""
+            return ""
         return f"{n / 1e6:.1f} Mio.".replace(".0 ", " ")
+
+    def _maybe_start_count_fetch(self):
+        """Kick off a background header-read batch for whatever's queued in
+        _point_count_pending, unless one is already running (its completion
+        handler re-checks the pending set and starts another round if
+        needed -- see _on_point_counts_ready)."""
+        if not self._point_count_pending:
+            return
+        if self._count_worker is not None and self._count_worker.isRunning():
+            return
+        paths = [Path(k) for k in self._point_count_pending]
+        self._point_count_pending.clear()
+        worker = _PointCountWorker(paths)
+        self._count_worker = worker
+        worker.done.connect(lambda counts, _w=worker: self._on_point_counts_ready(counts, _w))
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_point_counts_ready(self, counts: dict, worker):
+        if worker is not self._count_worker:
+            return   # stale batch (shouldn't happen -- only one runs at a time)
+        self._count_worker = None
+        self._point_count_cache.update(counts)
+        self._refresh_cloud_point_count_labels(counts.keys())
+        self._maybe_start_count_fetch()   # more may have queued while this batch ran
+
+    def _refresh_cloud_point_count_labels(self, keys):
+        """Update column 1 (point count) text in place for tree rows whose
+        resolved path is in `keys`, WITHOUT a full _rebuild_cloud_panel() --
+        a rebuild wipes the current selection, which would yank a scan or
+        group out from under a user mid right-click on it the moment a
+        background count batch happens to land."""
+        keys = set(keys)
+
+        def _update(item):
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if not data or data[0] != "cloud":
+                return
+            cloud = next((c for c in self._state.get("clouds", [])
+                          if c.get("name") == data[1]), None)
+            if cloud is not None and str(self._resolve_cloud_path(cloud)) in keys:
+                item.setText(1, self._point_count_label(cloud))
+
+        tree = self._cloud_tree
+        for i in range(tree.topLevelItemCount()):
+            top = tree.topLevelItem(i)
+            _update(top)
+            for j in range(top.childCount()):
+                _update(top.child(j))
 
     # Point counts are only fetched for a group's members once that group is
     # actually expanded (see _on_cloud_tree_expanded) -- a scan-group import
@@ -3344,14 +3853,11 @@ class MainWindow(QMainWindow):
     # the user ever looks inside that group.
     def _make_cloud_item(self, cloud: dict) -> QTreeWidgetItem:
         missing = not self._resolve_cloud_path(cloud).exists()
-        clean_text = "Clean" if self._effective_clean(cloud) else ""
-        it = QTreeWidgetItem([cloud.get("name", ""), self._point_count_label(cloud), clean_text])
+        it = QTreeWidgetItem([cloud.get("name", ""), self._point_count_label(cloud)])
         it.setData(0, Qt.ItemDataRole.UserRole, ("cloud", cloud.get("name")))
         it.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         color = QColor("#c0392b") if missing else QColor("#888888")
         it.setForeground(1, color)
-        if clean_text:
-            it.setForeground(2, QColor("#2e7d32"))
         if missing:
             it.setForeground(0, color)
             it.setToolTip(0, f"File not found:\n{self._resolve_cloud_path(cloud)}")
@@ -3434,8 +3940,7 @@ class MainWindow(QMainWindow):
             # file-header read -- so a relocated/missing scan is still
             # visible without expanding every group first.
             any_missing = any(not self._resolve_cloud_path(c).exists() for c in members)
-            clean_text = "Clean" if grp.get("clean", False) else ""
-            git = QTreeWidgetItem([grp.get("name", ""), "", clean_text])
+            git = QTreeWidgetItem([grp.get("name", ""), ""])
             f = git.font(0); f.setBold(True); git.setFont(0, f)
             git.setData(0, Qt.ItemDataRole.UserRole, ("group", grp.get("name")))
             if any_missing:
@@ -3443,8 +3948,6 @@ class MainWindow(QMainWindow):
                 git.setToolTip(0, "One or more scans in this group are missing "
                                   "their file -- expand to see which, or "
                                   "right-click > Re-link…")
-            if clean_text:
-                git.setForeground(2, QColor("#2e7d32"))
             tree.addTopLevelItem(git)
             if grp.get("name") in self._cloud_expanded_groups:
                 self._populate_group_children(git, grp.get("name"))
@@ -3461,7 +3964,7 @@ class MainWindow(QMainWindow):
         # in ProjectSettingsDialog.refresh() (v0.34.0) -- nothing to do here,
         # those controls no longer live in this panel.
 
-    # ── clouds context menu (right-click: Re-link / Clean / Remove) ─────────
+    # ── clouds context menu (right-click: Re-link / Remove) ────────────────
     # Single individual cloud, a whole group (applies to every member), or
     # any multi-selection of either -- see _on_cloud_tree_context_menu.
 
@@ -3496,48 +3999,13 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         relink_act = menu.addAction("Re-link…")
-        clean_act = menu.addAction("Clean")
-        clean_act.setCheckable(True)
-        clouds = self._rows_to_clouds(rows)
-        clean_act.setChecked(bool(clouds) and all(self._effective_clean(c) for c in clouds))
         menu.addSeparator()
         remove_act = menu.addAction("Remove")
         chosen = menu.exec(tree.viewport().mapToGlobal(pos))
         if chosen is relink_act:
             self._relink_selection(rows)
-        elif chosen is clean_act:
-            self._toggle_clean_selection(rows)
         elif chosen is remove_act:
             self._remove_selection(rows)
-
-    def _toggle_clean_selection(self, rows: list[tuple[str, str]]):
-        clouds = self._rows_to_clouds(rows)
-        target = not (bool(clouds) and all(self._effective_clean(c) for c in clouds))
-        for kind, name in rows:
-            if kind == "group":
-                grp = next((g for g in self._state.get("cloud_groups", [])
-                            if g.get("name") == name), None)
-                if grp is None:
-                    continue
-                grp["clean"] = target
-                # The group toggle is authoritative -- clear every member's
-                # own override so a stale "don't clean" can't silently
-                # exempt it from an "enable cleaning for the group" click.
-                for c in self._state.get("clouds", []):
-                    if c.get("group") == name:
-                        c["clean"] = None
-            else:
-                c = next((c for c in self._state.get("clouds", [])
-                          if c.get("name") == name), None)
-                if c is not None:
-                    c["clean"] = target
-        self._rebuild_cloud_panel()
-        self._mark_dirty()
-        self._save()
-        verb = "enabled" if target else "disabled"
-        self._status.showMessage(
-            f"Cleaning {verb} — run Process > Clean point clouds… to apply", 4000
-        )
 
     def _remove_selection(self, rows: list[tuple[str, str]]):
         group_names = {name for kind, name in rows if kind == "group"}
@@ -3639,10 +4107,12 @@ class MainWindow(QMainWindow):
         self._regenerate_preview()
 
     def _refresh_props_clouds(self):
-        """Sync each props widget's 'Render from' checkboxes to the cloud list."""
-        names = [c.get("name", "") for c in self._state.get("clouds", [])]
+        """Sync each props widget's 'Render from' rows to the cloud list --
+        one row per scan group, one row per ungrouped cloud (see
+        _render_from_rows)."""
+        rows = _render_from_rows(self._state)
         for w in (self._facade_props, self._section_props, self._plan_props):
-            w.set_clouds(names)
+            w.set_clouds(rows)
         self._reload_current_props()
 
     def _reload_current_props(self):
@@ -3779,7 +4249,7 @@ class MainWindow(QMainWindow):
                    and c.get("path") == stored for c in clouds):
                 continue  # already present
             clouds.append({"name": self._unique_item_name("clouds", las_path.name),
-                           "path": stored, "group": None, "clean": None})
+                           "path": stored, "group": None})
             added.append(clouds[-1]["name"])
         if not added:
             return
@@ -3796,9 +4266,8 @@ class MainWindow(QMainWindow):
     def _open_cloud_group_file(self):
         """'Add scan group…' button handler: import many scan-position files
         (e.g. up to ~300 individual .e57 exports from Cyclone REGISTER 360)
-        as one named group, sharing a default cleaning toggle (see
-        cloud_clean.py). Reuses the same multi-select file picker as the
-        ordinary 'Add point cloud' flow."""
+        as one named, manageable group. Reuses the same multi-select file
+        picker as the ordinary 'Add point cloud' flow."""
         start_dir = str(self._toml_path.parent) if self._toml_path else _last_dir()
         paths, _ = QFileDialog.getOpenFileNames(
             self, "Add scan group", start_dir,
@@ -3833,7 +4302,7 @@ class MainWindow(QMainWindow):
         created_new = existing is None
         if existing is None:
             name = self._unique_item_name("cloud_groups", group_name)
-            groups.append({"name": name, "clean": False})   # off by default -- opt-in
+            groups.append({"name": name})
         else:
             name = existing["name"]
 
@@ -3845,7 +4314,7 @@ class MainWindow(QMainWindow):
                    and c.get("path") == stored for c in clouds):
                 continue  # already present
             clouds.append({"name": self._unique_item_name("clouds", las_path.name),
-                           "path": stored, "group": name, "clean": None})
+                           "path": stored, "group": name})
             added.append(clouds[-1]["name"])
         if not added:
             if created_new:
@@ -3869,8 +4338,7 @@ class MainWindow(QMainWindow):
         # Progress shows ONLY in the status bar (_load_progress_bar/
         # _load_cancel_btn), never a popup dialog -- unlike a modal-ish
         # window sitting in front of everything, this can never get in the
-        # way of editing Project settings or toggling Clean on a scan group
-        # mid-load (real user request).
+        # way of editing Project settings mid-load (real user request).
         # A running loader is still a valid guard elsewhere (_run_generate,
         # _bg_maybe_start), so this can't race a foreground/queued render; the
         # check below just stops a second preview load from stacking.
@@ -3887,18 +4355,27 @@ class MainWindow(QMainWindow):
         label = (las_paths[0].name if len(las_paths) == 1
                  else f"{len(las_paths)} clouds")
         self._status.showMessage(f"Loading {label}…")
-        self._loader = CloudLoader(las_paths)
-        self._loader.progress.connect(self._on_load_progress)
-        self._loader.ready.connect(lambda ti, tb, si, sb, _lbl=label:
-                                   self._on_load_ready(ti, tb, si, sb, _lbl))
-        self._loader.error.connect(lambda msg, _lbl=label:
-                                   self._on_load_error(msg, _lbl))
-        self._loader.start()
+        loader = CloudLoader(las_paths)
+        self._loader = loader
+        # Every slot below takes the emitting `loader` and checks it's still
+        # `self._loader` before touching anything -- a cancelled/interrupted
+        # loader (see _cancel_load) keeps running until its next per-file
+        # checkpoint and can still emit one more signal after being detached;
+        # without this guard a stale signal from it could stomp state a
+        # newer load (or "Loading cancelled") already established.
+        loader.progress.connect(lambda pct, msg, _ldr=loader:
+                                 self._on_load_progress(pct, msg, _ldr))
+        loader.ready.connect(lambda ti, tb, si, sb, _lbl=label, _ldr=loader:
+                              self._on_load_ready(ti, tb, si, sb, _lbl, _ldr))
+        loader.error.connect(lambda msg, _lbl=label, _ldr=loader:
+                              self._on_load_error(msg, _lbl, _ldr))
+        loader.finished.connect(loader.deleteLater)
+        loader.start()
 
         # Progress shows only in the status bar (no popup dialog) -- unlike
-        # Process/Clean, a preview load must never get in the way of editing
-        # Project settings, toggling Clean on a scan group, or anything else
-        # while a large scan group loads (real user request).
+        # Process (generate), a preview load must never get in the way of
+        # editing Project settings or anything else while a large scan
+        # group loads (real user request).
         self._load_progress_bar.setValue(0)
         self._load_progress_bar.setVisible(True)
         self._load_cancel_btn.setVisible(True)
@@ -3913,17 +4390,39 @@ class MainWindow(QMainWindow):
 
     def _cancel_load(self):
         if self._loader and self._loader.isRunning():
-            self._loader.terminate()
-            self._loader.wait()
+            # Cooperative cancel ONLY -- do NOT QThread.terminate()+wait()
+            # here. Forcibly killing a thread mid numpy/pye57 C call is
+            # unsafe: the interpreter can lose track of a lock (the GIL
+            # itself, or a heap allocator lock) that thread happened to be
+            # holding, hanging the WHOLE process forever (not just this
+            # thread) until force-quit -- a real reported bug ("interrupting
+            # an in-flight 350-scan load freezes the app and it never
+            # recovers") -- and in a harsher case can instead corrupt
+            # interpreter state and crash later on an unrelated repaint.
+            # requestInterruption() is checked once per file in both of
+            # CloudLoader's passes (see its _progress callback), so this
+            # thread stops on its own within roughly one file's read+process
+            # time. We don't block waiting for that: detach immediately so
+            # the GUI stays responsive, and its `ready`/`error`/`progress`
+            # signals are ignored once detached (see the loader-identity
+            # check in each handler below) since a few more per-file
+            # checkpoints can still elapse before it actually exits.
+            self._loader.requestInterruption()
+            self._loader = None
         self._load_progress_bar.setVisible(False)
         self._load_cancel_btn.setVisible(False)
         self._status.showMessage("Loading cancelled", 3000)
 
-    def _on_load_progress(self, pct: int, msg: str):
+    def _on_load_progress(self, pct: int, msg: str, loader: "CloudLoader" = None):
+        if loader is not None and loader is not self._loader:
+            return   # stale tick from a cancelled/replaced loader
         self._load_progress_bar.setValue(pct)
         self._status.showMessage(f"{msg} {pct}%")
 
-    def _on_load_ready(self, top_img, top_bounds, side_img, side_bounds, label: str):
+    def _on_load_ready(self, top_img, top_bounds, side_img, side_bounds,
+                        label: str, loader: "CloudLoader" = None):
+        if loader is not None and loader is not self._loader:
+            return   # stale result from a cancelled/replaced loader
         self._load_progress_bar.setVisible(False)
         self._load_cancel_btn.setVisible(False)
         xu_min, xu_max, xv_min, xv_max = top_bounds
@@ -3943,7 +4442,9 @@ class MainWindow(QMainWindow):
         # done. Kick the queue now that it's unblocked.
         self._bg_maybe_start()
 
-    def _on_load_error(self, msg: str, label: str):
+    def _on_load_error(self, msg: str, label: str, loader: "CloudLoader" = None):
+        if loader is not None and loader is not self._loader:
+            return   # stale error from a cancelled/replaced loader
         self._load_progress_bar.setVisible(False)
         self._load_cancel_btn.setVisible(False)
         self._status.showMessage(f"Error loading {label}", 5000)
@@ -3963,7 +4464,6 @@ class MainWindow(QMainWindow):
         self._gen_sel_act.setEnabled(not generating and self._selected_key is not None)
         has_cloud = bool(self._state.get("clouds"))
         self._regen_act.setEnabled(not generating and has_cloud)
-        self._clean_act.setEnabled(not generating)
         self._set_exporting(generating)
 
     def _generate_all(self):
@@ -4097,142 +4597,6 @@ class MainWindow(QMainWindow):
             "Could not start the cloud2section CLI subprocess.\n\n"
             f"Command: {sys.executable} -m cloud2section run …",
         )
-
-    # ── cloud cleaning (Process > Clean point clouds…) ────────────────────────
-    # Explicit batch action, not the instant-debounce background render queue
-    # -- cleaning is potentially a very long operation across many scan
-    # stations (see cloud_clean.py's performance notes) and needs visible,
-    # cancelable progress, same shape as _run_generate but its own subprocess
-    # (_clean_proc) so it can never clobber (or be clobbered by) a render.
-
-    def _clean_clouds(self):
-        if self._toml_path is None:
-            QMessageBox.warning(self, "No project", "Save the project first.")
-            return
-        if self._loader and self._loader.isRunning():
-            # A preview load can take a while on a large project (e.g. right
-            # after "Add scan group…" on ~300 stations) and used to simply
-            # block cleaning until it finished. The preview loader doesn't
-            # touch project state -- only reads files and renders images --
-            # so interrupting it (same QThread.terminate()+wait() the
-            # progress dialog's own Cancel button already uses) is safe;
-            # cleaning re-triggers a fresh preview load on completion anyway
-            # (see _on_clean_proc_done), so nothing is lost by cutting the
-            # in-flight one short.
-            resp = QMessageBox.question(
-                self, "Preview still loading",
-                "A point cloud preview is still loading.\n\n"
-                "Cancel it now and start cleaning? The preview will "
-                "re-render automatically once cleaning finishes.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if resp != QMessageBox.StandardButton.Yes:
-                return
-            self._cancel_load()
-            self._clean_interrupted_load = True
-        if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
-            self._restore_interrupted_preview()
-            return
-        if self._clean_proc and self._clean_proc.state() != QProcess.ProcessState.NotRunning:
-            self._restore_interrupted_preview()
-            return
-        targets = [c for c in self._state.get("clouds", []) if self._effective_clean(c)]
-        if not targets:
-            QMessageBox.information(
-                self, "Nothing to clean",
-                "No clouds have cleaning enabled.\n\n"
-                "Toggle it for a scan group (or an individual cloud) in the "
-                "Clouds panel first."
-            )
-            self._restore_interrupted_preview()
-            return
-        self._bg_cancel(requeue=True)   # in-flight renders used the old cloud set
-        self._save()
-        self._clean_total = len(targets)
-        self._clean_done = 0
-        self._log_win.append(f"\n▶ cloud2section clean-clouds {self._toml_path.name}\n")
-        self._clean_proc = QProcess()
-        self._clean_proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        self._clean_proc.setProcessEnvironment(_spawn_env())
-        self._clean_proc.readyReadStandardOutput.connect(self._on_clean_proc_output)
-        self._clean_proc.finished.connect(self._on_clean_proc_done)
-        self._clean_proc.errorOccurred.connect(self._on_clean_proc_error)
-        self._clean_proc.start(sys.executable,
-                               ["-m", "cloud2section", "clean-clouds", str(self._toml_path)])
-        self._set_generating(True)
-
-        try:
-            self._progress_dlg.cancel_requested.disconnect()
-        except Exception:
-            pass
-        self._progress_dlg.cancel_requested.connect(self._cancel_clean)
-        self._progress_dlg.set_message(f"Cleaning 0/{self._clean_total} scan(s)…")
-        self._progress_dlg.set_progress(0)
-        self._progress_dlg.setModal(True)
-        self._progress_dlg.show()
-
-    def _restore_interrupted_preview(self):
-        """Re-trigger the preview load that `_clean_clouds` interrupted, on
-        every exit path -- not just a successful clean (`_on_clean_proc_done`
-        already refreshes the preview unconditionally there, since cleaned
-        output changed anyway) but also a cancel, a launch error, or bailing
-        out before the clean subprocess ever started (nothing to clean /
-        another process already running) -- otherwise the preview the user
-        had loading simply never comes back."""
-        if self._clean_interrupted_load:
-            self._clean_interrupted_load = False
-            self._regenerate_preview()
-
-    def _cancel_clean(self):
-        if self._clean_proc and self._clean_proc.state() != QProcess.ProcessState.NotRunning:
-            _kill_process_tree(self._clean_proc)
-        self._progress_dlg.hide()
-        self._set_generating(False)
-        self._log_win.append("\n✗ Cancelled\n")
-        self._restore_interrupted_preview()
-
-    def _on_clean_proc_output(self):
-        raw = bytes(self._clean_proc.readAllStandardOutput()).decode("utf-8", errors="replace")
-        self._log_win.append(raw)
-        # Count '▸ cleaning' markers (cli.py's clean-clouds emits one per
-        # station, in real completion order -- see its own docstring) to
-        # drive a genuinely determinate progress bar.
-        for line in raw.splitlines():
-            if "▸ cleaning" in line:
-                self._clean_done = min(self._clean_done + 1, self._clean_total)
-                pct = int(100 * self._clean_done / max(1, self._clean_total))
-                self._progress_dlg.set_progress(pct)
-                self._progress_dlg.set_message(
-                    f"Cleaning {self._clean_done}/{self._clean_total} scan(s)…"
-                )
-
-    def _on_clean_proc_done(self, code: int, _):
-        self._log_win.append(f"\n{'✓ Done' if code == 0 else f'✗ Exited {code}'}\n")
-        self._set_generating(False)
-        self._progress_dlg.hide()
-        if code == 0:
-            # Cleaned output invalidates cached point counts and the merged
-            # top/side preview (it now reads different -- cleaned -- data).
-            self._point_count_cache.clear()
-            self._rebuild_cloud_panel()
-            self._clean_interrupted_load = False   # about to refresh anyway
-            self._regenerate_preview()
-        else:
-            self._restore_interrupted_preview()
-
-    def _on_clean_proc_error(self, err):
-        if err != QProcess.ProcessError.FailedToStart:
-            return
-        self._log_win.append("\n✗ Could not start the cloud2section CLI.\n")
-        self._set_generating(False)
-        self._progress_dlg.hide()
-        QMessageBox.critical(
-            self, "Cleaning failed",
-            "Could not start the cloud2section CLI subprocess.\n\n"
-            f"Command: {sys.executable} -m cloud2section clean-clouds …",
-        )
-        self._restore_interrupted_preview()
 
     # ── background render queue ───────────────────────────────────────────────
     # A few seconds after a facade/section/plan is drawn or edited, its PNG is
@@ -4393,6 +4757,26 @@ class MainWindow(QMainWindow):
             except OSError:
                 pass
             self._bg_shadow = None
+        # A still-running preview loader is never interrupted by anything
+        # else on this path (project close/open/new, or app quit) -- give it
+        # a cooperative interruption request plus a short bounded wait so
+        # the QThread has a real chance to actually stop before its Python
+        # wrapper object is torn down with the rest of this window; letting
+        # a QThread outlive its C++/Python object is its own crash risk
+        # ("QThread: Destroyed while thread is still running"), independent
+        # of the interactive-cancel path in _cancel_load (which doesn't wait
+        # at all, since there nothing is being torn down underneath it).
+        if self._loader is not None and self._loader.isRunning():
+            self._loader.requestInterruption()
+            self._loader.wait(2000)
+            self._loader = None
+        # Same reasoning for a still-running point-count fetch (see
+        # _PointCountWorker) -- much shorter-lived in practice (header reads
+        # only), but the same teardown hazard applies in principle.
+        if self._count_worker is not None and self._count_worker.isRunning():
+            self._count_worker.requestInterruption()
+            self._count_worker.wait(2000)
+            self._count_worker = None
 
     # ── export (DXF / IFC / macro) ────────────────────────────────────────────
 
@@ -4640,6 +5024,8 @@ class MainWindow(QMainWindow):
         self._state = copy.deepcopy(state)
         self._committed_state = copy.deepcopy(state)
         self._selected_key = None
+        self._selected_region = None
+        self._btn_add_region.setEnabled(False)
         self._rebuild_canvas_items()
         self._populate_tree()
         self._rebuild_cloud_panel()
@@ -4887,14 +5273,12 @@ class MainWindow(QMainWindow):
             event.ignore()
 
     def _is_rendering(self) -> bool:
-        """True while a foreground generate/export/clean or the background
+        """True while a foreground generate/export or the background
         render queue has a subprocess actually running."""
         return ((self._proc is not None
                  and self._proc.state() != QProcess.ProcessState.NotRunning)
                 or (self._export_proc is not None
                     and self._export_proc.state() != QProcess.ProcessState.NotRunning)
-                or (self._clean_proc is not None
-                    and self._clean_proc.state() != QProcess.ProcessState.NotRunning)
                 or self._bg_running())
 
     def closeEvent(self, event):

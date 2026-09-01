@@ -1,7 +1,6 @@
-"""Scan-group import + cleaning-toggle UI (gui.py): group creation, the
-Clouds tree's group/member population (incl. lazy on-expand loading),
-context-menu-driven clean toggling, re-linking, and removal (offscreen
-QApplication -- functional, not just TOML round-trip)."""
+"""Scan-group import UI (gui.py): group creation, the Clouds tree's
+group/member population (incl. lazy on-expand loading), re-linking, and
+removal (offscreen QApplication -- functional, not just TOML round-trip)."""
 
 import os
 
@@ -57,10 +56,8 @@ def test_add_cloud_group_creates_group_and_tagged_clouds(win, tmp_path):
     win._add_cloud_group(paths, "Terrestrial scans")
 
     assert [g["name"] for g in win._state["cloud_groups"]] == ["Terrestrial scans"]
-    assert win._state["cloud_groups"][0]["clean"] is False   # off by default
     grouped = [c for c in win._state["clouds"] if c.get("group") == "Terrestrial scans"]
     assert len(grouped) == 3
-    assert all(c["clean"] is None for c in grouped)   # inherit by default
 
     # A freshly created/grown group is auto-expanded (see _add_cloud_group) so
     # its members are immediately visible without an extra click.
@@ -82,13 +79,11 @@ def test_add_cloud_group_reuses_existing_group_of_the_same_name(win, tmp_path):
     available) rather than creating a same-named duplicate group."""
     first = [_touch(tmp_path, "s0.e57")]
     win._add_cloud_group(first, "scans")
-    win._state["cloud_groups"][0]["clean"] = True   # user already enabled cleaning
 
     second = [_touch(tmp_path, "s1.e57")]
     win._add_cloud_group(second, "scans")
 
     assert [g["name"] for g in win._state["cloud_groups"]] == ["scans"]   # no "scans_2"
-    assert win._state["cloud_groups"][0]["clean"] is True   # untouched by the second import
     members = [c["name"] for c in win._state["clouds"] if c.get("group") == "scans"]
     assert sorted(members) == ["s0.e57", "s1.e57"]
 
@@ -118,75 +113,13 @@ def test_group_children_populate_lazily_on_expand(win, tmp_path):
     assert "scans" in win._cloud_expanded_groups
 
 
-def test_effective_clean_inherits_and_overrides(win, tmp_path):
-    paths = [_touch(tmp_path, "a.e57"), _touch(tmp_path, "b.e57")]
-    win._add_cloud_group(paths, "scans")
-    win._state["cloud_groups"][0]["clean"] = True
-    clouds = {c["name"]: c for c in win._state["clouds"]}
-    assert win._effective_clean(clouds["a.e57"]) is True    # inherits group default
-
-    clouds["b.e57"]["clean"] = False   # explicit per-cloud override
-    assert win._effective_clean(clouds["b.e57"]) is False
-
-    clouds["b.e57"]["clean"] = None    # back to inherit
-    assert win._effective_clean(clouds["b.e57"]) is True
-
-
-def test_toggle_clean_selection_on_group_resets_member_overrides(win, tmp_path):
-    """Toggling a group's Clean state must be authoritative: every member's
-    own override is reset to inherit, so a stale per-scan override can't
-    silently exempt it from a group-level 'enable cleaning' click."""
-    paths = [_touch(tmp_path, f"s{i}.e57") for i in range(2)]
-    win._add_cloud_group(paths, "scans")
-    members = [c for c in win._state["clouds"] if c.get("group") == "scans"]
-    members[0]["clean"] = False   # a stale explicit override
-
-    assert win._state["cloud_groups"][0]["clean"] is False
-    win._toggle_clean_selection([("group", "scans")])
-    assert win._state["cloud_groups"][0]["clean"] is True
-    assert all(c["clean"] is None for c in win._state["clouds"])
-    assert all(win._effective_clean(c) for c in win._state["clouds"])
-
-    win._toggle_clean_selection([("group", "scans")])
-    assert win._state["cloud_groups"][0]["clean"] is False
-    assert all(c["clean"] is None for c in win._state["clouds"])
-
-
-def test_toggle_clean_selection_on_individual_cloud(win, tmp_path):
-    photo = _touch(tmp_path, "photo.laz")
-    win._add_cloud_paths([photo])
-    name = win._state["clouds"][0]["name"]
-    assert win._effective_clean(win._state["clouds"][0]) is False
-
-    win._toggle_clean_selection([("cloud", name)])
-    assert win._state["clouds"][0]["clean"] is True
-    win._toggle_clean_selection([("cloud", name)])
-    assert win._state["clouds"][0]["clean"] is False
-
-
-def test_toggle_clean_selection_multi_select_sets_all_to_the_same_state(win, tmp_path):
-    paths = [_touch(tmp_path, f"s{i}.e57") for i in range(3)]
-    win._add_cloud_paths(paths)   # 3 standalone (ungrouped) clouds
-    names = [c["name"] for c in win._state["clouds"]]
-    rows = [("cloud", n) for n in names]
-
-    # Mixed/initial state (all off) -> not all clean -> toggling turns all ON.
-    win._toggle_clean_selection(rows)
-    assert all(c["clean"] is True for c in win._state["clouds"])
-
-    # All clean -> toggling turns all OFF.
-    win._toggle_clean_selection(rows)
-    assert all(c["clean"] is False for c in win._state["clouds"])
-
-
 def test_standalone_cloud_unaffected_by_grouping(win, tmp_path):
     """A plain add-point-cloud entry (e.g. a photogrammetry cloud) stays
-    fully outside the group/cleaning system -- effective_clean is always
-    False and it renders as a flat, unindented top-level leaf."""
+    fully outside the group system -- renders as a flat, unindented
+    top-level leaf."""
     photo = _touch(tmp_path, "photo.laz")
     win._add_cloud_paths([photo])
     assert win._state["clouds"][0]["group"] is None
-    assert win._effective_clean(win._state["clouds"][0]) is False
     win._rebuild_cloud_panel()
     assert win._cloud_tree.topLevelItemCount() == 1   # one flat leaf, no group header
     leaf = win._cloud_tree.topLevelItem(0)
@@ -287,26 +220,6 @@ def test_relink_selection_group_applies_new_folder_to_matching_members(win, tmp_
 
 def test_common_filename_prefix_used_as_suggested_group_name():
     assert _common_filename_prefix(["Scan_001", "Scan_002", "Scan_014"]) == "Scan"
-
-
-def test_clean_state_visible_on_rows_without_expanding(win, tmp_path):
-    """A group's/cloud's effective clean state must be visible directly in
-    the tree (column 2), not only inside the right-click menu -- otherwise
-    the state of ~300 scans is invisible without right-clicking each one."""
-    paths = [_touch(tmp_path, f"s{i}.e57") for i in range(2)]
-    win._add_cloud_group(paths, "scans")
-    win._state["cloud_groups"][0]["clean"] = True
-    win._rebuild_cloud_panel()
-
-    git = _group_item(win, "scans")
-    assert git.text(2) == "Clean"
-    assert git.child(0).text(2) == "Clean"   # member inherits, shown too
-
-    win._state["cloud_groups"][0]["clean"] = False
-    win._rebuild_cloud_panel()
-    git = _group_item(win, "scans")
-    assert git.text(2) == ""
-    assert git.child(0).text(2) == ""
 
 
 def test_missing_file_flagged_red_on_collapsed_group(win, tmp_path):

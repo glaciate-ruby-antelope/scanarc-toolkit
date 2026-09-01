@@ -165,9 +165,9 @@ def test_project_info_refreshes_on_reopen(win):
 
 def test_preview_load_progress_shows_in_status_bar_not_a_dialog(win, monkeypatch):
     """A preview load must never show the popup ProgressDialog (real user
-    report: it got in the way of editing Project settings / toggling Clean
-    while a scan group was loading) -- progress is the status bar's own
-    thin bar + Cancel button instead."""
+    report: it got in the way of editing Project settings while a scan
+    group was loading) -- progress is the status bar's own thin bar +
+    Cancel button instead."""
     started = {}
 
     class FakeLoader:
@@ -178,8 +178,11 @@ def test_preview_load_progress_shows_in_status_bar_not_a_dialog(win, monkeypatch
         progress = type("Sig", (), {"connect": lambda *a: None})()
         ready = type("Sig", (), {"connect": lambda *a: None})()
         error = type("Sig", (), {"connect": lambda *a: None})()
+        finished = type("Sig", (), {"connect": lambda *a: None})()
         def start(self):
             started["started"] = True
+        def deleteLater(self):
+            pass
 
     monkeypatch.setattr("cloud2section.gui.CloudLoader", FakeLoader)
     (win._toml_path.parent / "cloud").mkdir(exist_ok=True)
@@ -208,8 +211,7 @@ def test_preview_load_progress_shows_in_status_bar_not_a_dialog(win, monkeypatch
 
 def test_load_cancel_button_confirms_then_cancels(win, monkeypatch):
     win._loader = type("L", (), {"isRunning": lambda self: True,
-                                  "terminate": lambda self: None,
-                                  "wait": lambda self: None})()
+                                  "requestInterruption": lambda self: None})()
     win._load_progress_bar.setVisible(True)
     win._load_cancel_btn.setVisible(True)
     monkeypatch.setattr("cloud2section.gui.QMessageBox.question",
@@ -223,9 +225,8 @@ def test_load_cancel_button_confirms_then_cancels(win, monkeypatch):
 
 def test_load_cancel_button_declined_keeps_loading(win, monkeypatch):
     win._loader = type("L", (), {"isRunning": lambda self: True,
-                                  "terminate": lambda self: (_ for _ in ()).throw(
-                                      AssertionError("must not cancel when declined")),
-                                  "wait": lambda self: None})()
+                                  "requestInterruption": lambda self: (_ for _ in ()).throw(
+                                      AssertionError("must not cancel when declined"))})()
     win._load_progress_bar.setVisible(True)
     win._load_cancel_btn.setVisible(True)
     monkeypatch.setattr("cloud2section.gui.QMessageBox.question",
@@ -235,12 +236,20 @@ def test_load_cancel_button_declined_keeps_loading(win, monkeypatch):
 
     assert not win._load_progress_bar.isHidden()
     assert not win._load_cancel_btn.isHidden()
+    # The fixture's teardown calls _bg_shutdown(), which would otherwise
+    # hit this loader's deliberately-poisoned requestInterruption() too --
+    # detach it now that this test's own assertions are done with it.
+    win._loader = None
 
 
 def test_second_preview_load_is_refused_while_one_runs(win, monkeypatch):
     class RunningLoader:
         def isRunning(self):
             return True
+        def requestInterruption(self):
+            pass
+        def wait(self, _ms=None):
+            pass
 
     win._loader = RunningLoader()
     calls = []

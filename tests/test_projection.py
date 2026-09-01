@@ -5,7 +5,7 @@ import pytest
 
 from cloud2section.geometry import define_vertical_plane
 from cloud2section.projection import (
-    generate_surface, generate_xray, overlay_section_cut,
+    generate_surface, generate_xray, generate_xray_plan_regions, overlay_section_cut,
     render_side_view, render_top_view,
 )
 
@@ -581,3 +581,81 @@ def test_render_top_and_side_streaming_empty_files_raises():
     from cloud2section.projection import render_top_and_side_streaming
     with pytest.raises(ValueError):
         render_top_and_side_streaming(lambda i: _wall_cloud(), [], cell_size=0.05)
+
+
+# ── Plan regions (mixed ceiling/floor heights within one floor plan) ────────
+
+def _two_room_cloud(seed=0):
+    """Room A: x in [0,5], floor slab z in [0,3]. Room B: x in [5,10], its
+    ONLY content sits in z=[3,4] -- invisible under the base plan's [0,3]
+    global range unless a region for room B extends it."""
+    rng = np.random.default_rng(seed)
+    n = 20000
+    xa = rng.uniform(0, 5, n); ya = rng.uniform(0, 10, n); za = rng.uniform(0, 3, n)
+    xb = rng.uniform(5, 10, n); yb = rng.uniform(0, 10, n); zb = rng.uniform(3, 4, n)
+    return np.column_stack([np.r_[xa, xb], np.r_[ya, yb], np.r_[za, zb]])
+
+
+def test_plan_regions_requires_at_least_one_region():
+    with pytest.raises(ValueError, match="at least one region"):
+        generate_xray_plan_regions(
+            _two_room_cloud(), z_bottom=0.0, z_top=3.0, regions=[],
+            cell_size=0.1,
+        )
+
+
+def test_plan_regions_extends_bounds_to_cover_the_region():
+    """Room B's points only exist in z=[3,4] -- without its region they'd
+    all be excluded, and the computed image bounds would only cover room A
+    (x up to ~5, not the full 0-10)."""
+    img, u_min, u_max, v_min, v_max = generate_xray_plan_regions(
+        _two_room_cloud(), z_bottom=0.0, z_top=3.0,
+        regions=[(5.0, 0.0, 10.0, 10.0, 3.0, 4.0)],
+        cell_size=0.1, n_voxel_layers=32,
+    )
+    assert u_max > 9.0   # room B's X extent is included
+    assert img.mode == "L"
+
+
+def test_plan_regions_without_matching_region_excludes_that_area():
+    """Baseline sanity check: the SAME cloud without a region for room B
+    never sees its points (all outside the global z range), so the
+    computed bounds stop well short of the full width."""
+    img, u_min, u_max, v_min, v_max = generate_xray_plan_regions(
+        _two_room_cloud(), z_bottom=0.0, z_top=3.0,
+        # A region that does NOT extend room B's range -- its points still
+        # fail the (now-redundant) z-test, same outcome as no region at all.
+        regions=[(5.0, 0.0, 10.0, 10.0, 0.0, 3.0)],
+        cell_size=0.1, n_voxel_layers=32,
+    )
+    assert u_max < 6.0   # room B excluded -- bounds stop at room A's edge
+
+
+def test_plan_regions_no_points_anywhere_raises():
+    cloud = np.zeros((0, 3))
+    with pytest.raises(ValueError, match="No points found"):
+        generate_xray_plan_regions(
+            cloud, z_bottom=0.0, z_top=3.0,
+            regions=[(0.0, 0.0, 1.0, 1.0, 0.0, 1.0)],
+            cell_size=0.1,
+        )
+
+
+def test_plan_regions_later_region_wins_on_overlap():
+    """Two overlapping regions covering the same rectangle -- the point
+    only survives if it passes whichever region comes LAST in the list."""
+    rng = np.random.default_rng(1)
+    n = 5000
+    x = rng.uniform(0, 5, n); y = rng.uniform(0, 5, n); z = np.full(n, 5.0)
+    cloud = np.column_stack([x, y, z])
+    # First region's range excludes z=5; second (later, wins) includes it.
+    img, *_ = generate_xray_plan_regions(
+        cloud, z_bottom=0.0, z_top=1.0,
+        regions=[
+            (0.0, 0.0, 5.0, 5.0, 0.0, 1.0),   # z=5 fails this
+            (0.0, 0.0, 5.0, 5.0, 4.0, 6.0),   # z=5 passes this -- wins
+        ],
+        cell_size=0.2, n_voxel_layers=16,
+    )
+    arr = np.asarray(img)
+    assert arr.min() < 250   # points rendered -- the later region applied

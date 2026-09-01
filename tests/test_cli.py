@@ -8,9 +8,9 @@ import pytest
 import cloud2section.cli as cli_module
 from cloud2section.cli import (
     _INF_DEPTH, _available_ram_gb, _default_auto_jobs, _merge_images,
-    _select_subset, _vertical_bounds,
+    _process_plan, _select_subset, _vertical_bounds,
 )
-from cloud2section.project import Project, SectionDef
+from cloud2section.project import PlanDef, PlanRegionDef, Project, SectionDef
 
 
 def _proj(**over):
@@ -206,6 +206,98 @@ class TestRunNoMacro:
         assert (project.parent / "T_House.FCMacro").is_file()
 
 
+class TestRunSurvivesOneBadJob:
+    """A real, severe bug: run()'s per-job result collection only caught
+    ValueError (projection.py's own "expected" failures, e.g. "No points
+    found in slab"). Anything else a job raised -- most notably
+    concurrent.futures.process.BrokenProcessPool (a RuntimeError) when a
+    worker gets OOM-killed rendering an unbounded-depth surface-mode facade
+    -- propagated uncaught and aborted run() before sections.json was ever
+    written, silently discarding every OTHER element's already-rendered
+    result too. One bad element must never take the whole batch down with
+    it (see cli.py's run(), sequential and parallel paths)."""
+
+    def _project(self, tmp_path, monkeypatch):
+        import numpy as np
+        import cloud2section.cli as cli
+        toml = tmp_path / "T.toml"
+        toml.write_text(
+            '[project]\nname = "T House"\noutput_dir = "sections"\n'
+            'las_file = "fake.laz"\n\n'
+            '[[facades]]\nname = "broken"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n\n'
+            '[[facades]]\nname = "ok"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n',
+            encoding="utf-8",
+        )
+        (tmp_path / "fake.laz").touch()
+        monkeypatch.setattr(
+            cli, "_load_all_clouds",
+            lambda clouds: (np.zeros((1, 3)), None,
+                            np.zeros(1, dtype=np.uint8), {"fake.laz": 0}))
+
+        def _fake_job(kw):
+            if kw["name"] == "broken":
+                raise RuntimeError("simulated worker crash (e.g. OOM-killed)")
+            return {"type": kw["sec_type"], "name": kw["name"],
+                    "filepath": str(tmp_path / "sections" / "ok.png"),
+                    "center_mm": [0.0, 0.0, 0.0], "xsize_mm": 1000.0,
+                    "ysize_mm": 1000.0, "u_min_m": 0.0, "u_max_m": 1.0,
+                    "v_min_m": 0.0, "v_max_m": 1.0,
+                    "p1_xy": [0.0, 0.0], "p2_xy": [10.0, 0.0]}
+
+        monkeypatch.setattr(cli, "_run_vertical_job", _fake_job)
+        return toml
+
+    def test_sequential_run_keeps_the_good_job(self, tmp_path, monkeypatch):
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        toml = self._project(tmp_path, monkeypatch)
+
+        res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro", "--jobs", "1"])
+
+        assert res.exit_code == 0, res.output
+        assert "[WARNING] broken:" in res.output
+        assert "simulated worker crash" in res.output
+        meta = json.loads((tmp_path / "sections" / "sections.json").read_text())
+        names = [im["name"] for im in meta["images"]]
+        assert names == ["ok"]   # the broken job is skipped, not fatal to the batch
+
+
+class TestProcessPlanRegions:
+    """_process_plan dispatches to generate_xray_plan_regions only when the
+    PlanDef actually carries regions -- a plan with none must still go
+    through plain generate_xray unchanged (see cli.py's branch)."""
+
+    def _two_room_cloud(self):
+        rng = np.random.default_rng(0)
+        n = 20000
+        xa = rng.uniform(0, 5, n); ya = rng.uniform(0, 10, n); za = rng.uniform(0, 3, n)
+        xb = rng.uniform(5, 10, n); yb = rng.uniform(0, 10, n); zb = rng.uniform(3, 4, n)
+        return np.column_stack([np.r_[xa, xb], np.r_[ya, yb], np.r_[za, zb]])
+
+    def test_plan_with_region_extends_render_to_cover_it(self, tmp_path):
+        plan = PlanDef(
+            name="EG", z_bottom=0.0, z_top=3.0,
+            regions=[PlanRegionDef(name="wing_b", points=[[5.0, 0.0], [10.0, 10.0]],
+                                    z_bottom=3.0, z_top=4.0)],
+        )
+        meta = _process_plan(
+            plan=plan, cloud=self._two_room_cloud(), colors=None,
+            cell_size=0.1, n_voxel_layers=32, render_mode="xray", point_size=1,
+            output_dir=tmp_path,
+        )
+        assert meta["u_max_m"] > 9.0   # room B (only visible via its region) included
+        assert (tmp_path / "EG.png").is_file()
+
+    def test_plan_without_regions_excludes_the_unreachable_room(self, tmp_path):
+        plan = PlanDef(name="EG", z_bottom=0.0, z_top=3.0)
+        meta = _process_plan(
+            plan=plan, cloud=self._two_room_cloud(), colors=None,
+            cell_size=0.1, n_voxel_layers=32, render_mode="xray", point_size=1,
+            output_dir=tmp_path,
+        )
+        assert meta["u_max_m"] < 6.0   # room B's points are all outside [0,3]
+
+
 class TestNumberedFilenames:
     """PNG filenames carry the drawing number when page_template is set --
     100/200/300 for include_layout=True elements, a shared 900+ range for
@@ -371,25 +463,6 @@ class TestDefaultAutoJobs:
         assert _default_auto_jobs() == 1
 
 
-class TestDefaultAutoJobsClean:
-    """clean-clouds' own worker sizing shares _default_auto_jobs' core
-    (_auto_jobs_for_budget) with a different per-job RAM budget."""
-
-    def test_uses_the_clean_budget_not_xray_or_surface(self, monkeypatch):
-        from cloud2section.cli import _default_auto_jobs_clean, _RAM_GB_PER_JOB_CLEAN
-        monkeypatch.setattr(cli_module, "_available_ram_gb", lambda: 32.0)
-        monkeypatch.setattr(cli_module.os, "cpu_count", lambda: 8)
-        # budget = 32 - 4 = 28; 28 // 4 = 7; min(8 cores, 7 ram, 8 ceiling) = 7
-        assert _RAM_GB_PER_JOB_CLEAN == 4.0
-        assert _default_auto_jobs_clean() == 7
-
-    def test_matches_default_auto_jobs_shape_when_ram_unknown(self, monkeypatch):
-        from cloud2section.cli import _default_auto_jobs_clean
-        monkeypatch.setattr(cli_module, "_available_ram_gb", lambda: None)
-        monkeypatch.setattr(cli_module.os, "cpu_count", lambda: 20)
-        assert _default_auto_jobs_clean() == 4
-
-
 class TestAvailableRamGb:
     def test_reads_real_meminfo_on_linux(self):
         # Whatever this machine actually reports -- just confirm it parses to
@@ -543,157 +616,3 @@ class TestCleanupReplacedPngs:
         _cleanup_replaced_pngs(tmp_path / "sections.json", [], tmp_path)
 
 
-class TestCleanCloudsCommand:
-    """End-to-end `clean-clouds` CLI behaviour: cache creation, --only/
-    --force filtering, and per-station failure resilience (one bad file
-    must never abort an otherwise-successful batch)."""
-
-    def _write_laz(self, path, n=2000, seed=0):
-        import laspy
-        rng = np.random.default_rng(seed)
-        header = laspy.LasHeader(point_format=3, version="1.2")
-        las = laspy.LasData(header)
-        xyz = rng.uniform(0, 5, (n, 3))
-        las.x, las.y, las.z = xyz[:, 0], xyz[:, 1], xyz[:, 2]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        las.write(str(path))
-
-    def _project(self, tmp_path, clouds_toml):
-        toml = tmp_path / "proj.toml"
-        toml.write_text(f'[project]\nname = "T"\n\n{clouds_toml}', encoding="utf-8")
-        return toml
-
-    def test_no_clouds_enabled_reports_and_exits_zero(self, tmp_path):
-        from click.testing import CliRunner
-        from cloud2section.cli import main as cli_main
-        self._write_laz(tmp_path / "cloud" / "a.laz")
-        toml = self._project(tmp_path, '''
-[[clouds]]
-name = "a.laz"
-path = "cloud/a.laz"
-''')
-        res = CliRunner().invoke(cli_main, ["clean-clouds", str(toml)])
-        assert res.exit_code == 0, res.output
-        assert "No clouds have cleaning enabled" in res.output
-
-    def test_cleans_enabled_cloud_and_writes_cache(self, tmp_path):
-        from click.testing import CliRunner
-        from cloud2section.cli import main as cli_main
-        from cloud2section import cloud_clean
-        self._write_laz(tmp_path / "cloud" / "a.laz")
-        toml = self._project(tmp_path, '''
-[[cloud_groups]]
-name = "g"
-clean = true
-
-[[clouds]]
-name = "a.laz"
-path = "cloud/a.laz"
-group = "g"
-''')
-        res = CliRunner().invoke(cli_main, ["clean-clouds", str(toml)])
-        assert res.exit_code == 0, res.output
-        assert "Cleaned 1 scan" in res.output
-        cache_dir = tmp_path / "output" / "clean_cache"
-        assert len(list(cache_dir.glob("*.laz"))) == 1
-
-    def test_second_run_skips_already_cached(self, tmp_path):
-        from click.testing import CliRunner
-        from cloud2section.cli import main as cli_main
-        self._write_laz(tmp_path / "cloud" / "a.laz")
-        toml = self._project(tmp_path, '''
-[[cloud_groups]]
-name = "g"
-clean = true
-
-[[clouds]]
-name = "a.laz"
-path = "cloud/a.laz"
-group = "g"
-''')
-        runner = CliRunner()
-        runner.invoke(cli_main, ["clean-clouds", str(toml)])
-        res = runner.invoke(cli_main, ["clean-clouds", str(toml)])
-        assert res.exit_code == 0, res.output
-        assert "0 of 1" in res.output
-        assert "Nothing to do" in res.output
-
-    def test_force_recleans_despite_valid_cache(self, tmp_path):
-        from click.testing import CliRunner
-        from cloud2section.cli import main as cli_main
-        self._write_laz(tmp_path / "cloud" / "a.laz")
-        toml = self._project(tmp_path, '''
-[[cloud_groups]]
-name = "g"
-clean = true
-
-[[clouds]]
-name = "a.laz"
-path = "cloud/a.laz"
-group = "g"
-''')
-        runner = CliRunner()
-        runner.invoke(cli_main, ["clean-clouds", str(toml)])
-        res = runner.invoke(cli_main, ["clean-clouds", str(toml), "--force"])
-        assert res.exit_code == 0, res.output
-        assert "Cleaned 1 scan" in res.output
-
-    def test_only_filters_to_named_cloud(self, tmp_path):
-        from click.testing import CliRunner
-        from cloud2section.cli import main as cli_main
-        self._write_laz(tmp_path / "cloud" / "a.laz", seed=1)
-        self._write_laz(tmp_path / "cloud" / "b.laz", seed=2)
-        toml = self._project(tmp_path, '''
-[[cloud_groups]]
-name = "g"
-clean = true
-
-[[clouds]]
-name = "a.laz"
-path = "cloud/a.laz"
-group = "g"
-
-[[clouds]]
-name = "b.laz"
-path = "cloud/b.laz"
-group = "g"
-''')
-        res = CliRunner().invoke(cli_main, ["clean-clouds", str(toml), "--only", "a.laz"])
-        assert res.exit_code == 0, res.output
-        assert "Cleaned 1 scan" in res.output
-        cache_dir = tmp_path / "output" / "clean_cache"
-        assert len(list(cache_dir.glob("*.laz"))) == 1
-
-    def test_one_corrupt_file_does_not_abort_the_batch(self, tmp_path):
-        """The exact robustness gap found during review: fut.result() /
-        a direct call re-raising an unhandled exception used to kill the
-        whole unattended batch after one bad file. Must now warn and keep
-        going, for both the sequential and parallel code paths."""
-        from click.testing import CliRunner
-        from cloud2section.cli import main as cli_main
-        self._write_laz(tmp_path / "cloud" / "good.laz")
-        bad = tmp_path / "cloud" / "bad.laz"
-        bad.parent.mkdir(parents=True, exist_ok=True)
-        bad.write_text("not a real point cloud file")
-        toml = self._project(tmp_path, '''
-[[cloud_groups]]
-name = "g"
-clean = true
-
-[[clouds]]
-name = "good.laz"
-path = "cloud/good.laz"
-group = "g"
-
-[[clouds]]
-name = "bad.laz"
-path = "cloud/bad.laz"
-group = "g"
-''')
-        for extra_args in ([], ["--jobs", "2"]):
-            res = CliRunner().invoke(cli_main, ["clean-clouds", str(toml), "--force"] + extra_args)
-            assert res.exit_code == 0, res.output
-            assert "1 failed" in res.output
-            assert "bad.laz: cleaning failed" in res.output
-            cache_dir = tmp_path / "output" / "clean_cache"
-            assert len(list(cache_dir.glob("*.laz"))) == 1   # only the good one

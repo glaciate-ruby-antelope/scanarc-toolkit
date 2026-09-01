@@ -34,6 +34,9 @@ _SECTION_LINE  = QColor(220, 80, 30, 230)
 _PLAN_FILL     = QColor(30, 180, 80, 45)
 _PLAN_SEL      = QColor(30, 180, 80, 100)
 _PLAN_LINE     = QColor(30, 180, 80, 220)
+_REGION_FILL   = QColor(190, 70, 220, 60)
+_REGION_SEL    = QColor(190, 70, 220, 130)
+_REGION_LINE   = QColor(190, 70, 220, 230)
 _HANDLE_FILL   = QColor(255, 255, 255, 230)
 _HANDLE_BORDER = QColor(50, 50, 50, 220)
 _LABEL_COLOR   = QColor(10, 10, 10)
@@ -43,12 +46,44 @@ _HANDLE_SIZE = 10  # px
 
 # ── PIL Image → QPixmap ───────────────────────────────────────────────────────
 
-def pil_to_pixmap(img: Image.Image) -> QPixmap:
+# Caps the actual pixmap texture handed to Qt/the compositor for the live
+# preview canvas -- an oversized single QPixmap risks the same class of
+# renderer instability this project already guards against for FreeCAD/
+# QCAD/LibreCAD via CAD tiling (see layout.py's _CAD_TEXTURE_PIXEL_BUDGET /
+# _CAD_DECODE_BUDGET), but the interactive canvas had no equivalent guard --
+# a merged preview across a large scan-group project (wide combined extent
+# at a fixed 0.02 m/px, see CloudLoader) can plausibly exceed it. This only
+# ever downsamples the on-screen orientation preview, never a rendered
+# export -- see pil_to_pixmap's returned scale factor, applied via
+# QGraphicsPixmapItem.setScale() so the ORIGINAL pixel footprint (and every
+# world<->scene coordinate mapping built from it) is completely unaffected.
+_MAX_PREVIEW_PX = 8000
+
+
+def pil_to_pixmap(img: Image.Image) -> tuple[QPixmap, float]:
+    """Returns (pixmap, scale): `scale` is how much the caller must
+    QGraphicsPixmapItem.setScale() the result by to fill `img`'s original
+    (pre-downsample) pixel footprint -- 1.0 when no downsampling occurred."""
     if img.mode != "RGB":
         img = img.convert("RGB")
+    scale = 1.0
+    longest = max(img.width, img.height)
+    if longest > _MAX_PREVIEW_PX:
+        scale = longest / _MAX_PREVIEW_PX
+        new_size = (max(1, round(img.width / scale)), max(1, round(img.height / scale)))
+        img = img.resize(new_size, Image.Resampling.LANCZOS)
     data = img.tobytes("raw", "RGB")
-    qimg = QImage(data, img.width, img.height, img.width * 3, QImage.Format.Format_RGB888)
-    return QPixmap.fromImage(qimg)
+    # .copy() forces an owned deep copy of the pixel data into the QImage
+    # immediately -- without it, the QImage (and Qt's documented caveat
+    # about implicit sharing extending to any un-detached copy derived from
+    # it) can end up referencing `data` after this function returns and the
+    # Python bytes object is garbage-collected. QPixmap.fromImage() below
+    # should itself perform an owning conversion regardless, but this is
+    # the standard, zero-cost-relative-to-the-alternative defensive pattern
+    # for this exact QImage(buffer, w, h, stride, format) constructor.
+    qimg = QImage(data, img.width, img.height, img.width * 3,
+                  QImage.Format.Format_RGB888).copy()
+    return QPixmap.fromImage(qimg), scale
 
 
 # ── World ↔ scene coordinate transform ───────────────────────────────────────
@@ -474,8 +509,13 @@ class FacadeItem(QGraphicsItem):
 
 class PlanBandItem(QGraphicsItem):
     """
-    Horizontal band in the side-view canvas representing a floor plan slice.
-    Spans full canvas width. Top/bottom edges are draggable handles.
+    Horizontal band in the side-view canvas representing a floor plan slice
+    (or, with `x_range` set, one plan REGION's own z_bottom/z_top -- see
+    PlanRegionItem in the top-view canvas, which owns that XY footprint).
+    Top/bottom edges are draggable handles; a plan's own band always spans
+    the full canvas width, a region's band is restricted to its rectangle's
+    world-X extent -- "same width [in the side view] as [its] rectangle"
+    (in the top view), read-only here (only Z is edited from this side).
     """
 
     def __init__(
@@ -486,6 +526,8 @@ class PlanBandItem(QGraphicsItem):
         tf: WorldTransform,
         on_geometry_changed: Callable,
         on_selected: Callable,
+        x_range: tuple[float, float] | None = None,
+        is_region: bool = False,
     ):
         super().__init__()
         self._z_bottom = z_bottom
@@ -495,9 +537,11 @@ class PlanBandItem(QGraphicsItem):
         self._on_geom  = on_geometry_changed
         self._on_sel   = on_selected
         self._selected = False
+        self._x_range  = x_range   # world (x_min, x_max); None = full width
+        self._is_region = is_region
 
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
-        self.setZValue(2)
+        self.setZValue(3 if is_region else 2)
 
         font = QFont("Sans", 9)
         font.setBold(True)
@@ -510,47 +554,68 @@ class PlanBandItem(QGraphicsItem):
 
         self._rebuild()
 
+    def _scene_x_range(self) -> tuple[float, float]:
+        """(sx_left, sx_right) in scene px for this band's horizontal extent."""
+        if self._x_range is None:
+            return 0.0, float(self._tf.img_w)
+        x_min, x_max = self._x_range
+        sx0 = self._tf.world_to_scene(x_min, 0).x()
+        sx1 = self._tf.world_to_scene(x_max, 0).x()
+        return (sx0, sx1) if sx0 <= sx1 else (sx1, sx0)
+
     def _rebuild(self):
         tf = self._tf
-        img_w    = tf.img_w
+        sx0, sx1 = self._scene_x_range()
         sy_top    = tf.world_to_scene(0, self._z_top).y()
         sy_bottom = tf.world_to_scene(0, self._z_bottom).y()
 
-        mid_x = img_w / 2
+        mid_x = (sx0 + sx1) / 2
         self._h_top.setPos(QPointF(mid_x, sy_top))
         self._h_bottom.setPos(QPointF(mid_x, sy_bottom))
 
         lbl_y = (sy_top + sy_bottom) / 2 - 8
         self._label.setPlainText(self._name)
-        self._label.setPos(QPointF(8.0, lbl_y))
+        self._label.setPos(QPointF(sx0 + 8.0, lbl_y))
 
         self.prepareGeometryChange()
 
     def boundingRect(self) -> QRectF:
         tf = self._tf
+        sx0, sx1 = self._scene_x_range()
         sy_top    = tf.world_to_scene(0, self._z_top).y()
         sy_bottom = tf.world_to_scene(0, self._z_bottom).y()
         y0 = min(sy_top, sy_bottom) - _HANDLE_SIZE
         h  = abs(sy_bottom - sy_top) + 2 * _HANDLE_SIZE
-        return QRectF(0, y0, float(tf.img_w), h)
+        return QRectF(sx0 - _HANDLE_SIZE, y0, (sx1 - sx0) + 2 * _HANDLE_SIZE, h)
 
     def paint(self, painter: QPainter, option, widget=None):
         tf = self._tf
+        sx0, sx1 = self._scene_x_range()
         sy_top    = tf.world_to_scene(0, self._z_top).y()
         sy_bottom = tf.world_to_scene(0, self._z_bottom).y()
         y0 = min(sy_top, sy_bottom)
         h  = abs(sy_bottom - sy_top)
 
-        fill = _PLAN_SEL if self._selected else _PLAN_FILL
+        fill_sel, fill_default, line = (
+            (_REGION_SEL, _REGION_FILL, _REGION_LINE) if self._is_region
+            else (_PLAN_SEL, _PLAN_FILL, _PLAN_LINE)
+        )
+        fill = fill_sel if self._selected else fill_default
         painter.setBrush(QBrush(fill))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRect(QRectF(0, y0, float(tf.img_w), h))
+        painter.drawRect(QRectF(sx0, y0, sx1 - sx0, h))
 
         lw = 2.5 if self._selected else 1.8
-        border = QPen(_PLAN_LINE, lw)
+        border = QPen(line, lw)
         painter.setPen(border)
-        painter.drawLine(QPointF(0, sy_top),    QPointF(tf.img_w, sy_top))
-        painter.drawLine(QPointF(0, sy_bottom), QPointF(tf.img_w, sy_bottom))
+        painter.drawLine(QPointF(sx0, sy_top),    QPointF(sx1, sy_top))
+        painter.drawLine(QPointF(sx0, sy_bottom), QPointF(sx1, sy_bottom))
+        if self._is_region:
+            # Side edges too -- a region band doesn't span the full canvas
+            # width like a plan band does, so its horizontal extent needs
+            # to read clearly as a bounded slice, not an accidental crop.
+            painter.drawLine(QPointF(sx0, sy_top), QPointF(sx0, sy_bottom))
+            painter.drawLine(QPointF(sx1, sy_top), QPointF(sx1, sy_bottom))
 
     def _move_top(self, _sx: float, sy: float):
         _, z = self._tf.scene_to_world(0, sy)
@@ -566,7 +631,8 @@ class PlanBandItem(QGraphicsItem):
 
     def set_selected(self, selected: bool):
         self._selected = selected
-        self.setZValue(20 if selected else 2)
+        self.setZValue((21 if self._is_region else 20) if selected else
+                       (3 if self._is_region else 2))
         self._h_top.setVisible(selected)
         self._h_bottom.setVisible(selected)
         self.update()
@@ -574,6 +640,13 @@ class PlanBandItem(QGraphicsItem):
     def set_geometry(self, z_bottom: float, z_top: float):
         self._z_bottom = z_bottom
         self._z_top    = z_top
+        self._rebuild()
+        self.update()
+
+    def set_x_range(self, x_range: tuple[float, float] | None):
+        """Update a region band's horizontal extent (called when its
+        rectangle is moved/resized in the top-view canvas)."""
+        self._x_range = x_range
         self._rebuild()
         self.update()
 
@@ -596,6 +669,176 @@ class PlanBandItem(QGraphicsItem):
 
     def mousePressEvent(self, event):
         self._on_sel(self)
+        event.accept()
+
+
+# ── Plan region item (top view) ───────────────────────────────────────────────
+
+class PlanRegionItem(QGraphicsItem):
+    """
+    Axis-aligned rectangle in the top-view canvas: one plan REGION's XY
+    footprint (see PlanDef.regions / PlanRegionDef). Always axis-aligned in
+    world X/Y -- unlike FacadeItem's rectangle (which follows an arbitrary
+    facade/section line's own u/n axes), a region isn't tied to any line, so
+    two opposite corners fully describe it; no rotation, no direction
+    triangle. Two corner handles resize; dragging the body moves both
+    corners together -- same interaction shape as FacadeItem's own p1/p2 +
+    body-drag, deliberately mirrored so the two drawing tools feel alike.
+
+    The corresponding side-view PlanBandItem (this region's Z range) reads
+    its horizontal extent from this item's world X min/max via
+    `on_geometry_changed` -- see MainWindow._canvas_region_changed.
+    """
+
+    def __init__(
+        self,
+        p1: list[float],
+        p2: list[float],
+        name: str,
+        tf: WorldTransform,
+        on_geometry_changed: Callable,
+        on_selected: Callable,
+    ):
+        super().__init__()
+        self._p1 = list(p1)
+        self._p2 = list(p2)
+        self._name = name
+        self._tf = tf
+        self._on_geom = on_geometry_changed
+        self._on_sel = on_selected
+        self._selected = False
+
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
+        self.setZValue(3)
+
+        font = QFont("Sans", 9)
+        font.setBold(True)
+        self._label = QGraphicsTextItem(self)
+        self._label.setFont(font)
+        self._label.setDefaultTextColor(_LABEL_COLOR)
+
+        self._h_p1 = HandleItem(self, self._move_p1)
+        self._h_p2 = HandleItem(self, self._move_p2)
+
+        self._drag_origin_world: tuple[float, float] | None = None
+        self._drag_p1_start: list[float] | None = None
+        self._drag_p2_start: list[float] | None = None
+
+        self._rebuild()
+
+    # ── geometry helpers ──────────────────────────────────────────────────────
+
+    def _world_bounds(self) -> tuple[float, float, float, float]:
+        """(x_min, y_min, x_max, y_max), normalised regardless of which
+        corner is p1 vs p2."""
+        x0, y0 = self._p1
+        x1, y1 = self._p2
+        return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+
+    def _corners_scene(self):
+        x_min, y_min, x_max, y_max = self._world_bounds()
+        tf = self._tf
+        return [
+            tf.world_to_scene(x_min, y_min), tf.world_to_scene(x_max, y_min),
+            tf.world_to_scene(x_max, y_max), tf.world_to_scene(x_min, y_max),
+        ]
+
+    def _rebuild(self):
+        tf = self._tf
+        self._h_p1.setPos(tf.world_to_scene(*self._p1))
+        self._h_p2.setPos(tf.world_to_scene(*self._p2))
+        corners = self._corners_scene()
+        top_left = min(corners, key=lambda pt: pt.y())
+        self._label.setPlainText(self._name)
+        self._label.setPos(QPointF(min(c.x() for c in corners) + 4.0,
+                                    top_left.y() - 20.0))
+        self.prepareGeometryChange()
+
+    def boundingRect(self) -> QRectF:
+        corners = self._corners_scene()
+        xs = [c.x() for c in corners]; ys = [c.y() for c in corners]
+        pad = _HANDLE_SIZE + 22   # extra headroom for the label above
+        return QRectF(min(xs) - pad, min(ys) - pad,
+                      (max(xs) - min(xs)) + 2 * pad, (max(ys) - min(ys)) + 2 * pad)
+
+    def paint(self, painter: QPainter, option, widget=None):
+        corners = self._corners_scene()
+        poly = QPolygonF(corners)
+        fill = _REGION_SEL if self._selected else _REGION_FILL
+        painter.setBrush(QBrush(fill))
+        painter.setPen(QPen(_REGION_LINE, 2.5 if self._selected else 1.8))
+        painter.drawPolygon(poly)
+
+    # ── handle callbacks ──────────────────────────────────────────────────────
+
+    def _move_p1(self, sx: float, sy: float):
+        self._p1 = list(self._tf.scene_to_world(sx, sy))
+        self._rebuild()
+        self._on_geom(self._p1, self._p2)
+
+    def _move_p2(self, sx: float, sy: float):
+        self._p2 = list(self._tf.scene_to_world(sx, sy))
+        self._rebuild()
+        self._on_geom(self._p1, self._p2)
+
+    # ── public API ────────────────────────────────────────────────────────────
+
+    def set_selected(self, selected: bool):
+        self._selected = selected
+        self.setZValue(20 if selected else 3)
+        self._h_p1.setVisible(selected)
+        self._h_p2.setVisible(selected)
+        self.update()
+
+    def set_geometry(self, p1, p2):
+        self._p1 = list(p1)
+        self._p2 = list(p2)
+        self._rebuild()
+        self.update()
+
+    def set_name(self, name: str):
+        self._name = name
+        self._label.setPlainText(name)
+        self.update()
+
+    def set_transform(self, tf: WorldTransform):
+        self._tf = tf
+        self._rebuild()
+        self.update()
+
+    @property
+    def p1(self): return list(self._p1)
+    @property
+    def p2(self): return list(self._p2)
+    @property
+    def name(self): return self._name
+    @property
+    def world_x_range(self) -> tuple[float, float]:
+        x_min, _, x_max, _ = self._world_bounds()
+        return x_min, x_max
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            u, v = self._tf.scene_to_world(event.scenePos().x(), event.scenePos().y())
+            self._drag_origin_world = (u, v)
+            self._drag_p1_start = list(self._p1)
+            self._drag_p2_start = list(self._p2)
+        self._on_sel(self)
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if (event.buttons() & Qt.MouseButton.LeftButton) and self._drag_origin_world:
+            u, v = self._tf.scene_to_world(event.scenePos().x(), event.scenePos().y())
+            du = u - self._drag_origin_world[0]
+            dv = v - self._drag_origin_world[1]
+            self._p1 = [self._drag_p1_start[0] + du, self._drag_p1_start[1] + dv]
+            self._p2 = [self._drag_p2_start[0] + du, self._drag_p2_start[1] + dv]
+            self._rebuild()
+            self._on_geom(self._p1, self._p2)
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self._drag_origin_world = None
         event.accept()
 
 
@@ -636,8 +879,9 @@ class _CloudCanvas(QGraphicsView):
         if self._bg_item:
             scene.removeItem(self._bg_item)
         self._tf = tf
-        px = pil_to_pixmap(img)
+        px, px_scale = pil_to_pixmap(img)
         self._bg_item = scene.addPixmap(px)
+        self._bg_item.setScale(px_scale)
         self._bg_item.setZValue(0)
         scene.setSceneRect(0, 0, float(img.width), float(img.height))
         for item in self._items:
@@ -819,9 +1063,12 @@ def _lock_to_line(mouse: list[float], anchor: list[float],
 
 
 class TopViewCanvas(_CloudCanvas):
-    """Top-down XY plan view. Hosts FacadeItem (line) / SectionItem (rectangle)."""
+    """Top-down XY plan view. Hosts FacadeItem (line) / SectionItem (rectangle)
+    and, while a plan is the active tree selection, that plan's own
+    PlanRegionItem rectangles (see MainWindow._show_plan_regions)."""
 
     facade_draw_requested = pyqtSignal(str, list, list)   # mode, p1_world, p2_world
+    region_draw_requested = pyqtSignal(list, list)         # p1_world, p2_world
 
     def add_facade_item(
         self,
@@ -835,8 +1082,26 @@ class TopViewCanvas(_CloudCanvas):
         self._items.append(item)
         return item
 
+    def add_region_item(
+        self, p1, p2, name, on_geometry_changed, on_selected,
+    ) -> PlanRegionItem:
+        tf = self._tf or WorldTransform(0, 1, 0, 1, 100, 100)
+        item = PlanRegionItem(p1, p2, name, tf, on_geometry_changed, on_selected)
+        self.scene().addItem(item)
+        self._items.append(item)
+        return item
+
     def _finish_draw(self, start: QPointF, end: QPointF):
         if self._tf is None:
+            return
+        if self._draw_mode == "region":
+            # No Shift-axis-snap here: a rectangle drag has no "direction"
+            # the way a facade/section line pick does.
+            p1 = list(self._tf.scene_to_world(start.x(), start.y()))
+            p2 = list(self._tf.scene_to_world(end.x(), end.y()))
+            if abs(p2[0] - p1[0]) < 0.1 or abs(p2[1] - p1[1]) < 0.1:
+                return   # degenerate (near-zero width or height) -- ignore
+            self.region_draw_requested.emit(p1, p2)
             return
         end = _snap_end(start, end)
         p1 = list(self._tf.scene_to_world(start.x(), start.y()))
@@ -847,6 +1112,16 @@ class TopViewCanvas(_CloudCanvas):
         self.facade_draw_requested.emit(self._draw_mode, p1, p2)
 
     def _update_draw_preview(self, start: QPointF, end: QPointF):
+        if self._draw_mode == "region":
+            rect = QRectF(start, end).normalized()
+            if self._draw_preview is None:
+                self._draw_preview = self.scene().addRect(
+                    rect, QPen(_REGION_LINE, 1.8), QBrush(_REGION_FILL),
+                )
+                self._draw_preview.setZValue(20)
+            else:
+                self._draw_preview.setRect(rect)
+            return
         end = _snap_end(start, end)
         if self._draw_preview is None:
             # Create the preview once; subsequent moves only update its geometry
@@ -875,6 +1150,22 @@ class SideViewCanvas(_CloudCanvas):
     ) -> PlanBandItem:
         tf = self._tf or WorldTransform(0, 1, 0, 1, 100, 100)
         item = PlanBandItem(z_bottom, z_top, name, tf, on_geometry_changed, on_selected)
+        self.scene().addItem(item)
+        self._items.append(item)
+        return item
+
+    def add_region_band_item(
+        self,
+        z_bottom, z_top, name, x_range,
+        on_geometry_changed, on_selected,
+    ) -> PlanBandItem:
+        """A region's own band -- same interaction as a plan's band (drag
+        top/bottom to set its Z range) but restricted to `x_range` (world
+        X min/max, matching its PlanRegionItem rectangle in the top view)
+        and styled distinctly (see PlanBandItem's is_region)."""
+        tf = self._tf or WorldTransform(0, 1, 0, 1, 100, 100)
+        item = PlanBandItem(z_bottom, z_top, name, tf, on_geometry_changed, on_selected,
+                             x_range=x_range, is_region=True)
         self.scene().addItem(item)
         self._items.append(item)
         return item

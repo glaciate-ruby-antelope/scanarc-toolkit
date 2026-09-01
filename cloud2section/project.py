@@ -54,17 +54,15 @@ name = "photo"
 path = "cloud/photo.e57"
 
 # Optional: a named group of scan-position clouds (e.g. up to ~300 individual
-# .e57 exports from Cyclone REGISTER 360), with an opt-in, off-by-default
-# cleaning pass (see cloud_clean.py) toggled for the whole group at once.
+# .e57 exports from Cyclone REGISTER 360), so they can be managed and
+# rendered-from as one unit instead of one row per scan.
 # [[cloud_groups]]
 # name  = "EG scans"
-# clean = true                     # group-level default (default false)
 #
 # [[clouds]]
 # name  = "Scan_001.e57"
 # path  = "cloud/EG/Scan_001.e57"
 # group = "EG scans"               # membership tag; must match a [[cloud_groups]] name
-# # clean = false                  # optional per-cloud override; omitted = inherit the group's `clean`
 
 [[facades]]
 name   = "nord"
@@ -133,17 +131,13 @@ class CloudDef:
     name: str
     path: Path   # resolved absolute path
     group: Optional[str] = None  # membership in a [[cloud_groups]] entry; None = standalone
-    clean: Optional[bool] = None  # per-cloud cleaning override; None = inherit the group's
-                                   # `clean` default (see Project.effective_clean) -- not
-                                   # meaningful for a standalone (group=None) cloud
 
 
 @dataclass
 class CloudGroupDef:
     """A named batch of clouds (e.g. many individual terrestrial scan-position
-    .e57 exports) sharing one default cleaning toggle. See cloud_clean.py."""
+    .e57 exports) managed and rendered-from as one unit."""
     name: str
-    clean: bool = False   # off by default -- cleaning is strictly opt-in
 
 
 @dataclass
@@ -180,6 +174,23 @@ class SectionDef:
 
 
 @dataclass
+class PlanRegionDef:
+    """A rectangular XY sub-area of a parent plan with its OWN z_bottom/
+    z_top, overriding the plan's global range just within that rectangle --
+    lets one floor-plan render span mixed ceiling/floor heights (e.g. a
+    split-level building, or two wings built at different storey heights)
+    as a single composed image. Always axis-aligned in world X/Y (2 opposite
+    corners, like a facade/section pick pair but interpreted as a rectangle,
+    not a line) -- see projection.generate_xray_plan_regions. A point inside
+    more than one region uses whichever region is LAST in the parent plan's
+    `regions` list (regions are conceptually stacked back-to-front)."""
+    name:     str
+    points:   list[list[float]]   # [[x1, y1], [x2, y2]] -- any 2 opposite corners
+    z_bottom: float
+    z_top:    float
+
+
+@dataclass
 class PlanDef:
     """A horizontal plan section defined by a Z range."""
     name:        str
@@ -193,6 +204,10 @@ class PlanDef:
     cloud_point_sizes: Optional[dict[str, int]] = None  # {cloud_name: pixels}; absent cloud = auto
     include_layout: bool = False
     drawing_number: Optional[int] = None  # manual override; None = auto (see SectionDef)
+    # Rectangular XY sub-areas with their own Z range -- see PlanRegionDef.
+    # Only affects xray rendering (projection.generate_xray_plan_regions);
+    # a plan with no regions renders exactly as before this feature existed.
+    regions:     list["PlanRegionDef"] = field(default_factory=list)
 
 
 @dataclass
@@ -225,8 +240,8 @@ class Project:
     drawn_by:        str = ""
     drawn_date:      str = ""              # "DD/MM/YYYY", freeform display string
     scale:           str = SCALE_OPTIONS[0]  # one of SCALE_OPTIONS; default "1:100"
-    # Named batches of clouds sharing a default cleaning toggle (see
-    # cloud_clean.py) -- a [[clouds]] entry opts in via its own `group` field.
+    # Named batches of clouds (e.g. a scan-group import) -- a [[clouds]]
+    # entry opts in via its own `group` field.
     cloud_groups:    list["CloudGroupDef"] = field(default_factory=list)
     # Georeference of the project origin (the Z=0 door threshold), CH1903+/LV95.
     # Stored only (Title block dialog + TOML) -- never printed on the page.
@@ -239,19 +254,6 @@ class Project:
     @property
     def cloud_names(self) -> list[str]:
         return [c.name for c in self.clouds]
-
-    def effective_clean(self, cd: "CloudDef") -> bool:
-        """Whether cleaning (cloud_clean.py) should apply to this cloud:
-        the cloud's own override if set, else its group's default, else off.
-        A standalone cloud (cd.group is None) is always False unless it
-        carries an explicit per-cloud override of its own."""
-        if cd.clean is not None:
-            return cd.clean
-        if cd.group:
-            grp = next((g for g in self.cloud_groups if g.name == cd.group), None)
-            if grp is not None:
-                return grp.clean
-        return False
 
 
 def compute_drawing_numbers(proj: "Project") -> dict[str, dict[str, int]]:
@@ -462,6 +464,19 @@ def load_project(toml_path: Path) -> Project:
             drawing_number=(int(s["drawing_number"]) if "drawing_number" in s else None),
         )
 
+    def parse_plan_region(r: dict, plan_name: str) -> PlanRegionDef:
+        if r["z_bottom"] >= r["z_top"]:
+            raise ValueError(
+                f"Plan '{plan_name}' region '{r['name']}': z_bottom "
+                f"({r['z_bottom']}) must be less than z_top ({r['z_top']})"
+            )
+        return PlanRegionDef(
+            name=r["name"],
+            points=[list(r["points"][0]), list(r["points"][1])],
+            z_bottom=float(r["z_bottom"]),
+            z_top=float(r["z_top"]),
+        )
+
     def parse_plan(p: dict) -> PlanDef:
         if p["z_bottom"] >= p["z_top"]:
             raise ValueError(
@@ -480,14 +495,12 @@ def load_project(toml_path: Path) -> Project:
             cloud_point_sizes=parse_cloud_point_sizes(p, f"Plan '{p['name']}'"),
             include_layout=bool(p.get("include_layout", False)),
             drawing_number=(int(p["drawing_number"]) if "drawing_number" in p else None),
+            regions=[parse_plan_region(r, p["name"]) for r in p.get("regions", [])],
         )
 
-    # ── Cloud groups: named batches of clouds sharing a default `clean` toggle ─
+    # ── Cloud groups: named batches of clouds ──────────────────────────────────
     raw_groups = data.get("cloud_groups", [])
-    cloud_groups = [
-        CloudGroupDef(name=str(g["name"]), clean=bool(g.get("clean", False)))
-        for g in raw_groups
-    ]
+    cloud_groups = [CloudGroupDef(name=str(g["name"])) for g in raw_groups]
     group_names = [g.name for g in cloud_groups]
     if len(set(group_names)) != len(group_names):
         raise ValueError(f"Duplicate cloud group names: {group_names}. Group names must be unique.")
@@ -501,7 +514,6 @@ def load_project(toml_path: Path) -> Project:
                 name=str(c["name"]),
                 path=_resolve_cloud(c["path"], f"Cloud '{c.get('name')}'"),
                 group=c.get("group"),
-                clean=(bool(c["clean"]) if "clean" in c else None),
             )
             for c in raw_clouds
         ]
