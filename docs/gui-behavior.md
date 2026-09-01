@@ -1,0 +1,497 @@
+# GUI architecture (gui.py + canvas.py)
+
+## Layout
+
+```
+MainWindow:
+  MenuBar: File | Process
+  QSplitter(Horizontal):
+    Left: sidebar `side_split` — QSplitter(Vertical, min 320px, not collapsible),
+    three independently resizable bordered QGroupBox blocks:
+      "Clouds"     — QTreeWidget (ungrouped clouds + collapsible scan groups;
+                     see "Clouds panel" below) + [Add point cloud] + [Add scan group…]
+      "Sections"   — context buttons above tree ([+Plan][+Region][-] or
+                     [+Facade][+Section][-]), QTreeWidget (roots Plans,
+                     Facades, Sections; a plan's own regions nest under it)
+      "Parameters" — QScrollArea(_AutoStackedWidget — props forms)
+    Right: QTabWidget (tabs at bottom):
+      Tab 0 "Plans":              SideViewCanvas (XZ elevation X-ray)
+      Tab 1 "Facades & Sections": TopViewCanvas (XY top-down X-ray)
+  StatusBar
+```
+
+Sidebar stretch: `0` Clouds / `1` Sections / `1` Parameters
+(`setSizes([160, 340, 340])`). Both `_h_split` and `_side_split` get
+`setHandleWidth(10)` + hover-highlight stylesheet **set on each QSplitter
+directly, never on QMainWindow** — a stylesheet anywhere in the ancestor
+chain can push descendants onto the CSS paint path, which has quirks
+around `setPalette()` calls elsewhere in the app (e.g. the grey
+placeholder text on blank override fields).
+
+## Menus
+
+- **File**: New / Open / Save / Save As / Close Project / Open Cloud
+  (Ctrl+Shift+O) / Project settings… (Ctrl+I) / Quit.
+- **Edit**: Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z).
+- **Process**: Process all (Ctrl+R, `--jobs 0`) / Process selected
+  (Ctrl+Shift+R, sequential) / Regenerate Preview.
+- **Export**: Export DXF… / Export IFC… / Export FreeCAD Macro (Ctrl+E) /
+  Export Images… — see @exports.md.
+- **Window**: Show Log (Ctrl+L) / Project Information (non-modal, read-only
+  summary, refreshed on every open) / About.
+
+**Window title**: `"cloud2section"` unsaved, else `"cloud2section —
+<name>.toml"` (filename only, no path/dirty marker).
+
+## Undo/redo
+
+Snapshot-based on `self._state` (deep copies). Every mutation funnels
+through `_mark_dirty()`, restarting a 500ms settle timer; when it fires,
+`_commit_undo_state()` pushes the previous state if changed (collapses an
+edit burst into one undo step). Stack capped at 50; resets on open/new.
+
+## Props panel formatting
+
+`_PropsBase` gives every row a fixed-width left-aligned label; widest
+label across all three props widgets sets the shared width
+(`_finalize_labels_shared`, once). Spin boxes: 2dp except pixel size
+(cell_size, 3dp). `QLocale` forced to `.` decimal separator. Override
+spins have an inline "✕" clear button (→ blank = project default).
+
+`_AutoStackedWidget` sizes to `currentWidget()`, not max-size-over-pages.
+
+Per-section override fields "Slab depth"/"Depth layers"/"Pixel size" were
+removed — legacy `slab_depth` migrates into `w_back`; `n_voxel_layers`
+always project default (64); `cell_size` is project default for xray, CLI
+auto-coarsens for surface.
+
+Fields by type:
+- **Facades**: Render mode only.
+- **Sections**: Depth in front (`w_front`), Depth behind (`w_back`),
+  Render mode, **Point size cut** (`cut_point_size`) — blank = default 1,
+  explicit `0` disables the cut-line overlay entirely (`_OptSpinInt`
+  treats 0 as real, distinct from blank).
+- **All three**: "Include layout" checkbox (`include_layout`). Newly drawn
+  elements start checked (schema default stays `False`).
+
+Render mode combo lists only `xray`/`surface`, no blank row — always shows
+the mode that will actually render.
+
+**Grey default-value placeholder**: a blank unfocused override field shows
+the effective default in grey via a swapped `QPalette`; clicking blanks it
+for typing. Arrow keys on a blank field seed from the shown default.
+`_OptSpinInt`'s blank sentinel is `minimum - 1` (not hardcoded 0), so
+`minimum` itself stays a legitimate value — lets `cut_point_size` use
+`minimum=0`. Step behavior: `3→2→1→0→0→…`, blank→0 on first down press.
+
+**Clouds panel**: 2-column QTreeWidget (name · point count millions); see
+"Clouds panel" below for the full tree/menu behavior.
+
+**Cell size / transparent PNG / dark background PNG / create tiles for
+PNG**: moved to Project settings > Settings tab (see @print-pages.md and
+@xray-algorithm.md). Cell size combo (`CELL_SIZE_OPTIONS_MM = (2,3,4,5)`)
+displays the **closest** preset but does **not** sync that value back to
+`_pending` on refresh — the one exception among this dialog's fields, so
+opening the dialog never silently coerces a legacy/hand-edited non-preset
+value.
+
+**Re-linking a missing cloud**: red row; right-click → Re-link… (see
+"Clouds panel" below). `_ensure_clouds_present()` prompts before any
+cloud read; aborts if declined or any remain missing.
+
+**Portable cloud paths**: stored relative to the TOML folder
+(`os.path.relpath`); falls back to absolute only with no TOML yet or no
+relative path exists (different Windows drive). Save As re-relativises.
+
+**Drag-and-drop**: a `.toml` anywhere on the window opens it (unsaved
+prompt first); `.las`/`.laz`/`.e57` files add as point clouds (one preview
+regen for the whole drop). A `.toml` in the same drop wins over cloud
+files. `_CloudCanvas` opts out of drops (`setAcceptDrops(False)` on
+view+viewport) — QGraphicsView accepts drops by default and its scene
+swallows drag events otherwise.
+
+**Window geometry** persisted via `QSettings`; 1400×860 on first run.
+
+## Canvas items
+
+**`FacadeItem`** (TopViewCanvas):
+- `sec_type="facade"`: line + direction triangle + P1/P2 handles.
+- `sec_type="section"`: rectangle with fill + all 4 handles (P1, P2,
+  front, back).
+- Body drag translates P1+P2 together; direction triangle click reverses
+  P1/P2 (flips n_hat).
+- **`FacadeItem._uvn` = `u_hat × ẑ` = `(uy, -ux)` MUST match the outward
+  camera side (+w) the CLI renders** (see @xray-algorithm.md's sign
+  convention) — this has regressed once already (using the CCW normal for
+  the rectangle mirrored the whole display vs. what actually renders); do
+  not flip `n` again. The drawn triangle **icon** points at `-n` (into the
+  cut/viewing direction) — a pure display rotation local to the drawing
+  block only, no effect on geometry/handles.
+- Default render_mode: surface for facades, xray for sections. New
+  sections default `w_back=1.0` m so the back handle is reachable.
+
+**Shift+snap** (draw mode): constrains a facade/section line to
+horizontal/vertical (larger delta wins). **Shift+lock on resize**: holding
+Shift while dragging an endpoint handle keeps the line's current angle
+(only length changes) — different from drawing's 90° snap.
+
+**Delete key**: deletes all selected sections with confirmation.
+
+**`PlanBandItem`** (SideViewCanvas): horizontal band, top/bottom handles.
+A plan's own band spans the full canvas width; a plan REGION's band
+(`x_range`/`is_region` params, purple instead of green) is restricted to
+its rectangle's world-X extent and read-only in X from this side — only
+its top/bottom (Z) is editable here, matching its `PlanRegionItem`'s width
+in the top view (see "Plan regions" below).
+
+**`PlanRegionItem`** (TopViewCanvas): axis-aligned rectangle, 2
+opposite-corner handles + body drag — deliberately simpler than
+`FacadeItem`'s rectangle (no rotation, no direction triangle, since a
+region isn't tied to any line). Only shown while its OWNING plan is the
+active tree selection (see "Plan regions" below).
+
+## Clouds panel
+
+QTreeWidget: ungrouped clouds as flat top-level leaves; a
+`[[cloud_groups]]` member collapses into one collapsible top-level group
+item (folds/expands like the Sections tree's category roots).
+"Add scan group…" button beside the ordinary "+" reuses the multi-select
+file dialog, then prompts for a group name (suggested from common
+filename prefix). **Typing an EXISTING group's exact name grows that
+group instead of creating a duplicate** (`_add_cloud_group`) — lets a
+group build up incrementally across imports. A cloud whose `group`
+dangles (references a group that no longer exists) degrades to flat
+treatment rather than crashing.
+
+Double-click a group renames it. Members populate **lazily on first
+expand** (`_on_cloud_tree_expanded`/`_cloud_group_populated`) —
+`_cloud_expanded_groups` remembers which groups were open across a
+rebuild, so toggling something elsewhere doesn't re-collapse a group the
+user had open; a freshly created/grown group is auto-added to it.
+
+**Point counts are fetched by a background `_PointCountWorker`, never
+synchronously on the GUI thread.** A cache miss shows "…" and queues the
+path; the worker resolves a whole batch of pending paths off-thread, then
+`_refresh_cloud_point_count_labels()` updates just the affected tree rows'
+text **in place** (not a full `_rebuild_cloud_panel()`) so a background
+resolve can never yank a selection out from under a user mid-action. This
+replaced a synchronous per-file-header-read design that froze the app for
+several seconds the moment a freshly-created ~300-station group
+auto-expanded (the auto-expand defeated the lazy-population guard that
+was supposed to prevent exactly this) — a real reported bug. The worker
+writes a cache entry (possibly `None`, for a header read that failed) for
+EVERY path it's given, so a failed path is never silently re-queried
+forever. Cooperative-cancel on shutdown, same reasoning as `CloudLoader`
+(see "Preview cache" below).
+
+**Right-click ANY selection** (single cloud, single group — applies to
+every member, or a Ctrl/Shift multi-select) → `QMenu`: **Re-link…**,
+**Remove**. Right-clicking outside the current selection selects that row
+first (`_on_cloud_tree_context_menu`).
+- **Remove**: one confirmation covering the whole selection (groups
+  removed with members; a lone cloud selected inside a group removes just
+  that cloud).
+- **Re-link…**: a lone cloud gets the original one-to-one file picker. A
+  group/multi-selection expands to member cloud dicts and asks for the
+  new location of the FIRST one only; that file's parent folder is then
+  applied to every other selected scan by matching **its own existing
+  filename** — one dialog re-points an entire relocated scan-group
+  folder. A scan with no match in the new folder is left at its old path
+  and reported in a summary warning, never silently dropped.
+
+A group header's missing-file red highlight is a cheap `Path.exists()`
+stat over every member, computed **independent of whether the group has
+been expanded/populated** (existence checks are cheap even at ~300 files,
+unlike the point-count-worker's real file-header read).
+
+`_ensure_clouds_present`'s existing batch-confirm-then-relink flow (before
+any cloud read) is unaffected by any of this — it drives `_relink_cloud`
+directly, reused by the tree's single-cloud Re-link….
+
+## Plan regions
+
+A plan's regions (see CLAUDE.md's "Plan regions") are only materialised as
+canvas items — one `PlanRegionItem` per region in the top view, one
+narrower `PlanBandItem` per region in the side view — **while the OWNING
+plan is the active tree selection** (`_show_plan_regions`/
+`_hide_plan_regions`), regardless of which tab is currently focused; both
+representations stay in sync so switching tabs always shows the current
+selection. Avoids permanently cluttering the top view with rectangles
+from plans nobody is editing.
+
+**Selection is a parallel, NOT integrated, concept.** A region's tree/
+canvas selection key is `(plan_index, region_index)`, tracked as
+`self._selected_region` — deliberately separate from the generic
+`_selected_key` (`(sec_type, index)`) used for facade/section/plan, which
+stays pointed at the OWNING PLAN even while a region is selected (so
+"Process selected" etc. still target the plan, since a region has no
+render job of its own). This was a deliberate scope decision: integrating
+regions into `_selected_key` would have meant teaching ~12 existing call
+sites (`items = self._state.get(sec_type + "s", [])`-shaped code) a
+tuple-shaped index; keeping it parallel meant only `_select_item` itself
+needed a small hook (show/hide regions on plan select) instead of a
+wider retrofit.
+
+Selecting a region switches the props stack to a small
+`PlanRegionPropsWidget` (Name/Floor Z/Ceiling Z only — render mode/
+clouds/point size are inherited from the parent plan, no fields for them)
+and highlights that region's own canvas items, leaving the plan's own
+band unselected.
+
+**"+ Region" button** (next to "+ Plan", enabled only when a plan or
+region is selected) calls `_start_draw("region")` — same dispatch as
+facade/section drawing, which already switches to the top view for any
+mode other than `"plan"`, so no special-casing was needed there. Drawing
+emits `region_draw_requested(p1, p2)`; the new region defaults to the
+parent plan's own Z range (a visual no-op until its side-view handles are
+dragged to diverge).
+
+**Region tree rows have `ItemIsDragEnabled` stripped** — `_SectionTree`'s
+drop handler assumes an int index; a region's index is a `(plan, region)`
+tuple, and reorder arithmetic on it would raise `TypeError`. Reordering
+regions within a plan isn't supported; the fix is "never start a drag
+from a region row," not "teach the reorder code tuple indices."
+
+## Middle-mouse pan / Shift+left pan
+
+`_CloudCanvas` manually tracks pan state, adjusts scroll bars directly on
+middle-press/move/release — does NOT use Qt's `ScrollHandDrag` (left-button
+only). **Shift+left-click also pans**, gated to when the click lands on
+empty canvas or the background image (`itemAt(pos) in (None, self._bg_item)`)
+and `not self._draw_mode` — an interactive item under the cursor keeps
+Shift for its own meaning (draw axis-snap, handle angle-lock). Shares
+`_pan_last` state; release triggers on either MiddleButton or LeftButton
+while `_pan_last is not None`.
+
+## Progress dialog
+
+`ProgressDialog` — shown for CLI generation (Process all/selected): status
+label, indeterminate progress bar, Cancel (confirms before emitting
+`cancel_requested`). Process blocks via `_set_generating`, so this is
+modal in effect. **Cloud preview loading does NOT use it** (see "Preview
+loading" below) — a popup, even non-modal, still sat in front of
+everything and could steal focus.
+
+## Freeze during generate
+
+`_set_generating(True/False)` disables tabs, props form, tree, add
+buttons.
+
+## Generate mechanism
+
+`_run_generate()` spawns `sys.executable -m cloud2section run <toml>` via
+`QProcess`. **Do not** guess the console-script path from
+`sys.executable.parent` — wrong under Flatpak. `errorOccurred` is
+connected so a `FailedToStart` launch failure can't silently hang the
+modal progress dialog forever.
+
+## Preview cache (top/side X-ray)
+
+Cached in the sections folder (`preview_top.png`, `preview_side.png`,
+`preview_meta.json` with the ordered cloud-path list + bounds), so
+reopening a project never re-reads multi-GB clouds. Keyed to the ordered
+cloud-path list, compared as resolved files (not raw strings) — so the
+same project opened from a different sync root, or after
+absolute→relative path migration, still hits the cache.
+
+Flows: adding the first cloud renders+caches the merged preview; Open
+Project loads the cached preview with no cloud read ("no preview — click
+Regenerate" if missing); Regenerate preview button re-reads on demand.
+
+**Preview loading is non-modal** — never calls `_set_generating`, so
+drawing/editing/the tree (including Project settings…) stay usable during
+a multi-GB cloud read. Guards against a second overlapping load.
+
+**Preview-load progress shows ONLY in the status bar, not a popup dialog.**
+`_load_progress_bar`/`_load_cancel_btn` are permanent status-bar widgets,
+shown by `_start_cloud_load`, hidden by every completion path.
+`_on_load_progress` folds the percentage into the status message text.
+`_load_cancel_btn` reuses the confirm-then-cancel UX
+(`_on_load_cancel_clicked` → `QMessageBox.question` → `_cancel_load`).
+`ProgressDialog` is never touched anywhere in the cloud-loading flow.
+
+**`CloudLoader` streams per-file, never resident-loads the whole project**
+— reads each file only ONCE per pass (2 reads/file for both views
+combined, via `render_top_and_side_streaming`, not 4). Two-pass shape: a
+bounds pass (exact running min/max of depth axis + capped evenly-strided
+reservoir sample of in-plane axes) and an accumulation pass (chunked
+voxel-id-encode + `np.unique` dedup per file, merged periodically) —
+never holds more than one file's points resident. Dedup on voxel ids
+(bounded by grid size, not point count) — exact, not a per-file
+approximation. Verified bit-identical against the whole-array
+`render_top_view`/`render_side_view` when no file needs subsampling
+(`tests/test_projection.py`).
+
+**Cancelling a load is cooperative, NEVER `QThread.terminate()`.** The
+loader checks `isInterruptionRequested()` once per file (piggybacked on
+the existing per-file progress callback), so it stops on its own within
+roughly one file's read+process time; `_cancel_load()` requests
+interruption and detaches immediately without blocking. **Do not go back
+to `terminate()+wait()`** — forcibly killing a thread mid numpy/pye57 C
+call is unsafe: the interpreter can lose track of a lock (the GIL itself,
+or a heap allocator lock) that thread happened to be holding, hanging the
+whole process forever, not just this thread, until force-quit; a harsher
+case can instead corrupt interpreter state and crash later on an unrelated
+repaint. This was a real reported bug ("interrupting an in-flight 350-scan
+load freezes the app and it never recovers"), traced to exactly this
+pattern. Every `ready`/`error`/`progress` signal handler checks the
+emitting loader is still `self._loader` (identity, not just existence) —
+a detached/cancelled loader can still emit one more signal before its next
+checkpoint actually stops it, and a stale signal must never stomp state a
+newer load already established. Shutdown (`_bg_shutdown`, project close/
+open/new/app quit) additionally does a short *bounded* `wait(2000)` after
+requesting interruption — unlike the interactive-cancel path, something
+real (the window) is about to be torn down underneath a still-running
+QThread there, which is its own crash risk independent of the above.
+
+**Known trade-off, accepted**: every file is read TWICE regardless of
+project size (once per pass) — slower first preview for a typical small
+project, to fix an OOM/wall-clock problem that only bites at ~300 files.
+Grid-bounds outlier trimming is reservoir-sampled, not exact. Both
+accepted since this is only ever the interactive preview, never the final
+exported render (which still goes through the single-pass
+`generate_xray`/`_load_all_clouds` path — see @concurrency-memory.md for
+that path's own aggregate-memory ceiling). Future lever if the small-
+project slowdown matters: `_cloud_point_count` already sums file headers
+for free, could route a small project back to the old resident loader —
+not implemented (product tradeoff, not silently decided).
+
+## Draw-preview lifetime (crash fix)
+
+The interactive draw preview reuses a single persistent `QGraphicsItem`
+updated via `setLine()`/`setRect()` per mouse-move, instead of remove+add
+churn (the old churn freed items still referenced by a pending
+`paintEvent`, causing a use-after-free segfault on a large/slow scene).
+`mouseReleaseEvent` tears the preview down *before* emitting the
+`*_draw_requested` signal.
+
+**Preview pixmap hardening (`canvas.pil_to_pixmap`)**: two defensive fixes
+from a crash report on a large scan-group project, neither fully confirmed
+as root cause (Qt/PyQt6 ship no debug symbols for the crashing frames) but
+both cheap and well-justified regardless:
+- `QImage(data, w, h, stride, fmt)` is immediately `.copy()`'d — the
+  standard defensive pattern for this constructor (Qt's own documented
+  caveat: the raw buffer must outlive the QImage *and any undetached copy
+  derived from it*); `QPixmap.fromImage()` right after should already force
+  an owning conversion, but forcing the copy explicitly removes the whole
+  class of risk for near-zero cost.
+- The pixmap actually uploaded to the compositor is capped at
+  `_MAX_PREVIEW_PX = 8000` px on its longest side (LANCZOS-downsampled if
+  the source preview image exceeds it), matching the same class of
+  GPU-texture ceiling this project already guards against for FreeCAD/QCAD
+  (see @exports.md's CAD tiling budgets) — the live preview canvas had no
+  equivalent guard before. The background `QGraphicsPixmapItem` is then
+  `setScale()`'d back up to fill the ORIGINAL pixel footprint, so every
+  world↔scene coordinate mapping built from the un-downsampled size is
+  completely unaffected — only the actual texture fed to Qt shrinks.
+
+## Background render queue
+
+A few seconds after a facade/section/plan is drawn/edited, its PNG
+re-renders in the background so images stay (mostly) ready at export time.
+
+- **Enqueue**: every section-level change site calls `_bg_enqueue(name)` —
+  draw/edit, canvas geometry/plan changes, props changes, direction
+  reversal, rename (old name discarded); delete only discards. Identity =
+  the unique item `name`. `_mark_dirty` itself is NOT hooked (also fires
+  for cloud/project edits and undo restores) — undo/redo is an accepted
+  gap; export staleness check still catches missing names.
+- **Rename is metadata-only when possible** — `_rename_item` tries
+  `_try_rename_metadata_only` first (renames the PNG on disk, patches
+  `name`/`filepath` in sections.json + the sticky layout column key — see
+  @exports.md); falls back to discard+enqueue re-render otherwise.
+- **On-load staleness check**: `_load_file` enqueues every name in
+  `_stale_export_names()`. Compares geometry too (`_geometry_matches`) at
+  **1e-4 m (0.1mm) tolerance, deliberately not tighter** — renders read
+  geometry from the TOML (4-decimal precision), while a fresh in-memory
+  canvas element keeps full float precision (up to 5e-5 apart); a tighter
+  tolerance made every freshly-drawn element permanently "stale."
+- **Debounce + batch**: `_bg_timer` (single-shot, 3000ms) fires
+  `_bg_maybe_start`, batching all dirty names into one `run <shadow>
+  --no-macro --only n1 --only n2 …` QProcess. Status bar shows the batch,
+  then a per-job marker parsed from the CLI's flushed `▸ rendering <name>
+  …` output.
+- **Shadow TOML**: `.{stem}.autogen.toml` next to the real TOML (same
+  folder → relative paths resolve identically); user's file only written
+  on explicit save. `--no-macro` skips macro generation. Deleted on
+  shutdown, gitignored.
+- **Guards** (skip silently, dirty survives): unsaved project, CloudLoader
+  running, foreground run/export/batch in progress, no clouds/missing
+  cloud files, no valid names. **Transient guards self-heal**: skipping on
+  a still-running loader/foreground/export/batch re-arms `_bg_timer`, and
+  every completion handler also kicks `_bg_maybe_start` directly.
+  Persistent guards (no TOML/no clouds) don't re-arm; retry on next
+  enqueue/save.
+- **Failure**: nonzero exit or FailedToStart moves inflight names to
+  `_bg_failed` (status bar points at the Log; no auto-retry) until edited
+  again.
+- **Coexistence**: UI stays live during background rendering. Foreground
+  Process run cancels+requeues the background batch first;
+  `_on_proc_done` clears dirty/failed for names the run covered, resumes
+  the queue. **`_run_launch_dirty` snapshot**: `_run_generate` snapshots
+  `self._run_launch_dirty = set(self._bg_dirty)` right after save;
+  `_on_proc_done` intersects that snapshot with the run's covered names
+  before clearing — a mid-run edit to a name outside the snapshot stays
+  dirty (fixes a real bug: a point-size change during "Process all" not
+  triggering a re-render).
+- **Outdated PNGs are deleted, not orphaned**: `cli._cleanup_replaced_pngs`
+  (every `run`, before the new sections.json is written) deletes files
+  the previous sections.json referenced but the new list doesn't, plus
+  tile sidecars. `gui._drop_render_metadata` removes entry+PNG+sidecars
+  immediately on element delete/rename-fallback (skips mid-batch/run — CLI
+  cleanup catches those after). Metadata-only rename/renumber paths delete
+  old-stem CAD sidecars after renaming the base PNG. Files never
+  referenced by any sections.json (pre-existing leftovers) are untouched.
+- **Foreground Process also skips the macro** (`--no-macro`, same as
+  background) — the `.FCMacro` is only (re)written by explicit Export →
+  Export FreeCAD Macro or bare CLI `run` without `--no-macro`.
+- **Quit confirmation while rendering**: `closeEvent` asks before the
+  usual unsaved-changes prompt whenever a foreground/background subprocess
+  is running.
+- **Cancel kills the whole process GROUP**, not just the direct child.
+  `--jobs 0` forks a `ProcessPoolExecutor` of real OS children of the
+  spawned CLI process (not of the GUI); a plain `QProcess.kill()` only
+  SIGKILLs the direct child (a QProcess-spawned child shares the GUI's own
+  process group by default, so `os.killpg()` on it would kill the GUI
+  too) — an already-forked worker was simply orphaned and kept rendering
+  after Cancel. Fix: `gui._spawn_env()` sets
+  `CLOUD2SECTION_GUI_SUBPROCESS=1` on every GUI-spawned subprocess;
+  `__main__.py` calls `os.setsid()` when that var is set, making the
+  process (and its later forks) leader of a new process group;
+  `gui._kill_process_tree(proc)` then `os.killpg(pid, SIGKILL)`s the whole
+  group. A plain terminal `python -m cloud2section run` never sets the
+  var, so interactive Ctrl+C is unaffected.
+
+## Reordering elements
+
+Sections tree supports drag-drop reorder **within a category**
+(cross-category drops rejected). A drop moves the state list, rebuilds
+canvas+tree, marks dirty; re-running `run` emits sections.json/macro in
+the new order. **Caveat**: the macro is idempotent by object name, so
+re-running does NOT reorder objects already in an open FreeCAD document —
+new order only appears in a fresh document.
+
+## Multi-select and right-panel polish
+
+`_SectionTree` selection mode is `ExtendedSelection` (Ctrl/Shift-click
+across categories; drag-drop reorder still refuses cross-category moves).
+
+**Parameters editable only for exactly one selected item** — structural:
+0 or 2+ selected switches props panel to a placeholder page rather than
+disabling fields. `_on_tree_selection_changed` reads via
+`itemSelectionChanged`, not `currentItemChanged` (wrong target while
+ctrl-click-extending).
+
+`_delete_selected_items` deletes every tree-selected item across
+categories, applying deletions within one category in descending index
+order (captured once before any pops).
+
+No in-panel "Generate" button — background queue + on-load staleness
+check converge automatically; manual generation is Process menu
+(Ctrl+R / Ctrl+Shift+R).
+
+## File dialogs
+
+`main()` sets `QT_QPA_PLATFORMTHEME=xdgdesktopportal` before
+`QApplication` so file dialogs use the modern GNOME (GTK4) chooser. Save
+dialogs auto-append `.toml`. Last-used folder remembered via `QSettings`.

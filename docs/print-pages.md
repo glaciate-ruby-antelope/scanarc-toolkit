@@ -1,0 +1,299 @@
+# Print pages (TechDraw), georeference, drawing numbering
+
+Every element (plan, facade, section) can get its own **TechDraw page**
+bound to an A3-landscape SVG title-block template with editable text
+fields filled in. Opt-in and fully backward compatible: a project without
+`page_template` gets byte-identical per-element macro output.
+
+## TOML fields
+
+All optional, under `[project]`: `page_template` (path, or sentinel
+`"<built-in>"`, whose presence turns page generation on at all),
+`project_code`, `project_title`, `building_name`, `project_street`,
+`project_town`, `owner_name`, `owner_address1/2`, `plan_type`, `drawn_by`,
+`drawn_date`, `scale` (`project.SCALE_OPTIONS`, default `"1:100"`).
+
+**Per-element `include_layout`** (bool, default `False`) is the separate
+opt-in gating whether *this* element gets a page — `page_template` alone
+isn't sufficient. Upgrading a project with `page_template` already set
+generates zero pages until each element's checkbox is ticked.
+
+## Built-in template
+
+`cloud2section/resources/ScanArc_Template_A3.svg`, packaged via
+`[tool.setuptools.package-data]`. `project.BUILTIN_TEMPLATE_SENTINEL =
+"<built-in>"`; `load_project` resolves it via `importlib.resources`
+instead of the TOML folder. GUI: "Use built-in" button next to Browse…
+(`_on_use_builtin_template`). **New GUI projects default `page_template`
+to the sentinel** — an element only needs "Include layout" checked;
+nothing further to configure. CLI `init` is unaffected (omits
+`page_template` entirely, unnumbered filenames) unless added by hand. The
+sentinel re-resolves fresh from the installed cloud2section version, so it
+needs no per-machine path remap entry.
+
+`project_title`/`building_name` are deliberately independent of
+`proj.name` (the file-facing identifier — TOML base name, macro filename,
+Arch Building label).
+
+## GUI: ProjectSettingsDialog
+
+**File → Project settings…** (Ctrl+I). `QLineEdit` fields stage on
+`editingFinished`; combos on `currentTextChanged`; date on `dateChanged`.
+Edits are staged into `self._pending` (reset by `refresh()`); Save merges
+into main state, Cancel (or any other close) discards. Tabs: **Project**,
+**Owner**, **Site** (georeference, below), **Drawing** (drawn
+by/date/type/scale/template), **Settings** (Cell size, transparent/dark
+background PNG, Create tiles for PNG — see @xray-algorithm.md and
+@exports.md; `_on_save` enqueues background re-render only when
+cell_size/transparent/dark actually changed, `tile_big_png` never does).
+
+**Smart paste on Site tab**: E/N/elevation `QLineEdit`s have no Qt
+validator — `_on_origin_changed` parses via `_parse_lv95_coords`/
+`_parse_meters`. Pasting an `"E N"` pair or `"E N altitude"` triple into
+ANY of the three fields fills every field the paste carries (apostrophe
+thousands-separators stripped; numbers assigned by LV95 magnitude, E ≈
+2.4–2.9M vs N ≈ 1.0–1.4M). Elevation accepts a trailing unit (`"593.4m"`).
+
+## SVG template fields (`freecad:editable`)
+
+Twelve `<text>` elements carry `freecad:editable="FieldName"` (matched
+against `TechDraw::DrawSVGTemplate.EditableTexts`):
+
+| Template text | editable name | Source |
+|---|---|---|
+| Project name | `ProjectName` | `proj.project_title` |
+| Project Street/Town | `ProjectStreet`/`ProjectTown` | `proj.project_street/_town` |
+| Bauherr name/address×2 | `OwnerName`/`OwnerAddress1/2` | owner fields |
+| Building name | `BuildingName` | `proj.building_name` |
+| Plan name (big) | `PlanName` | the element's own name (never the number) |
+| Gebäudeaufnahme caption | `PlanType` | `proj.plan_type` |
+| Gezeichnet von… | `DrawnInfo` | `f"Gezeichnet von {drawn_by} {drawn_date}"` |
+| Masstab | `Scale` | `proj.scale` |
+| Plan Nr. | `PlanNr` | `f"{project_code} {number} {name} A3 {scale}"` |
+
+`freecad:autofill` deliberately not used — texts are set directly and
+deterministically since the macro runs unattended. PaperSize is hardcoded
+`"A3"` (template only ships at A3).
+
+**Scale is user-selectable**, not estimated (an earlier `_suggest_scale`
+size-estimate was removed — real print scale is only known once the
+DraftView exists). `_scale_denominator(proj.scale)` parses `"1:N"` and
+drives both the `Scale` EditableText and the DraftView's numeric `Scale`.
+
+## Per-page SVG template variants (north sign + scale bars)
+
+`TechDraw::DrawSVGTemplate` can only substitute `EditableTexts`, not
+show/hide/rotate groups — so `template_svg.derive_page_templates()`
+derives two project-specific sidecar SVGs (`<stem>_plan.svg` /
+`<stem>_elev.svg`) into the sections folder; each page references the
+variant matching its kind. Source template is never modified.
+
+- **North sign** (`id="NorthSign"`): kept only on the plan variant,
+  rotated by `north_deg` about the needle-wires bbox centre (SVG
+  `rotate()` is clockwise on a y-down canvas = clockwise on paper, so
+  `north_deg` is used directly). `_elev` variant removes the group.
+- **Scale bar** (`Block_Scale_bar_50`/`_100`): on both variants, only the
+  bar matching `proj.scale` survives.
+- A missing/unparseable template passes the original path through
+  unchanged + a warning; a template missing one of the three ids degrades
+  gracefully (that manipulation skipped, warning).
+
+## Pages live in a shared "Layout" group
+
+Every element's `<name> Page` (+ Template + DraftView) files into one
+shared `Layout` group directly under `Building` — **not** inside any
+Level; only `<name> To print` (user's own traced content) stays inside
+the Level. `Layout`'s `_nest` call is deferred to the very end of
+`render_macro` so it always lands at the bottom of `Building`'s children.
+Emitted only when `page_template` is set.
+
+## Per-element macro objects (page_template + include_layout)
+
+`<name> To print` group (label `"<number> to print"`, e.g. `"203 to
+print"`) — starts **empty**; the user drafts by hand into it. `<name>
+Page` (`TechDraw::DrawPage`) + `<name> Page Template`
+(`TechDraw::DrawSVGTemplate`) get-or-create, `EditableTexts` refreshed
+every run. **Page's `Label` = the composite `PlanNr` string** (with `":"`
+→ `"-"`, invalid in exported PDF filenames — only the scale segment
+contains one), so File → Export PDF suggests a sane name.
+
+`<name> DraftView` (`TechDraw::DrawViewDraft`): `Source=<name> To print`
+as a **single `App::PropertyLink`, NOT a list** (a list raises `TypeError`
+that a surrounding try/except can silently swallow — a real regression
+once left the view fully disconnected). `Scale=1/_scale_denominator(...)`.
+
+**`DrawViewDraft.X`/`.Y` are absolute page coordinates (origin =
+bottom-left, A3 landscape 420×297mm, centre = (210,148.5)), and MUST be
+set AFTER `page.addView(view)`** — `addView` re-centres a freshly-added
+view as TechDraw's default auto-placement, overwriting any earlier
+assignment. Current values: `X=180.0` (3cm left of centre, clears the
+title block), `Y=150.0`.
+
+## DraftView print formatting
+
+`_upsert_draft_view` sets, in its **own** try/except (separate from the
+Source/Scale/addView block, so a property glitch here can't skip that
+essential wiring):
+
+- **`LineWidth`**: `0.05` mm at `"1:100"`, `0.1` mm at `"1:50"`
+  (`_DRAFT_LINE_WIDTH_BY_SCALE`, falls back to 1:100 value).
+- **`FontSize`**: fixed `7.06` (`_DRAFT_FONT_SIZE`). DrawViewDraft prints
+  Draft texts at `FontSize/2` mm on paper → 3.53mm = 10pt. Governs
+  **every** Draft text in the view uniformly (each text's own
+  `ViewObject.FontSize` is ignored on the page — only `FontName`/
+  `Justification` are read).
+- **`LineSpacing`**: `4.20` (`_DRAFT_LINE_SPACING`), baseline-to-baseline
+  mm on paper, scale-independent — the ONLY spacing knob that reaches the
+  page (Draft prefs' line-spacing factor and each text's own
+  `ViewObject.LineSpacing` are both ignored by DrawViewDraft).
+
+## Section-line markers on floor plans
+
+A plan's "To print" group also gets, for **every section** in the project
+(facades excluded — a facade doesn't cut through a plan), a 1m tick mark
+at each end of that element's P1→P2 pick. When the element's name matches
+`"... A - A"` style (`_SECTION_LETTER_RE`), that letter is tagged via a
+`Draft::Text` just beyond each tick's outer end.
+
+**Sections are auto-named `"A - A"`, `"B - B"`, ... (GUI-only)** —
+`MainWindow._relabel_sections_metadata_only()` keeps every section's
+`name` in spreadsheet-column-letter form matching its position in the
+project's `sections` list, metadata-only (no re-render), running as a
+first step of `_renumber_metadata_only` (reorder, delete, include_layout
+toggle, project load, run-completion call sites). A freshly drawn section
+is born with the next letter in sequence. Reordering a section in the tree
+is how you change its letter — double-clicking a section shows a
+status-bar hint instead of the rename dialog (facades/plans keep
+free-form rename).
+
+Geometry (`_section_marker_lines`, precomputed to literal mm): P1 tick
+runs P1→P2 direction by `_SECTION_TICK_LEN_MM=1000`; P2 tick runs P2→P1 by
+the same length. Letter tag offset `_SECTION_TAG_PERP_MM=160` toward the
+facing side + `_SECTION_TAG_INWARD_MM=170` pulled back along the tick.
+Placement compensations (`_SECTION_TAG_HALFWIDTH_MM=185`,
+`_SECTION_TAG_DROP_MM=250`) keep the glyph on the offset side rather than
+growing back over the line, since `Draft::Text` grows left-to-right and
+upward from its baseline insertion point. **These constants are an
+empirical fit, not closed-form** — tuned against real corrected files;
+expect further nudging on new examples, adjust these knobs rather than
+adding new correction terms. No `Justification` override (left at
+default, matching the reference file).
+
+`Draft.make_text()`'s placement-point kwarg name isn't stable across
+FreeCAD versions — never pass a placement into the constructor; create
+with `Draft.make_text([text])` then set `.Placement` immediately after.
+
+Objects sit at `_Z_FLAT_MM + _Z_LINE_LIFT_MM` (same lift as Z0 line, drawn
+on top of the plan image). Ticks are `_upsert_line`; letter tag is
+`Draft::Text` via `Draft.make_text`, keyed by `_find_by_key_any` (same
+`C2SKey` idiom, since `Draft.make_text` can't take a controllable internal
+Name). `Draft::Text` specifically required — `TechDraw::DrawViewDraft` has
+dedicated scale-aware support for rendering Draft Text/Dimension objects
+as real vector text.
+
+Emitted only when `page_template` is set **and** that plan has
+`include_layout=True`; the section side has no independent gate.
+
+## Origin/altitude annotations
+
+Two `Draft::Text` annotations, formatted once in `project.
+origin_text_lines(proj)` / `project.z0_altitude_text(proj)` so macro and
+DXF outputs can't drift: next to each plan's north symbol (`E`/`N`/
+elevation, one line per set field), and above the Z0 Level line's left end
+(`+/- 0.00 = <elevation> m ü. M.`, only when `origin_elevation` set).
+Sized at HALF the section letter tags' em (`_ANNOTATION_FONT_MM=1.75`mm =
+5pt). In the macro they're `C2SKey`-keyed `Draft::Text` objects, on the
+`Datum` layer, deleted together with their source fields.
+`ScanArcExportDXF.FCMacro` appends `Z0Text` to every element's export
+(found by C2SKey); plan origin texts ride along as Level children.
+
+## Per-element opt-in and plan numbering
+
+Numbering: plans start at 100, facades at 200, sections at 300, assigned
+sequentially in **list order**, skipping any element with
+`include_layout=False` (which instead gets a shared **900+** shelf range —
+facade→section→plan order — so it still gets a distinct, stable filename
+number without polluting the 100/200/300 sequences or appearing on any
+Level label/`PlanNr`). `project.compute_drawing_numbers(proj)` computes
+**fresh on every call, never persisted** — reordering + re-running updates
+all numbers. Number becomes the Level's `Label` prefix and the second
+field of `PlanNr` — but never the `PlanName` EditableText (always the bare
+name).
+
+**Manual override**: `drawing_number = N` (TOML-only, no GUI widget) uses
+that number verbatim; `compute_drawing_numbers_from_lists` only advances
+the auto counter for elements left on auto — one override never shifts
+another element's number. No collision checking — the project author's
+responsibility, same as naming.
+
+In `cli.py`'s `run()`: `numbers = compute_drawing_numbers(proj) if
+proj.page_template else None`; `file_stem = f"{n} {name}"` when numbering
+is on. Recomputed fresh on every `run` (including `--only`).
+
+**Renaming preserves a numbered filename's prefix**
+(`_try_rename_metadata_only` swaps just the name portion). **Reordering
+auto-renumbers cached PNG filenames, metadata-only**
+(`gui._renumber_metadata_only()`, called from tree-reorder, include_layout
+toggle, and file-load self-heal) — renames each mismatched cached PNG,
+patches sections.json `filepath`, re-sorts the `images` array; zero
+re-rendering. Guards mirror the rename path (no-op mid-batch/run; an entry
+it can't fix is enqueued for normal re-render). Two backstops:
+`_stale_export_names` flags a mismatched number prefix; `cli.py`'s
+`_reconcile_numbered_filenames` does the same rename-and-patch on every
+`run --only` merge (pure-CLI + background batches).
+
+**Idempotent Level lookup uses `C2SKey`, not Label** — a renumber-triggered
+relabel with Label-matching would create a duplicate Level, orphaning
+traced content. `_find_by_label` adopts a pre-`C2SKey` document's objects
+in place on first encounter.
+
+## Metadata prefers existing BIM fields
+
+`_set_str_props(obj, values)` sets onto whatever property with that name
+already exists, only creating a custom `App::PropertyString` when nothing
+fits: **Site** gets the address on native fields (`Site.Address`,
+`Site.PostalCode`+`Site.City` via `_split_postal_city` — leading token
+treated as postal code only if it contains a digit). **Building** keeps
+`BuildingName` on its own native property; everything else becomes custom.
+**Write-only decoration, not a data source** — `EditableTexts` are always
+computed from `proj`/the element's name at generation time, never read
+back; editing these BIM properties by hand in FreeCAD does not propagate
+back (cloud2section remains the single source of truth).
+
+## Building label
+
+Arch **Building** `Label` = `proj.project_code` when set, else
+`layout.project` (the `proj.name`-derived string). `project_code` keeps
+the tree label short; not used in exported filenames.
+
+## Georeference: LV95 origin, elevation, north orientation
+
+Four optional `[project]` fields: `origin_e`/`origin_n` (CH1903+/LV95, m),
+`origin_elevation` (m ü. M.), `north_deg` (azimuth of true north, degrees
+**CLOCKWISE from project +Y** — careful: FreeCAD rotations and IFC
+conventions are CCW; every consumer derives its own sign from this
+definition). Recommended way to obtain `north_deg`: read a facade's
+project-coordinate azimuth, compare to its true azimuth on
+map.geo.admin.ch. **Stored only, never printed as text** on the title
+block.
+
+GUI: `ProjectSettingsDialog`'s Site tab — E/N/elevation blank-able
+`QLineEdit`s (blank = unset = key omitted), North a 0–360° spin box (only
+written when non-zero). See "Smart paste" above.
+
+Consumers, all reading the same four fields:
+- **Macro**: `Site.Elevation` (mm), `Site.Declination` (deg), and — when
+  both E/N set — `Site.Latitude`/`Site.Longitude` (WGS84, converted via
+  `project.lv95_to_wgs84`, shared swisstopo approximation) as guarded
+  lines emitted only when set (`proj=None` stays byte-identical to
+  goldens). `OriginE`/`OriginN` ride along as reference-only string props.
+- **IFC** (`ifc_export._georeference`, when any field set): `IfcMapConversion`
+  + `IfcProjectedCRS "EPSG:2056"` on the model context — E/N/height in map
+  **metres** (`Scale=0.001` converts file's local mm), `XAxisAbscissa/
+  Ordinate = (cos θ, sin θ)`, context `TrueNorth = (sin θ, cos θ)` (θ =
+  `north_deg`). `IfcSite.RefElevation` in project units (mm);
+  `RefLatitude/Longitude` from `lv95_to_wgs84`. Extra metre unit NOT added
+  to the project's unit assignment (length stays mm). Passes
+  `ifcopenshell.validate` clean.
+- **Plan-datum north symbol** — see "Datum objects" in @freecad-macro.md.
+- **Origin/altitude annotations** — see above.
