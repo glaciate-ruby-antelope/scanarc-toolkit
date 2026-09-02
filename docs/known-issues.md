@@ -19,9 +19,10 @@
   Still open: per-element absolute-height annotation on individual
   sections/facades (only the shared Z0 Level line and each plan's origin
   text carry it today).
-- Aggregate render-time memory: **solved for xray-mode facades/sections/
-  plans/plan-regions on E57 clouds** (`projection.generate_xray_streaming`,
-  wired into `cli.run()`'s per-job decision — see @concurrency-memory.md's
+- Aggregate render-time memory: **solved for xray- and surface-mode
+  facades/sections/plans/plan-regions on E57 clouds**
+  (`projection.generate_xray_streaming`/`generate_surface_streaming`, wired
+  into `cli.run()`'s per-job decision — see @concurrency-memory.md's
   "Streaming render" section). A job whose clouds would exceed available
   RAM streams them directly from disk in bounded chunks instead of going
   through the shared resident array `cli._load_all_clouds` builds for
@@ -29,26 +30,40 @@
   single pre-merged/"unified" E57 export (one scan, hundreds of millions of
   points — a real 944M-point, 28 GB single-scan file used to OOM the whole
   process) needs to be fully resident to render.
+  Corrected claim from this entry's earlier wording: surface mode's
+  per-pixel depth-buffer merge is NOT a materially different algorithm from
+  xray's voxel merge — `generate_surface` already does the needed
+  cross-chunk-shaped primitive for its per-cloud `point_size_overrides`
+  path (rasterize independently, then `take = depth_i > pix_depth`), just
+  across clouds instead of chunks. The real, narrower constraint is that
+  `_dilate_points` needs every point within `point_size` pixels present in
+  one call, so a streaming chunk can never be dilated on its own before
+  merging (would seam at chunk boundaries) — `generate_surface_streaming`
+  accumulates a RAW, undilated depth/rgb buffer across every chunk and
+  dilates exactly once, at the end. See its docstring for the invariant.
+  A known, accepted gap in the surface path: `_load_e57`'s data-level
+  "all-zero colour → scanner had no camera, drop colour" fallback isn't
+  replicated streaming-side — only a cheap header-level check
+  (`cli._e57_has_rgb`, does the schema declare `colorRed` at all) decides
+  the "no RGB, fall back to xray" branch, so a colour-schema-but-all-zero-
+  data E57 (rare) would render a black surface instead of falling back.
   Still open, deliberately out of scope for this fix:
-    - **`surface` render mode** — its depth-buffer rasterize needs one
-      global sort over the whole retained point set to resolve per-pixel
-      depth winners; a correct chunked version needs a cross-chunk
-      max-depth merge per pixel, a materially different algorithm change.
-      Its existing mitigation (10 GB/worker budgeting, see
-      @concurrency-memory.md) is unchanged.
     - **LAS/LAZ clouds** — `cli._load_las` still reads the whole file in
       one `laspy` call; there is no chunked LAS/LAZ reader yet (laspy does
       expose a native `chunk_iterator()` API — adding one, on the same
       `cli._stream_units`/`CloudUnitReader` "unit" abstraction the E57 path
       uses, is a smaller, separate follow-up).
-    - A job that can't stream (surface mode, or any LAS/LAZ cloud) and
-      still looks too big for RAM gets only a residual warning, same as
-      before this fix — `cli.run()` still loads and renders it the old way.
+    - A job that can't stream (any LAS/LAZ cloud) and still looks too big
+      for RAM gets only a residual warning, same as before this fix --
+      `cli.run()` still loads and renders it the old way. Non-streaming
+      surface-mode jobs also keep their existing, separate mitigation (10
+      GB/worker budgeting for `--jobs 0`, see @concurrency-memory.md) —
+      unrelated to and unchanged by this fix.
   The GUI's own top/side preview (`gui.CloudLoader` / `cli._stream_units` /
   `cli.CloudUnitReader`) already streamed a single huge scan the same way
   it streams a scan-group's many files, in bounded chunks, before this fix
   — that machinery (renamed from its preview-only names since it's now
-  shared) is what the full-resolution render path above reuses.
+  shared) is what the full-resolution render paths above reuse.
 - Plan regions (see CLAUDE.md's "Plan regions") only apply in xray mode —
   a surface-mode plan with regions renders with just the plan's global
   range plus a `[WARNING]`; extending `generate_surface`'s depth-buffer

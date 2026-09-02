@@ -293,7 +293,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.43.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.44.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 
@@ -305,8 +305,8 @@ only triggers on distribution.
 ## Known issues / future work
 
 See @docs/known-issues.md for the full list (open items: streaming render
-for `surface` mode and for LAS/LAZ clouds — xray-mode E57 clouds already
-stream, see @docs/concurrency-memory.md's "Streaming render" section;
-`--only` re-loads the full cloud with no bbox pre-filter; intensity channel
-unused as an alternative X-ray source; per-element absolute-height
-annotation).
+for LAS/LAZ clouds — xray- and surface-mode E57 clouds both already stream,
+see @docs/concurrency-memory.md's "Streaming render" section; `--only`
+re-loads the full cloud with no bbox pre-filter for a job that can't
+stream; intensity channel unused as an alternative X-ray source;
+per-element absolute-height annotation).

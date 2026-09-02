@@ -768,6 +768,26 @@ class TestRunStreamsWhenTooBigForRam:
         e57.close()
 
     @staticmethod
+    def _write_dense_e57_rgb(path, seed=0, n=20000):
+        """Same dense uniform box as `_write_dense_e57`, plus non-degenerate
+        colour fields -- for surface-mode streaming tests (`_e57_has_rgb`'s
+        header check needs `colorRed` present; real, varied colour data
+        avoids tripping the "camera-less scanner" all-zero heuristic on the
+        in-memory side)."""
+        import pye57
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(0.0, 10.0, n)
+        y = rng.uniform(0.0, 10.0, n)
+        z = rng.uniform(0.0, 3.0, n)
+        color = rng.integers(0, 256, n, dtype=np.uint8)
+        e57 = pye57.E57(str(path), mode="w")
+        e57.write_scan_raw({
+            "cartesianX": x, "cartesianY": y, "cartesianZ": z,
+            "colorRed": color, "colorGreen": color, "colorBlue": color,
+        })
+        e57.close()
+
+    @staticmethod
     def _write_las(path, seed=1, n=2000):
         import laspy
         rng = np.random.default_rng(seed)
@@ -907,5 +927,106 @@ class TestRunStreamsWhenTooBigForRam:
         assert "streaming (" not in res.output
         assert "[WARNING] p1:" in res.output and "non-E57 cloud" in res.output
         assert (tmp_path / "sections" / "p1.png").is_file()
+
+    def test_surface_e57_plan_streams_under_low_ram_and_matches_in_memory(
+        self, tmp_path, monkeypatch,
+    ):
+        """Surface mode is eligible to stream too (see `_job_can_stream`) --
+        mirrors the xray test above, but for `generate_surface_streaming`."""
+        import cloud2section.cli as cli
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        from PIL import Image
+
+        cloud_path = tmp_path / "scan.e57"
+        self._write_dense_e57_rgb(cloud_path)
+        toml = tmp_path / "T.toml"
+        toml.write_text(
+            '[project]\nname = "T House"\noutput_dir = "sections"\n\n'
+            '[[clouds]]\nname = "c1"\npath = "scan.e57"\n\n'
+            '[[plans]]\nname = "EG"\nz_bottom = 0.0\nz_top = 3.0\n'
+            'render_mode = "surface"\n',
+            encoding="utf-8",
+        )
+
+        res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro"])
+        assert res.exit_code == 0, res.output
+        meta_mem = json.loads((tmp_path / "sections" / "sections.json").read_text())["images"][0]
+        img_mem = Image.open(tmp_path / "sections" / "EG.png")
+        mode_mem = img_mem.mode
+        img_mem.close()
+
+        monkeypatch.setattr(cli, "_available_ram_gb", lambda: 1e-6)
+
+        def _boom(clouds):
+            raise AssertionError(
+                "_load_all_clouds must not be called when every selected "
+                "job streams"
+            )
+        monkeypatch.setattr(cli, "_load_all_clouds", _boom)
+
+        res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro"])
+        assert res.exit_code == 0, res.output
+        assert "streaming (" in res.output
+        meta_stream = json.loads((tmp_path / "sections" / "sections.json").read_text())["images"][0]
+        img_stream = Image.open(tmp_path / "sections" / "EG.png")
+        mode_stream = img_stream.mode
+        img_stream.close()
+
+        # Same bounds-approximation caveat as the xray test above (default
+        # clip_percentile, histogram vs percentile trim) -- can also shift
+        # auto_cell's effective grid size by a rounding pixel here, so this
+        # compares bounds/cell_size with tolerance rather than exact PNG
+        # dimensions.
+        assert meta_stream["cell_size"] == pytest.approx(meta_mem["cell_size"], rel=0.05)
+        for key in ("u_min_m", "u_max_m", "v_min_m", "v_max_m"):
+            assert meta_stream[key] == pytest.approx(meta_mem[key], abs=0.05)
+        assert mode_stream == mode_mem == "RGB"
+
+    def test_surface_streaming_routes_cloud_point_sizes_override(
+        self, tmp_path, monkeypatch,
+    ):
+        """Two E57 clouds, one facade with a `cloud_point_sizes` override on
+        one of them, forced to stream -- exercises `_stream_units_by_cloud`'s
+        job-local name->id routing end to end (a mismatch there would raise
+        a KeyError or silently apply the override to the wrong cloud)."""
+        import cloud2section.cli as cli
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+
+        e57_a = tmp_path / "a.e57"
+        e57_b = tmp_path / "b.e57"
+        self._write_dense_e57_rgb(e57_a, seed=1)
+        self._write_dense_e57_rgb(e57_b, seed=2)
+        toml = tmp_path / "T.toml"
+        toml.write_text(
+            '[project]\nname = "T House"\noutput_dir = "sections"\n\n'
+            '[[clouds]]\nname = "a"\npath = "a.e57"\n\n'
+            '[[clouds]]\nname = "b"\npath = "b.e57"\n\n'
+            '[[facades]]\nname = "f1"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n'
+            'render_mode = "surface"\n'
+            'cloud_point_sizes = { b = 6 }\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(cli, "_available_ram_gb", lambda: 1e-6)
+
+        res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro"])
+        assert res.exit_code == 0, res.output
+        assert "streaming (" in res.output
+        assert (tmp_path / "sections" / "f1.png").is_file()
+
+
+def test_stream_progress_echo_throttles_to_percent_changes(capsys):
+    from cloud2section.cli import _stream_progress_echo
+
+    cb = _stream_progress_echo("elem")
+    for done in range(0, 201, 1):   # 0..100% in half-percent steps
+        cb(done, 200)
+    out = capsys.readouterr().out
+    lines = [l for l in out.splitlines() if "elem: streaming" in l]
+    # 0..100 inclusive, one line per whole percent, not per call.
+    assert len(lines) == 101
+    assert lines[0] == "    elem: streaming 0%"
+    assert lines[-1] == "    elem: streaming 100%"
 
 

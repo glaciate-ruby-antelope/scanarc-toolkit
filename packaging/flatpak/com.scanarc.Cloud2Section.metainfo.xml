@@ -43,6 +43,15 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.44.0" date="2026-09-02">
+      <description>
+        <p>The streaming fix from the previous release now also covers
+           photo-textured "surface" mode renders (facades, sections, and
+           plans), not just the default X-ray mode — rendering a
+           too-large-for-memory point cloud in surface mode no longer
+           crashes either.</p>
+      </description>
+    </release>
     <release version="0.43.0" date="2026-09-02">
       <description>
         <p>Rendering a floor plan, facade, or section from a point cloud too

@@ -83,12 +83,12 @@ single-resident-set memory profile); only a disabled-cloud render pays a
 small subset-copy cost.
 
 **Aggregate render-time memory for a full ~300-station scan-group project
-is solved for xray-mode jobs on E57 clouds** via the streaming render path
-below — `_load_all_clouds` resident-loading every cloud as float64 XYZ
-(300 cropped stations at a plausible 10-20M points each is 3-6 **billion**
-points / 70+ GB, an order of magnitude past the documented tested ceiling
-of ~225M points / 32 GB) is simply never invoked for a job that streams.
-Surface mode and LAS/LAZ clouds still hit this ceiling — see
+is solved for xray- and surface-mode jobs on E57 clouds** via the streaming
+render path below — `_load_all_clouds` resident-loading every cloud as
+float64 XYZ (300 cropped stations at a plausible 10-20M points each is 3-6
+**billion** points / 70+ GB, an order of magnitude past the documented
+tested ceiling of ~225M points / 32 GB) is simply never invoked for a job
+that streams. LAS/LAZ clouds still hit this ceiling — see
 @known-issues.md's "Aggregate render-time memory" entry for what remains
 open.
 
@@ -98,9 +98,10 @@ open.
 job's own clouds would exceed available RAM (same header-only point-count
 estimate and `MemAvailable` check the old preflight warning used, just
 scoped to one job's clouds instead of the whole project). A job that's
-xray-mode with every cloud `.e57` (`cli._job_can_stream`) and looks too big
-renders via `projection.generate_xray_streaming` instead: it reads its
-clouds directly from disk, one bounded chunk at a time (`cli._stream_units`
+xray- or surface-mode with every cloud `.e57` (`cli._job_can_stream`) and
+looks too big renders via `projection.generate_xray_streaming`/
+`generate_surface_streaming` instead: it reads its clouds directly from
+disk, one bounded chunk at a time (`cli._stream_units`/`_stream_units_by_cloud`
 / `cli.CloudUnitReader` — the same unit/reader machinery `gui.CloudLoader`'s
 preview uses, generalized from preview-only names since it's now shared),
 and never holds more than one chunk's points resident. `_load_all_clouds`
@@ -146,10 +147,32 @@ accumulation logic (asserted bit-identical to `generate_xray`/
 approximation question above, which has its own dedicated, explicitly-
 toleranced test.
 
-Not yet streamed (see @known-issues.md): `surface` render mode (its
-depth-buffer rasterize needs one global sort over the whole retained point
-set — a correct chunked version needs a cross-chunk max-depth merge per
-pixel, a separate effort) and LAS/LAZ clouds (no chunked reader yet; laspy
-does expose a native `chunk_iterator()` API for a future follow-up). A job
-that can't stream and still looks too big for RAM gets only the old
-residual warning.
+**`generate_surface_streaming`** is the surface-mode sibling, same two-pass
+shape (exact-histogram bounds pass, then a chunked accumulate pass), and —
+unlike xray streaming — its accumulation is **exactly bit-identical** to
+the in-memory `generate_surface` (mod the same histogram-bounds
+approximation), not just equivalent in spirit. The reason: `generate_surface`
+already implements the primitive a chunked merge needs, for its per-cloud
+`point_size_overrides` branch (rasterize each cloud independently, then
+`take = depth_i > pix_depth`) — applying that across chunks instead of
+clouds is a straightforward extension, not a different algorithm (an
+earlier, incorrect version of this doc claimed otherwise). The one hard
+invariant, stated in the function's docstring: **never dilate inside the
+per-unit loop** — `_dilate_points` needs every point within `point_size`
+pixels of a pixel present in the same call, and a streaming chunk cuts
+through space arbitrarily, so dilating one chunk before merging would seam
+at chunk boundaries with no exception to catch it. Pass 2 instead
+accumulates a RAW (undilated) depth/rgb buffer per group (one combined
+buffer, or one per source cloud when `point_size_overrides` is given —
+mirroring `generate_surface`'s own three branches exactly, via a per-unit
+`unit_cloud_id` from `cli._stream_units_by_cloud`) and dilates exactly once,
+after the last unit. `tests/test_projection.py`'s
+`test_generate_surface_streaming_matches_in_memory_with_overrides`
+deliberately splits two source clouds into many small chunks over the same
+coverage area — the test that would catch a regression to per-chunk
+dilation.
+
+Not yet streamed (see @known-issues.md): LAS/LAZ clouds (no chunked reader
+yet; laspy does expose a native `chunk_iterator()` API for a future
+follow-up). A job that can't stream and still looks too big for RAM gets
+only the old residual warning.

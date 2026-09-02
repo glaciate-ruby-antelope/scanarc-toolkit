@@ -179,6 +179,32 @@ def _stream_point_masks(
     return slab_mask, w_min_eff, w_max_eff, cut_mask
 
 
+def _accumulate_cut_pixels(
+    cut_parts: list[np.ndarray],
+    u: np.ndarray,
+    v: np.ndarray,
+    cut_mask: np.ndarray | None,
+    u_min: float,
+    v_min: float,
+    cell_size: float,
+    n_cols: int,
+    n_rows: int,
+) -> None:
+    """Append this unit's deduped, row-flipped cut-band pixel ids to
+    `cut_parts` (in place) -- shared pass-2 step for a section's cut overlay
+    in both `generate_xray_streaming` and `generate_surface_streaming`, so
+    it isn't duplicated between them. No-op if `cut_mask` is `None`/empty."""
+    if cut_mask is None or not cut_mask.any():
+        return
+    u_cut = u[cut_mask]
+    v_cut = v[cut_mask]
+    col_c = np.clip(((u_cut - u_min) / cell_size).astype(np.int32), 0, n_cols - 1)
+    row_c = np.clip(((v_cut - v_min) / cell_size).astype(np.int32), 0, n_rows - 1)
+    row_flip = (n_rows - 1) - row_c
+    flat = row_flip.astype(np.int64) * n_cols + col_c.astype(np.int64)
+    cut_parts.append(np.unique(flat))
+
+
 def _connected_range(x: np.ndarray) -> tuple[float, float]:
     """Extent of the structure *connected* to the main point mass along one
     projected axis.
@@ -383,6 +409,31 @@ def _grid_bounds_from_hist(
     return _finalize_grid_bounds(u_min, u_max, v_min, v_max, cell_size, padding_m)
 
 
+def _auto_cell_size_from_stats(
+    n: int,
+    du: float,
+    dv: float,
+    base_cell: float,
+    target_pts_per_cell: float = 2.0,
+    max_cell: float = 0.10,
+) -> float:
+    """Shared formula behind `_auto_cell_size` (in-memory) and
+    `generate_surface_streaming` (pass-1 exact stats, no resident array):
+    size each pixel to hold ~``target_pts_per_cell`` points on average
+    (``cell ≈ sqrt(target · area / N)``), so a sparse photogrammetry roof
+    gets coarse pixels that the dilation step can connect into a solid
+    surface, while a dense facade stays fine. Clamped to
+    ``[base_cell, max_cell]`` — it only ever *coarsens* relative to the
+    configured ``base_cell``, so dense surfaces are never blurred below the
+    project default.
+    """
+    area = du * dv
+    if n < 2 or area <= 0.0:
+        return base_cell
+    spacing = np.sqrt(target_pts_per_cell * area / n)
+    return float(np.clip(spacing, base_cell, max_cell))
+
+
 def _auto_cell_size(
     u_f: np.ndarray,
     v_f: np.ndarray,
@@ -390,23 +441,13 @@ def _auto_cell_size(
     target_pts_per_cell: float = 2.0,
     max_cell: float = 0.10,
 ) -> float:
-    """Pick a pixel size from in-slab point density for surface renders.
-
-    Sizes each pixel to hold ~``target_pts_per_cell`` points on average
-    (``cell ≈ sqrt(target · area / N)``), so a sparse photogrammetry roof gets
-    coarse pixels that the dilation step can connect into a solid surface,
-    while a dense facade stays fine.  Clamped to ``[base_cell, max_cell]`` — it
-    only ever *coarsens* relative to the configured ``base_cell``, so dense
-    surfaces are never blurred below the project default.
-    """
-    n = len(u_f)
-    du = float(u_f.max() - u_f.min())
-    dv = float(v_f.max() - v_f.min())
-    area = du * dv
-    if n < 2 or area <= 0.0:
-        return base_cell
-    spacing = np.sqrt(target_pts_per_cell * area / n)
-    return float(np.clip(spacing, base_cell, max_cell))
+    """Pick a pixel size from in-slab point density for surface renders --
+    see `_auto_cell_size_from_stats` for the formula itself."""
+    du = float(u_f.max() - u_f.min()) if len(u_f) else 0.0
+    dv = float(v_f.max() - v_f.min()) if len(v_f) else 0.0
+    return _auto_cell_size_from_stats(
+        len(u_f), du, dv, base_cell, target_pts_per_cell, max_cell
+    )
 
 
 def _project_to_pixels(
@@ -877,15 +918,10 @@ def generate_xray_streaming(
         if regions:
             w_min_s = w_min_eff[slab_mask].astype(np.float32)
             w_max_s = w_max_eff[slab_mask].astype(np.float32)
-        if cut_mask is not None and cut_mask.any():
-            u_cut = u[cut_mask]
-            v_cut = v[cut_mask]
-            col_c = np.clip(((u_cut - u_min) / cell_size).astype(np.int32), 0, n_cols - 1)
-            row_c = np.clip(((v_cut - v_min) / cell_size).astype(np.int32), 0, n_rows - 1)
-            row_flip = (n_rows - 1) - row_c
-            flat = row_flip.astype(np.int64) * n_cols + col_c.astype(np.int64)
-            cut_parts.append(np.unique(flat))
-            del u_cut, v_cut, col_c, row_c, row_flip, flat
+        if cut_parts is not None:
+            _accumulate_cut_pixels(
+                cut_parts, u, v, cut_mask, u_min, v_min, cell_size, n_cols, n_rows,
+            )
         del u, v, w, slab_mask, cut_mask
 
         chunk = _chunk_pts()
@@ -1566,27 +1602,266 @@ def generate_surface(
         )
         pix_depth, pix_rgb = _dilate_points(pix_depth, pix_rgb, point_size)
 
+    img = _compose_surface_image(pix_depth, pix_rgb, transparent, dark_background)
+    return img, u_min, u_max, v_min, v_max, cell_size
+
+
+def _compose_surface_image(
+    pix_depth: np.ndarray,
+    pix_rgb: np.ndarray,
+    transparent: bool,
+    dark_background: bool,
+) -> Image.Image:
+    """Final compose + vertical flip shared by `generate_surface` and
+    `generate_surface_streaming`: paint the paper/transparent fallback where
+    `pix_depth` is still `-inf` (never hit by a point), then flip so row 0
+    is the top of the image (max v). See `generate_surface`'s docstring for
+    `transparent`/`dark_background` semantics."""
     has_point = pix_depth > -np.inf
 
     if transparent:
         # Alpha=0 where still empty instead of painting it white -- a hard
         # mask, same as the RGB compose below, just carried as opacity
-        # instead of baked into the color (see the docstring above).
+        # instead of baked into the color (see generate_surface's docstring).
         alpha = np.where(has_point, np.uint8(255), np.uint8(0))
         buf = np.dstack([pix_rgb, alpha])
         mode = "RGBA"
     else:
         # Compose: paper colour where still empty (no interior hole-fill,
-        # v0.18.0 -- a coverage gap now stays a visible pinhole; see the
-        # docstring above). White for light background, black for dark.
+        # v0.18.0 -- a coverage gap now stays a visible pinhole; see
+        # generate_surface's docstring). White for light background, black
+        # for dark.
         paper = np.uint8(0) if dark_background else np.uint8(255)
         buf = np.where(has_point[:, :, None], pix_rgb, paper)
         mode = "RGB"
 
     # Flip vertically: row 0 = top of image = max v
     img_data = np.flipud(buf)
-    img = Image.fromarray(img_data.astype(np.uint8), mode=mode)
-    return img, u_min, u_max, v_min, v_max, cell_size
+    return Image.fromarray(img_data.astype(np.uint8), mode=mode)
+
+
+def generate_surface_streaming(
+    load_xyz_fn,
+    load_xyzrgb_fn,
+    units: list,
+    unit_cloud_id: list[int],
+    origin: np.ndarray,
+    u_hat: np.ndarray,
+    v_hat: np.ndarray,
+    n_hat: np.ndarray,
+    cell_size: float,
+    w_min: float,
+    w_max: float,
+    point_size: int = 1,
+    padding_m: float = 0.0,
+    clip_percentile: float = 0.001,
+    auto_cell: bool = False,
+    point_size_overrides: dict[int, int] | None = None,
+    cut_half_width: float | None = None,
+    transparent: bool = False,
+    dark_background: bool = False,
+    progress_cb=None,
+) -> tuple[Image.Image, float, float, float, float, float, np.ndarray | None]:
+    """Full-resolution streaming equivalent of `generate_surface`, for a
+    cloud too large to hold resident in RAM. Two passes, like
+    `generate_xray_streaming` (see its docstring for the shared design:
+    exact histogram bounds, required verbatim `w_min`/`w_max`, real plane
+    `origin`, folded-in cut overlay) -- but unlike xray streaming, this is
+    exactly bit-identical to the in-memory `generate_surface` (mod the same
+    histogram-bounds approximation), not just equivalent in spirit, because
+    of one hard invariant:
+
+    **NEVER dilate inside the per-unit loop.** `_dilate_points` needs every
+    point within `point_size` pixels of a given pixel present in the SAME
+    call -- an E57 streaming chunk cuts through space arbitrarily, so
+    dilating one chunk's rasterized result before merging it with the next
+    would leave visible seams at chunk boundaries with no exception raised
+    to catch it. Instead, pass 2 accumulates a RAW (undilated) per-pixel
+    depth/rgb buffer across every unit via the same associative max-merge
+    `generate_surface`'s own per-cloud branch already uses
+    (`take = depth_i > pix_depth`) -- just applied across chunks instead of
+    across clouds -- and dilation happens exactly ONCE, after the last unit
+    has contributed.
+
+    `load_xyz_fn`/`load_xyzrgb_fn` are two loaders for the same `units`
+    (both `cli.CloudUnitReader` methods on one shared reader instance):
+    pass 1 uses the cheaper xyz-only `load_xyz_fn` (bounds/density don't
+    need colour), pass 2 uses `load_xyzrgb_fn`. `unit_cloud_id[i]` is the
+    job-local source-cloud id of `units[i]` (see
+    `cli._stream_units_by_cloud`), used only to route points into the right
+    group when `point_size_overrides` is given (see grouping below) --
+    ignored otherwise.
+
+    Grouping mirrors `generate_surface`'s branching exactly:
+      - `point_size == 1` and no `point_size_overrides`: ONE combined raw
+        buffer regardless of source cloud (cross-cloud gap-filling at the
+        default size -- matches `generate_surface`'s "no overrides" fast
+        path).
+      - `point_size == 1` and `point_size_overrides` given: one raw buffer
+        PER DISTINCT `unit_cloud_id`, each dilated at its own
+        override-or-default size, then cross-merged by depth.
+      - explicit `point_size != 1`: one combined buffer, dilated once at
+        that size (matches the sentinel-bypass branch).
+
+    Plan regions are NOT supported (surface mode never supports them, in
+    memory or streamed) -- there is no `regions` parameter at all; the
+    caller is responsible for warning and simply not routing a
+    regioned plan here.
+
+    Returns `(img, u_min, u_max, v_min, v_max, cell_size, cut_pixels)` --
+    `cell_size` is echoed back (may be coarsened by `auto_cell`);
+    `cut_pixels` is `None` unless `cut_half_width` was given (ready for
+    `_paint_cut_pixels`).
+
+    Same forward-only-reader contract as `generate_xray_streaming`: every
+    unit must be read exactly once per pass, in order, with no skipping
+    (see `cli.CloudUnitReader`'s docstring).
+    """
+    if not units:
+        raise ValueError("No cloud units to render.")
+    ou = float(origin @ u_hat)
+    ov = float(origin @ v_hat)
+    ow = float(origin @ n_hat)
+    n_units = len(units)
+
+    # --- Pass 1: exact bounds + density (xyz only, no colour needed yet) ---
+    u_hist: dict[int, int] = {}
+    v_hist: dict[int, int] = {}
+    u_min_exact = u_max_exact = v_min_exact = v_max_exact = None
+    total_n = 0
+    for i, unit in enumerate(units):
+        if progress_cb:
+            progress_cb(i, 2 * n_units)
+        pts = load_xyz_fn(unit)
+        u = pts @ u_hat; u -= ou
+        v = pts @ v_hat; v -= ov
+        w = pts @ n_hat; w -= ow
+        del pts
+        slab_mask, _, _, _ = _stream_point_masks(u, v, w, w_min, w_max, None, None)
+        u_s = u[slab_mask]
+        v_s = v[slab_mask]
+        del u, v, w, slab_mask
+        if len(u_s):
+            _update_axis_hist(u_hist, u_s, _TRIM_BIN_M)
+            _update_axis_hist(v_hist, v_s, _TRIM_BIN_M)
+            fu_min, fu_max = float(u_s.min()), float(u_s.max())
+            fv_min, fv_max = float(v_s.min()), float(v_s.max())
+            u_min_exact = fu_min if u_min_exact is None else min(u_min_exact, fu_min)
+            u_max_exact = fu_max if u_max_exact is None else max(u_max_exact, fu_max)
+            v_min_exact = fv_min if v_min_exact is None else min(v_min_exact, fv_min)
+            v_max_exact = fv_max if v_max_exact is None else max(v_max_exact, fv_max)
+            total_n += len(u_s)
+        del u_s, v_s
+
+    if total_n == 0:
+        raise ValueError(
+            f"No points found in slab (w_min={w_min:.3f}, w_max={w_max:.3f}). "
+            "Check slab_depth and section placement."
+        )
+
+    if auto_cell:
+        cell_size = _auto_cell_size_from_stats(
+            total_n, u_max_exact - u_min_exact, v_max_exact - v_min_exact, cell_size,
+        )
+
+    u_min, u_max, v_min, v_max, n_cols, n_rows = _grid_bounds_from_hist(
+        u_hist, v_hist, u_min_exact, u_max_exact, v_min_exact, v_max_exact,
+        total_n, cell_size, clip_percentile, padding_m,
+    )
+    del u_hist, v_hist
+
+    # --- Pass 2: re-stream, rasterize + raw-merge per group, cut overlay ---
+    # `grouped` decides which of generate_surface's three branches this
+    # matches -- see the grouping note in the docstring above.
+    grouped = point_size == 1 and bool(point_size_overrides)
+    groups: dict[int, dict[str, np.ndarray]] = {}
+
+    def _group_for(gid: int) -> dict[str, np.ndarray]:
+        g = groups.get(gid)
+        if g is None:
+            g = {
+                "depth": np.full((n_rows, n_cols), -np.inf, dtype=np.float32),
+                "rgb": np.zeros((n_rows, n_cols, 3), dtype=np.uint8),
+            }
+            groups[gid] = g
+        return g
+
+    cut_parts: list[np.ndarray] | None = [] if cut_half_width is not None else None
+
+    def _merge_cut():
+        nonlocal cut_parts
+        if cut_parts is not None and len(cut_parts) > 1:
+            cut_parts = [np.unique(np.concatenate(cut_parts))]
+
+    for i, unit in enumerate(units):
+        if progress_cb:
+            progress_cb(n_units + i, 2 * n_units)
+        xyz, rgb = load_xyzrgb_fn(unit)
+        u = xyz @ u_hat; u -= ou
+        v = xyz @ v_hat; v -= ov
+        w = xyz @ n_hat; w -= ow
+        del xyz
+        slab_mask, _, _, cut_mask = _stream_point_masks(
+            u, v, w, w_min, w_max, None, cut_half_width,
+        )
+        if cut_parts is not None:
+            _accumulate_cut_pixels(
+                cut_parts, u, v, cut_mask, u_min, v_min, cell_size, n_cols, n_rows,
+            )
+        # float32, matching `_project_filter`'s contract for the in-memory
+        # path (plane-relative distances are metres-scale, so float32 error
+        # is negligible) -- required for streaming/in-memory bit-identical
+        # equivalence, not just an optimization.
+        u_s = u[slab_mask].astype(np.float32)
+        v_s = v[slab_mask].astype(np.float32)
+        w_s = w[slab_mask].astype(np.float32)
+        c_s = rgb[slab_mask] if rgb is not None else None
+        gid = unit_cloud_id[i] if grouped else 0
+        del u, v, w, slab_mask, cut_mask, rgb
+
+        # NEVER dilate here -- accumulate raw depth/rgb only (see the hard
+        # invariant in this function's docstring).
+        chunk = _chunk_pts()
+        for s in range(0, len(u_s), chunk):
+            depth_i, rgb_i = _rasterize_depth_rgb(
+                u_s[s:s + chunk], v_s[s:s + chunk], w_s[s:s + chunk],
+                c_s[s:s + chunk] if c_s is not None else None,
+                u_min, v_min, cell_size, n_cols, n_rows,
+            )
+            grp = _group_for(gid)
+            take = depth_i > grp["depth"]
+            grp["depth"][take] = depth_i[take]
+            grp["rgb"][take] = rgb_i[take]
+        del u_s, v_s, w_s, c_s
+
+        if cut_parts is not None and (i + 1) % _STREAM_MERGE_EVERY == 0:
+            _merge_cut()
+    _merge_cut()
+
+    # Dilate exactly once per group (the invariant above), then cross-merge
+    # by depth -- mirrors generate_surface's three branches (see grouping
+    # note in the docstring).
+    pix_depth = np.full((n_rows, n_cols), -np.inf, dtype=np.float32)
+    pix_rgb = np.zeros((n_rows, n_cols, 3), dtype=np.uint8)
+    for gid, grp in groups.items():
+        if grouped:
+            size = point_size_overrides.get(gid, _DEFAULT_SURFACE_POINT_SIZE)
+        else:
+            size = _DEFAULT_SURFACE_POINT_SIZE if point_size == 1 else point_size
+        depth_i, rgb_i = _dilate_points(grp["depth"], grp["rgb"], size)
+        take = depth_i > pix_depth
+        pix_depth[take] = depth_i[take]
+        pix_rgb[take] = rgb_i[take]
+
+    img = _compose_surface_image(pix_depth, pix_rgb, transparent, dark_background)
+
+    cut_pixels = None
+    if cut_parts is not None:
+        cut_pixels = cut_parts[0] if cut_parts else np.empty(0, dtype=np.int64)
+
+    if progress_cb:
+        progress_cb(2 * n_units, 2 * n_units)
+    return img, u_min, u_max, v_min, v_max, cell_size, cut_pixels
 
 
 def overlay_section_cut(

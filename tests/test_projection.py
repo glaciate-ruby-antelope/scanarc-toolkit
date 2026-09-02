@@ -6,7 +6,7 @@ import pytest
 from cloud2section.geometry import define_vertical_plane
 from cloud2section.projection import (
     generate_surface, generate_xray, generate_xray_plan_regions, overlay_section_cut,
-    generate_xray_streaming, _paint_cut_pixels,
+    generate_xray_streaming, generate_surface_streaming, _paint_cut_pixels,
     render_side_view, render_top_view,
 )
 
@@ -815,5 +815,166 @@ def test_generate_xray_streaming_no_points_in_slab_raises():
     with pytest.raises(ValueError, match="No points found in slab"):
         generate_xray_streaming(
             lambda i: cloud, [0], origin, u_hat, v_hat, n_hat,
+            cell_size=0.05, w_min=100.0, w_max=101.0,
+        )
+
+
+# ── generate_surface_streaming ───────────────────────────────────────────────
+
+def test_generate_surface_streaming_matches_in_memory_no_overrides():
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud(n=20000, seed=7)
+    colors = np.full((len(cloud), 3), 180, dtype=np.uint8)
+    parts_xyz = np.array_split(cloud, 5)
+    parts_rgb = np.array_split(colors, 5)
+
+    img_mem, *bounds_mem, cell_mem = generate_surface(
+        cloud, colors, origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0, clip_percentile=0.0,
+    )
+    img_s, *bounds_s, cell_s, cut_pixels = generate_surface_streaming(
+        lambda i: parts_xyz[i], lambda i: (parts_xyz[i], parts_rgb[i]),
+        list(range(5)), [0] * 5,
+        origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0, clip_percentile=0.0,
+    )
+    assert cut_pixels is None
+    assert cell_mem == pytest.approx(cell_s)
+    assert np.array_equal(np.asarray(img_mem), np.asarray(img_s))
+    assert bounds_mem == pytest.approx(bounds_s, abs=1e-6)
+
+
+def test_generate_surface_streaming_matches_in_memory_with_overrides():
+    """Two source clouds, point_size_overrides set, each split into MANY
+    small chunks over the same coverage area -- this is what would catch a
+    regression to per-chunk dilation (see the hard invariant in
+    generate_surface_streaming's docstring): dilating each small chunk
+    independently before merging would leave seams a single-shot in-memory
+    dilate never has."""
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    x, z = np.meshgrid(np.arange(0, 10, 0.08), np.arange(0, 3, 0.08))
+    a = np.column_stack([x.ravel(), np.zeros(x.size), z.ravel()])
+    b = a + np.array([0.0, 0.5, 0.0])
+    points = np.vstack([a, b])
+    colors = np.vstack([
+        np.full((len(a), 3), 80, dtype=np.uint8),
+        np.full((len(b), 3), 150, dtype=np.uint8),
+    ])
+    source = np.concatenate([np.zeros(len(a), dtype=np.uint8), np.ones(len(b), dtype=np.uint8)])
+    overrides = {1: 7}   # enlarge cloud b only
+
+    kwargs = dict(cell_size=0.05, w_min=-1.0, w_max=1.0, auto_cell=True, clip_percentile=0.0)
+    img_mem, *bounds_mem, cell_mem = generate_surface(
+        points, colors, origin, u_hat, v_hat, n_hat, source=source,
+        point_size_overrides=overrides, **kwargs
+    )
+
+    parts_a = np.array_split(a, 20)
+    parts_b = np.array_split(b, 20)
+    colors_a = np.array_split(colors[:len(a)], 20)
+    colors_b = np.array_split(colors[len(a):], 20)
+    xyz_parts = parts_a + parts_b
+    rgb_parts = colors_a + colors_b
+    units = list(range(40))
+    unit_cloud_id = [0] * 20 + [1] * 20
+
+    img_s, *bounds_s, cell_s, cut_pixels = generate_surface_streaming(
+        lambda i: xyz_parts[i], lambda i: (xyz_parts[i], rgb_parts[i]),
+        units, unit_cloud_id,
+        origin, u_hat, v_hat, n_hat,
+        point_size_overrides=overrides, **kwargs
+    )
+    assert cut_pixels is None
+    assert cell_mem == pytest.approx(cell_s)
+    assert np.array_equal(np.asarray(img_mem), np.asarray(img_s))
+    assert bounds_mem == pytest.approx(bounds_s, abs=1e-6)
+
+
+def test_generate_surface_streaming_with_cut_overlay():
+    rng = np.random.default_rng(8)
+    n = 20000
+    x = rng.uniform(0, 10, n)
+    z = rng.uniform(0, 3, n)
+    y = rng.uniform(-2.0, 2.0, n)
+    cloud = np.column_stack([x, y, z])
+    colors = np.full((n, 3), 90, dtype=np.uint8)
+    parts_xyz = np.array_split(cloud, 6)
+    parts_rgb = np.array_split(colors, 6)
+
+    origin = np.zeros(3)
+    u_hat = np.array([1.0, 0.0, 0.0])
+    v_hat = np.array([0.0, 0.0, 1.0])
+    n_hat = np.array([0.0, 1.0, 0.0])
+    w_min, w_max = -0.05, 2.0
+    cut_half_width, cut_point_size = 0.05, 3
+
+    img_mem, u_min, u_max, v_min, v_max, cell_mem = generate_surface(
+        cloud, colors, origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=w_min, w_max=w_max, clip_percentile=0.0,
+    )
+    img_mem_cut = overlay_section_cut(
+        img_mem, cloud, origin, u_hat, v_hat, n_hat, u_min, v_min, cell_mem,
+        cut_half_width=cut_half_width, point_size=cut_point_size,
+    )
+
+    img_s, su_min, su_max, sv_min, sv_max, cell_s, cut_pixels = generate_surface_streaming(
+        lambda i: parts_xyz[i], lambda i: (parts_xyz[i], parts_rgb[i]),
+        list(range(6)), [0] * 6,
+        origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=w_min, w_max=w_max, clip_percentile=0.0,
+        cut_half_width=cut_half_width,
+    )
+    img_s_cut = _paint_cut_pixels(img_s, cut_pixels, img_s.width, cut_point_size, False)
+
+    assert np.array_equal(np.asarray(img_mem), np.asarray(img_s))
+    assert np.array_equal(np.asarray(img_mem_cut), np.asarray(img_s_cut))
+
+
+def test_generate_surface_streaming_auto_cell_matches_in_memory():
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    rng = np.random.default_rng(9)
+    n = 400   # sparse -- auto_cell must actually coarsen
+    x = rng.uniform(0, 10, n)
+    z = rng.uniform(0, 3, n)
+    y = rng.normal(0.0, 0.01, n)
+    cloud = np.column_stack([x, y, z])
+    colors = np.full((n, 3), 210, dtype=np.uint8)
+    parts_xyz = np.array_split(cloud, 4)
+    parts_rgb = np.array_split(colors, 4)
+
+    img_mem, *bounds_mem, cell_mem = generate_surface(
+        cloud, colors, origin, u_hat, v_hat, n_hat,
+        cell_size=0.005, w_min=-1.0, w_max=1.0, auto_cell=True, clip_percentile=0.0,
+    )
+    assert cell_mem > 0.005   # actually coarsened -- otherwise this test proves nothing
+
+    img_s, *bounds_s, cell_s, _cut = generate_surface_streaming(
+        lambda i: parts_xyz[i], lambda i: (parts_xyz[i], parts_rgb[i]),
+        list(range(4)), [0] * 4,
+        origin, u_hat, v_hat, n_hat,
+        cell_size=0.005, w_min=-1.0, w_max=1.0, auto_cell=True, clip_percentile=0.0,
+    )
+    assert cell_mem == pytest.approx(cell_s)
+    assert np.array_equal(np.asarray(img_mem), np.asarray(img_s))
+    assert bounds_mem == pytest.approx(bounds_s, abs=1e-6)
+
+
+def test_generate_surface_streaming_no_units_raises():
+    with pytest.raises(ValueError, match="No cloud units"):
+        generate_surface_streaming(
+            lambda u: np.zeros((0, 3)), lambda u: (np.zeros((0, 3)), None), [], [],
+            np.zeros(3), np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0]),
+            np.array([0.0, 1.0, 0.0]), cell_size=0.05, w_min=-1.0, w_max=1.0,
+        )
+
+
+def test_generate_surface_streaming_no_points_in_slab_raises():
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud(n=1000, seed=10)
+    colors = np.full((len(cloud), 3), 100, dtype=np.uint8)
+    with pytest.raises(ValueError, match="No points found in slab"):
+        generate_surface_streaming(
+            lambda i: cloud, lambda i: (cloud, colors), [0], [0],
+            origin, u_hat, v_hat, n_hat,
             cell_size=0.05, w_min=100.0, w_max=101.0,
         )
