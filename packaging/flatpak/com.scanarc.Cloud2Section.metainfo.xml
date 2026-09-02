@@ -43,6 +43,18 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.43.0" date="2026-09-02">
+      <description>
+        <p>Rendering a floor plan, facade, or section from a point cloud too
+           large to fit in memory (a large single scanned/merged E57 export,
+           or a big multi-station project) no longer crashes — those X-ray
+           renders now stream the cloud from disk in bounded pieces instead
+           of loading it all at once. This applies to plans, including
+           plans with regions, and to facades/sections in the default X-ray
+           mode; photo-textured "surface" mode renders are unaffected by
+           this change.</p>
+      </description>
+    </release>
     <release version="0.42.0" date="2026-09-02">
       <description>
         <p>Fixed a crash where the app could terminate unexpectedly while

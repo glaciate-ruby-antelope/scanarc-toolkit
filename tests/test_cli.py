@@ -691,7 +691,7 @@ class TestE57ChunkedLoad:
         more `read()` (returning 0) is needed to end the scan determines
         whether the chunk count the reader expects matches what the
         generator actually yields. An off-by-one here means
-        `E57PreviewChunkReader` closes a reader early and a later call opens
+        `CloudUnitReader` closes a reader early and a later call opens
         a fresh one mid-scan, silently restarting instead of continuing."""
         import pye57
         from cloud2section.cli import _iter_e57_scan_chunks
@@ -712,7 +712,7 @@ class TestE57ChunkedLoad:
         assert np.array_equal(np.concatenate([c[:, 0] for c, _ in chunks]), x)
 
     def test_preview_chunks_reconstruct_same_points_two_passes(self, tmp_path, monkeypatch):
-        """Drives `_preview_chunk_units` + `E57PreviewChunkReader` exactly the
+        """Drives `_stream_units` + `CloudUnitReader` exactly the
         way `render_top_and_side_streaming` does: build the unit list once,
         then read every unit in order, TWICE (one per pass) -- since
         libE57Format's `CompressedVectorReader.seek()` isn't implemented in
@@ -721,20 +721,191 @@ class TestE57ChunkedLoad:
         import cloud2section.cli as cli
         path = tmp_path / "synthetic.e57"
         self._write_synthetic_e57(path)
-        monkeypatch.setattr(cli, "_PREVIEW_E57_CHUNK_PTS", 3)   # force multiple chunks per scan
+        monkeypatch.setattr(cli, "_STREAM_E57_CHUNK_PTS", 3)   # force multiple chunks per scan
 
-        units = cli._preview_chunk_units([path])
+        units = cli._stream_units([path])
         assert all(u[0] == "e57chunk" for u in units)
         assert len(units) > 2   # actually split, not one unit per scan
 
         expected = self._baseline_xyz(path)
         for _pass in range(2):
-            reader = cli.E57PreviewChunkReader(chunk_pts=3)
+            reader = cli.CloudUnitReader(chunk_pts=3)
             got = np.vstack([
                 reader.read_chunk(p, scan_idx, n_chunks)
                 for (_, p, scan_idx, n_chunks) in units
             ])
             reader.close()
             assert np.allclose(got, expected)
+
+
+class TestRunStreamsWhenTooBigForRam:
+    """cli.run()'s per-job streaming decision (see `_job_can_stream`/
+    `_estimate_job_gb`): when a job's clouds would exceed available RAM,
+    an xray-mode job with only .e57 clouds renders via
+    projection.generate_xray_streaming instead of the shared resident
+    `_load_all_clouds` array -- so a huge cloud is never fully materialized
+    for that job. These tests use small, real synthetic E57/LAS files (not
+    mocks) so the actual `_stream_units`/`CloudUnitReader`/
+    `generate_xray_streaming` machinery runs end to end; only
+    `_available_ram_gb` is monkeypatched, to simulate a cloud that "looks"
+    too big for RAM without needing an actual multi-GB fixture file."""
+
+    @staticmethod
+    def _write_dense_e57(path, seed=0, n=20000):
+        """A dense, uniform box of points -- no sparse/outlier structure --
+        so the streaming path's exact-histogram bounds and the in-memory
+        path's percentile/connected-range bounds converge closely (see
+        test_streaming_bounds_include_sparse_connected_chimney in
+        test_projection.py for the case where they deliberately don't, with
+        its own explicit tolerance)."""
+        import pye57
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(0.0, 10.0, n)
+        y = rng.uniform(0.0, 10.0, n)
+        z = rng.uniform(0.0, 3.0, n)
+        e57 = pye57.E57(str(path), mode="w")
+        e57.write_scan_raw({"cartesianX": x, "cartesianY": y, "cartesianZ": z})
+        e57.close()
+
+    @staticmethod
+    def _write_las(path, seed=1, n=2000):
+        import laspy
+        rng = np.random.default_rng(seed)
+        las = laspy.create(point_format=0, file_version="1.2")
+        las.x = rng.uniform(0.0, 10.0, n)
+        las.y = rng.uniform(-1.0, 1.0, n)
+        las.z = rng.uniform(0.0, 3.0, n)
+        las.write(str(path))
+
+    def _plan_toml(self, tmp_path, cloud_path, plan_name="EG"):
+        toml = tmp_path / "T.toml"
+        toml.write_text(
+            '[project]\nname = "T House"\noutput_dir = "sections"\n\n'
+            f'[[clouds]]\nname = "c1"\npath = "{cloud_path.name}"\n\n'
+            f'[[plans]]\nname = "{plan_name}"\nz_bottom = 0.0\nz_top = 3.0\n',
+            encoding="utf-8",
+        )
+        return toml
+
+    def test_small_e57_project_streams_under_low_ram_and_matches_in_memory(
+        self, tmp_path, monkeypatch,
+    ):
+        import cloud2section.cli as cli
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        from PIL import Image
+
+        cloud_path = tmp_path / "scan.e57"
+        self._write_dense_e57(cloud_path)
+        toml = self._plan_toml(tmp_path, cloud_path)
+
+        # Baseline: unconstrained RAM -> today's in-memory path.
+        res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro"])
+        assert res.exit_code == 0, res.output
+        meta_mem = json.loads((tmp_path / "sections" / "sections.json").read_text())["images"][0]
+        img_mem = Image.open(tmp_path / "sections" / "EG.png")
+        size_mem = img_mem.size
+        img_mem.close()
+
+        # Force streaming: make every cloud "look" far too big for RAM.
+        monkeypatch.setattr(cli, "_available_ram_gb", lambda: 1e-6)
+
+        def _boom(clouds):
+            raise AssertionError(
+                "_load_all_clouds must not be called when every selected "
+                "job streams"
+            )
+        monkeypatch.setattr(cli, "_load_all_clouds", _boom)
+
+        res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro"])
+        assert res.exit_code == 0, res.output
+        assert "streaming (" in res.output
+        meta_stream = json.loads((tmp_path / "sections" / "sections.json").read_text())["images"][0]
+        img_stream = Image.open(tmp_path / "sections" / "EG.png")
+        size_stream = img_stream.size
+        img_stream.close()
+
+        assert size_stream == size_mem
+        # Bounds needn't be bit-identical (see the histogram-vs-percentile
+        # note on generate_xray_streaming) but must agree closely for a
+        # dense, outlier-free cloud like this one.
+        for key in ("u_min_m", "u_max_m", "v_min_m", "v_max_m"):
+            assert meta_stream[key] == pytest.approx(meta_mem[key], abs=0.05)
+
+    def test_mixed_batch_streams_e57_job_loads_las_job_forces_sequential(
+        self, tmp_path, monkeypatch,
+    ):
+        """One xray/E57 plan job is eligible to stream; one xray/LAS facade
+        job is not (no chunked LAS reader yet -- see `_job_can_stream`).
+        Both look too big for RAM. The LAS job must still go through
+        `_load_all_clouds` (scoped to just its own cloud), and `--jobs 0`
+        must be overridden to sequential because a streaming job is present
+        in the batch."""
+        import cloud2section.cli as cli
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+
+        e57_path = tmp_path / "scan.e57"
+        self._write_dense_e57(e57_path)
+        las_path = tmp_path / "scan.laz"
+        self._write_las(las_path)
+
+        toml = tmp_path / "T.toml"
+        toml.write_text(
+            '[project]\nname = "T House"\noutput_dir = "sections"\n\n'
+            '[[clouds]]\nname = "e57cloud"\npath = "scan.e57"\n\n'
+            '[[clouds]]\nname = "lascloud"\npath = "scan.laz"\n\n'
+            '[[facades]]\nname = "f1"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n'
+            'render_mode = "xray"\nclouds = ["lascloud"]\n\n'
+            '[[plans]]\nname = "p1"\nz_bottom = 0.0\nz_top = 3.0\n'
+            'clouds = ["e57cloud"]\n',
+            encoding="utf-8",
+        )
+
+        monkeypatch.setattr(cli, "_available_ram_gb", lambda: 1e-6)
+        real_load_all_clouds = cli._load_all_clouds
+        calls = []
+
+        def _spy_load_all_clouds(clouds):
+            calls.append([cd.name for cd in clouds])
+            return real_load_all_clouds(clouds)
+        monkeypatch.setattr(cli, "_load_all_clouds", _spy_load_all_clouds)
+
+        res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro", "--jobs", "0"])
+        assert res.exit_code == 0, res.output
+
+        assert calls == [["lascloud"]]   # _load_all_clouds scoped to the non-streaming job only
+        assert "p1: streaming (" in res.output
+        assert "[WARNING] f1:" in res.output and "non-E57 cloud" in res.output
+        assert "forcing sequential execution" in res.output
+
+        meta = json.loads((tmp_path / "sections" / "sections.json").read_text())
+        names = {im["name"] for im in meta["images"]}
+        assert names == {"f1", "p1"}   # both jobs still completed
+
+    def test_las_only_job_never_streams_even_under_low_ram(self, tmp_path, monkeypatch):
+        """Confirms the E57-only gate in `_job_can_stream`: an xray job whose
+        cloud is LAS/LAZ falls back to the in-memory path (with a residual
+        warning) instead of silently pretending to stream."""
+        import cloud2section.cli as cli
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+
+        las_path = tmp_path / "scan.laz"
+        self._write_las(las_path)
+        toml = tmp_path / "T.toml"
+        toml.write_text(
+            '[project]\nname = "T House"\noutput_dir = "sections"\n\n'
+            '[[clouds]]\nname = "c1"\npath = "scan.laz"\n\n'
+            '[[plans]]\nname = "p1"\nz_bottom = 0.0\nz_top = 3.0\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(cli, "_available_ram_gb", lambda: 1e-6)
+
+        res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro"])
+        assert res.exit_code == 0, res.output
+        assert "streaming (" not in res.output
+        assert "[WARNING] p1:" in res.output and "non-E57 cloud" in res.output
+        assert (tmp_path / "sections" / "p1.png").is_file()
 
 

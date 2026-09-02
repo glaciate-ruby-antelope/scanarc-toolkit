@@ -27,6 +27,7 @@ from .project import (
 )
 from .projection import (
     generate_xray, generate_surface, generate_xray_plan_regions, overlay_section_cut,
+    generate_xray_streaming, _paint_cut_pixels,
 )
 
 
@@ -151,8 +152,16 @@ def _select_subset(
 
 
 def _run_vertical_job(kw: dict) -> dict:
-    """Pool entry point for a facade/section (reads the forked cloud globals)."""
+    """Pool entry point for a facade/section. `stream_paths`, when set (see
+    `run()`'s per-job streaming decision), skips the forked cloud globals
+    entirely -- the job streams its own clouds from disk instead."""
     sel = kw.pop("clouds")
+    stream_paths = kw.pop("stream_paths", None)
+    if stream_paths is not None:
+        return _process_vertical(
+            cloud=None, colors=None, source=None, name_to_idx=None,
+            stream_paths=stream_paths, **kw
+        )
     pts, col, src = _select_subset(
         _WORKER_POINTS, _WORKER_COLORS, _WORKER_SOURCE, _WORKER_NAME_TO_IDX, sel
     )
@@ -162,8 +171,16 @@ def _run_vertical_job(kw: dict) -> dict:
 
 
 def _run_plan_job(kw: dict) -> dict:
-    """Pool entry point for a plan (reads the forked cloud globals)."""
+    """Pool entry point for a plan. `stream_paths`, when set (see `run()`'s
+    per-job streaming decision), skips the forked cloud globals entirely --
+    the job streams its own clouds from disk instead."""
     sel = kw.pop("clouds")
+    stream_paths = kw.pop("stream_paths", None)
+    if stream_paths is not None:
+        return _process_plan(
+            cloud=None, colors=None, source=None, name_to_idx=None,
+            stream_paths=stream_paths, **kw
+        )
     pts, col, src = _select_subset(
         _WORKER_POINTS, _WORKER_COLORS, _WORKER_SOURCE, _WORKER_NAME_TO_IDX, sel
     )
@@ -326,20 +343,28 @@ def _reconcile_numbered_filenames(images: list[dict], proj) -> None:
         img["filepath"] = str(new_path)
 
 
-def _load_points(las_file: Path) -> tuple[np.ndarray, np.ndarray | None]:
+def _load_points(las_file: Path, quiet: bool = False) -> tuple[np.ndarray, np.ndarray | None]:
     """Load XYZ (and RGB if available) from a LAS/LAZ or E57 file.
+
+    `quiet=True` suppresses the two progress lines below -- used by
+    `CloudUnitReader.load_xyz` for a `("whole", path)` unit, since a
+    streaming render loads that same unit TWICE (once per pass); without
+    this a scan-group project's `run()` output would otherwise double up
+    "Loading .../points loaded" noise relative to a non-streaming run.
 
     Returns:
         (xyz, rgb) where xyz is (N,3) float64 and rgb is (N,3) uint8 or None.
     """
-    click.echo(f"  Loading {las_file.name} ...")
+    if not quiet:
+        click.echo(f"  Loading {las_file.name} ...")
     suffix = las_file.suffix.lower()
     if suffix == ".e57":
         xyz, rgb = _load_e57(las_file)
     else:
         xyz, rgb = _load_las(las_file)
-    click.echo(f"  {len(xyz):,} points loaded" +
-               ("  (RGB)" if rgb is not None else "  (no RGB)"))
+    if not quiet:
+        click.echo(f"  {len(xyz):,} points loaded" +
+                   ("  (RGB)" if rgb is not None else "  (no RGB)"))
     return xyz, rgb
 
 
@@ -524,36 +549,88 @@ def _cloud_point_count(path: Path) -> int | None:
         return None
 
 
-# Target chunk size (points) for the GUI preview's E57 streaming units --
-# see `_preview_chunk_units`/`E57PreviewChunkReader`, used only by
-# gui.CloudLoader. Smaller than `_E57_READ_CHUNK_PTS` (xyz-only, no colour,
-# no full-scan resident array to average against) so one unit's resident
-# array stays a comfortable fraction of a GB even on a scan with a billion
-# points.
-_PREVIEW_E57_CHUNK_PTS = 20_000_000
+# Bytes/point used to estimate a job's resident-memory footprint from a
+# header-only point count -- same upper-bound estimate (24 B xyz float64 +
+# 3 B rgb uint8) `run()`'s own preflight check has always used.
+_BYTES_PER_POINT_ESTIMATE = 27
+# Same "would this exceed available RAM" threshold `run()`'s preflight
+# warning has always used -- reused here to decide per-job streaming instead
+# of just warning.
+_STREAM_RAM_FRACTION = 0.8
 
 
-def _preview_chunk_units(paths: list[Path]) -> list[tuple]:
-    """Expand each cloud path into one or more streaming units for the GUI's
-    non-modal top/side preview (see gui.CloudLoader). Every non-E57 file, and
-    any E57 scan small enough to fit in one chunk, becomes a `("whole", path)`
-    unit read the normal way via `_load_points`. A large E57 scan is split
-    into `n_chunks` `("e57chunk", path, scan_index, n_chunks)` units instead,
-    all four fields identical across the group -- `E57PreviewChunkReader`
-    tracks progress through the scan itself (see its docstring for why: this
+def _resolve_job_clouds(
+    clouds: list[str] | None, proj_clouds: list[CloudDef],
+) -> list[CloudDef]:
+    """The `CloudDef`s a job actually needs: `clouds is None` -> every
+    project cloud (in project order); otherwise just the named subset, in
+    project order. Mirrors `_select_subset`'s `clouds` semantics, but
+    resolved to `CloudDef`s (for their `.path`) instead of a `source` mask,
+    since a streaming job never touches the resident `source` array at all."""
+    if clouds is None:
+        return list(proj_clouds)
+    names = set(clouds)
+    return [cd for cd in proj_clouds if cd.name in names]
+
+
+def _job_can_stream(render_mode: str, cloud_defs: list[CloudDef]) -> bool:
+    """Whether a job is even eligible for the streaming render path --
+    xray-mode only (surface mode's depth-buffer rasterize needs one global
+    sort over the whole retained point set, not chunkable the way xray's
+    voxel accumulation is -- see projection.generate_surface's docstring)
+    and every one of its clouds must be `.e57` (LAS/LAZ has no chunked
+    reader yet -- laspy.open(path).read() always materializes the whole
+    file; see docs/known-issues.md)."""
+    return render_mode == "xray" and bool(cloud_defs) and all(
+        cd.path.suffix.lower() == ".e57" for cd in cloud_defs
+    )
+
+
+def _estimate_job_gb(cloud_defs: list[CloudDef]) -> float | None:
+    """Header-only resident-size estimate (see `_BYTES_PER_POINT_ESTIMATE`)
+    for just the clouds one job needs -- the per-job analogue of `run()`'s
+    former whole-project preflight estimate. `None` if any cloud's header
+    count can't be read (caller treats that as 'can't tell, don't switch
+    modes')."""
+    counts = [_cloud_point_count(cd.path) for cd in cloud_defs]
+    if any(n is None for n in counts):
+        return None
+    return sum(counts) * _BYTES_PER_POINT_ESTIMATE / (1024 ** 3)
+
+
+# Target chunk size (points) for a large E57 scan's streaming units -- see
+# `_stream_units`/`CloudUnitReader`, used by both the GUI's non-modal preview
+# AND cli.run()'s full-resolution streaming render. Smaller than
+# `_E57_READ_CHUNK_PTS` (xyz-only, no colour, no full-scan resident array to
+# average against) so one unit's resident array stays a comfortable fraction
+# of a GB even on a scan with a billion points.
+_STREAM_E57_CHUNK_PTS = 20_000_000
+
+
+def _stream_units(paths: list[Path]) -> list[tuple]:
+    """Expand each cloud path into one or more streaming units for a
+    per-unit streaming render (the GUI's non-modal top/side preview, via
+    gui.CloudLoader; and cli.run()'s full-resolution streaming render, via
+    projection.generate_xray_streaming). Every non-E57 file, and any E57
+    scan small enough to fit in one chunk, becomes a `("whole", path)` unit
+    read the normal way via `_load_points`. A large E57 scan is split into
+    `n_chunks` `("e57chunk", path, scan_index, n_chunks)` units instead, all
+    four fields identical across the group -- `CloudUnitReader` tracks
+    progress through the scan itself (see its docstring for why: this
     libE57Format build's `CompressedVectorReader.seek()` raises
     ErrorNotImplemented, so a chunk can't be addressed by byte/record offset
     on demand -- only read forward, in order).
 
     This is what lets a pre-merged, single-scan E57 export (one real FILE,
     `scan_count == 1`, but hundreds of millions of points -- e.g. a Cyclone
-    Register 360 "unified" project export) stream through
-    `projection.render_top_and_side_streaming`'s per-*file* loop in bounded
-    pieces. That loop already bounds memory across many small files (a
-    scan-group import); without this split it reads a whole-scan buffer in
-    one `_load_points` call regardless of file count, which is a no-op
-    memory bound when the whole project is one huge scan -- the crash this
-    fixes (see CLAUDE.md known issues)."""
+    Register 360 "unified" project export) stream through a per-*file* loop
+    (`projection.render_top_and_side_streaming` for the preview,
+    `projection.generate_xray_streaming` for a full-resolution render) in
+    bounded pieces. Those loops already bound memory across many small files
+    (a scan-group import); without this split they'd read a whole-scan
+    buffer in one `_load_points` call regardless of file count, which is a
+    no-op memory bound when the whole project is one huge scan -- the crash
+    this fixes (see CLAUDE.md known issues)."""
     units: list[tuple] = []
     for p in paths:
         if p.suffix.lower() != ".e57":
@@ -572,30 +649,51 @@ def _preview_chunk_units(paths: list[Path]) -> list[tuple]:
         for scan_idx, n in enumerate(scan_counts):
             if n == 0:
                 continue
-            n_chunks = max(1, -(-n // _PREVIEW_E57_CHUNK_PTS))   # ceil div
+            n_chunks = max(1, -(-n // _STREAM_E57_CHUNK_PTS))   # ceil div
             units.extend([("e57chunk", p, scan_idx, n_chunks)] * n_chunks)
     return units
 
 
-class E57PreviewChunkReader:
-    """Delivers one E57 scan's points to the GUI preview loader as a
-    sequence of `n_chunks` bounded xyz arrays, matching `_preview_chunk_units`'s
-    expansion. `render_top_and_side_streaming` calls `load_fn(unit)`
-    independently for every unit, twice (once per pass) -- normally that
-    would mean re-reading a chunk by position, but this libE57Format build's
-    `CompressedVectorReader.seek()` is not implemented, so a scan can only be
-    read forward from its start.
+class CloudUnitReader:
+    """Delivers streaming units (see `_stream_units`) as `(N,3)` xyz arrays
+    to any per-unit streaming render -- the GUI's non-modal preview
+    (`projection.render_top_and_side_streaming`) and cli.run()'s full-
+    resolution streaming render (`projection.generate_xray_streaming`) both
+    use this class as their `load_fn`, via `load_xyz`.
 
-    Instead this keeps one open forward-only reader per (path, scan_index)
-    and hands out its next chunk on each call, closing and forgetting it once
-    `n_chunks` chunks have been delivered. The next call for that same key
-    (the second pass revisiting the same units, in the same order) then opens
-    a fresh reader and starts over -- each scan is still read exactly twice
-    in total, matching the non-chunked per-file design's I/O cost."""
+    A `("whole", path)` unit is loaded normally via `_load_points`. An
+    `("e57chunk", path, scan_idx, n_chunks)` unit is delivered from one open
+    forward-only reader per `(path, scan_idx)`, handing out its next chunk on
+    each call and closing/forgetting it once `n_chunks` chunks have been
+    delivered -- `render_top_and_side_streaming`/`generate_xray_streaming`
+    each call `load_xyz(unit)` independently for every unit, twice (once per
+    pass); normally that would mean re-reading a chunk by position, but this
+    libE57Format build's `CompressedVectorReader.seek()` is not implemented,
+    so a scan can only be read forward from its start.
 
-    def __init__(self, chunk_pts: int = _PREVIEW_E57_CHUNK_PTS):
+    HARD CONTRACT: every pass must read every unit, in order, with no
+    skipping -- even a unit with zero in-slab points must still be read. A
+    caller that skips a unit (e.g. "no in-slab points, don't bother") leaves
+    that `(path, scan_idx)`'s reader mid-scan; the NEXT unit sharing that key
+    then desyncs and silently returns the wrong chunk -- no exception, wrong
+    data. The second pass revisiting the same units, in the same order, then
+    opens a fresh reader per key and starts over -- each scan is still read
+    exactly twice in total, matching the non-chunked per-file design's I/O
+    cost."""
+
+    def __init__(self, chunk_pts: int = _STREAM_E57_CHUNK_PTS, quiet: bool = False):
         self._chunk_pts = chunk_pts
+        self._quiet = quiet
         self._state: dict[tuple, list] = {}   # (path, scan_idx) -> [e57, gen, chunks_left]
+
+    def load_xyz(self, unit: tuple) -> np.ndarray:
+        """Resolve one `_stream_units` unit to its `(N,3)` float64 xyz array
+        -- the shared `load_fn` both streaming render entry points expect."""
+        if unit[0] == "whole":
+            xyz, _rgb = _load_points(unit[1], quiet=self._quiet)
+            return xyz
+        _, p, scan_idx, n_chunks = unit
+        return self.read_chunk(p, scan_idx, n_chunks)
 
     def read_chunk(self, path: Path, scan_idx: int, n_chunks: int) -> np.ndarray:
         key = (str(path), scan_idx)
@@ -623,7 +721,7 @@ class E57PreviewChunkReader:
         return xyz
 
     def close(self):
-        """Release any reader left open by a cancelled/errored preview load."""
+        """Release any reader left open by a cancelled/errored load."""
         for e57, _gen, _n in self._state.values():
             e57.close()
         self._state.clear()
@@ -716,7 +814,7 @@ def _process_vertical(
     name: str,
     sec_type: str,
     points_xy: list[list[float]],
-    cloud: np.ndarray,
+    cloud: np.ndarray | None,
     colors: np.ndarray | None,
     cell_size: float,
     w_min: float,
@@ -734,6 +832,7 @@ def _process_vertical(
     file_stem: str | None = None,
     transparent: bool = False,
     dark_background: bool = False,
+    stream_paths: list[Path] | None = None,
 ) -> dict:
     """
     Generate section image for a vertical section (facade or cut).
@@ -746,56 +845,84 @@ def _process_vertical(
     itself is always the plain element identity used elsewhere in the
     metadata (sections.json `name`, GUI dirty-tracking, ...).
 
+    `stream_paths`, when given (see `run()`'s per-job streaming decision),
+    renders via `projection.generate_xray_streaming` instead of the
+    in-memory `generate_xray`/`overlay_section_cut`, streaming this job's
+    own clouds directly from disk -- `cloud`/`colors`/`source`/`name_to_idx`
+    are unused in that case (xray-only; see `_job_can_stream`).
+
     Returns metadata dict for sections.json.
     """
     origin, u_hat, v_hat, n_hat, _length = define_vertical_plane(
         points_xy[0], points_xy[1]
     )
 
-    if render_mode == "surface" and colors is None:
-        click.echo(f"    {name}: no RGB data — using xray")
-        render_mode = "xray"
-
-    if render_mode == "surface":
-        overrides = None
-        if cloud_point_sizes and name_to_idx:
-            overrides = {
-                name_to_idx[n]: v for n, v in cloud_point_sizes.items() if n in name_to_idx
-            }
-        img, u_min_m, u_max_m, v_min_m, v_max_m, cell_size = generate_surface(
-            cloud, colors,
-            origin, u_hat, v_hat, n_hat,
-            cell_size=cell_size,
-            w_min=w_min,
-            w_max=w_max,
-            point_size=point_size,
-            padding_m=padding_m,
-            auto_cell=True,
-            source=source,
-            point_size_overrides=overrides,
-            transparent=transparent,
-            dark_background=dark_background,
-        )
+    if stream_paths is not None:
+        assert render_mode == "xray", "streaming only supports xray (see _job_can_stream)"
+        units = _stream_units(stream_paths)
+        reader = CloudUnitReader()
+        cut_half_width = 0.05 if apply_cut_overlay and cut_point_size > 0 else None
+        try:
+            img, u_min_m, u_max_m, v_min_m, v_max_m, cut_pixels = generate_xray_streaming(
+                reader.load_xyz, units, origin, u_hat, v_hat, n_hat,
+                cell_size=cell_size,
+                w_min=w_min,
+                w_max=w_max,
+                n_voxel_layers=n_voxel_layers,
+                padding_m=padding_m,
+                cut_half_width=cut_half_width,
+                transparent=transparent,
+                dark_background=dark_background,
+            )
+        finally:
+            reader.close()
+        if cut_half_width is not None:
+            img = _paint_cut_pixels(img, cut_pixels, img.width, cut_point_size, dark_background)
     else:
-        img, u_min_m, u_max_m, v_min_m, v_max_m = generate_xray(
-            cloud,
-            origin, u_hat, v_hat, n_hat,
-            cell_size=cell_size,
-            w_min=w_min,
-            w_max=w_max,
-            n_voxel_layers=n_voxel_layers,
-            padding_m=padding_m,
-            transparent=transparent,
-            dark_background=dark_background,
-        )
+        if render_mode == "surface" and colors is None:
+            click.echo(f"    {name}: no RGB data — using xray")
+            render_mode = "xray"
 
-    if apply_cut_overlay and cut_point_size > 0:
-        img = overlay_section_cut(
-            img, cloud, origin, u_hat, v_hat, n_hat,
-            u_min_m, v_min_m, cell_size,
-            cut_half_width=0.05, point_size=cut_point_size,
-            dark_background=dark_background,
-        )
+        if render_mode == "surface":
+            overrides = None
+            if cloud_point_sizes and name_to_idx:
+                overrides = {
+                    name_to_idx[n]: v for n, v in cloud_point_sizes.items() if n in name_to_idx
+                }
+            img, u_min_m, u_max_m, v_min_m, v_max_m, cell_size = generate_surface(
+                cloud, colors,
+                origin, u_hat, v_hat, n_hat,
+                cell_size=cell_size,
+                w_min=w_min,
+                w_max=w_max,
+                point_size=point_size,
+                padding_m=padding_m,
+                auto_cell=True,
+                source=source,
+                point_size_overrides=overrides,
+                transparent=transparent,
+                dark_background=dark_background,
+            )
+        else:
+            img, u_min_m, u_max_m, v_min_m, v_max_m = generate_xray(
+                cloud,
+                origin, u_hat, v_hat, n_hat,
+                cell_size=cell_size,
+                w_min=w_min,
+                w_max=w_max,
+                n_voxel_layers=n_voxel_layers,
+                padding_m=padding_m,
+                transparent=transparent,
+                dark_background=dark_background,
+            )
+
+        if apply_cut_overlay and cut_point_size > 0:
+            img = overlay_section_cut(
+                img, cloud, origin, u_hat, v_hat, n_hat,
+                u_min_m, v_min_m, cell_size,
+                cut_half_width=0.05, point_size=cut_point_size,
+                dark_background=dark_background,
+            )
 
     png_path = output_dir / f"{file_stem or name}.png"
     img.save(png_path, optimize=False)
@@ -843,7 +970,7 @@ def _process_vertical(
 
 def _process_plan(
     plan: PlanDef,
-    cloud: np.ndarray,
+    cloud: np.ndarray | None,
     colors: np.ndarray | None,
     cell_size: float,
     n_voxel_layers: int,
@@ -856,6 +983,7 @@ def _process_plan(
     file_stem: str | None = None,
     transparent: bool = False,
     dark_background: bool = False,
+    stream_paths: list[Path] | None = None,
 ) -> dict:
     """
     Generate section image for a horizontal plan section.
@@ -864,6 +992,13 @@ def _process_plan(
     (see `_process_vertical`'s docstring for why this is separate from the
     element identity).
 
+    `stream_paths`, when given (see `run()`'s per-job streaming decision),
+    renders via `projection.generate_xray_streaming` instead of the
+    in-memory `generate_xray`/`generate_xray_plan_regions`, streaming this
+    job's own clouds directly from disk -- `cloud`/`colors`/`source`/
+    `name_to_idx` are unused in that case (xray-only; see
+    `_job_can_stream`).
+
     Returns metadata dict for sections.json.
     """
     origin = np.zeros(3)
@@ -871,7 +1006,35 @@ def _process_plan(
     v_hat  = np.array([0.0, 1.0, 0.0])   # world Y (Northing)
     n_hat  = np.array([0.0, 0.0, 1.0])   # world Z (vertical)
 
-    if render_mode == "surface":
+    if stream_paths is not None:
+        assert render_mode == "xray", "streaming only supports xray (see _job_can_stream)"
+        regions = [
+            (
+                min(r.points[0][0], r.points[1][0]),
+                min(r.points[0][1], r.points[1][1]),
+                max(r.points[0][0], r.points[1][0]),
+                max(r.points[0][1], r.points[1][1]),
+                r.z_bottom, r.z_top,
+            )
+            for r in plan.regions
+        ] if plan.regions else None
+        units = _stream_units(stream_paths)
+        reader = CloudUnitReader()
+        try:
+            img, u_min, u_max, v_min, v_max, _cut_pixels = generate_xray_streaming(
+                reader.load_xyz, units, origin, u_hat, v_hat, n_hat,
+                cell_size=cell_size,
+                w_min=plan.z_bottom,
+                w_max=plan.z_top,
+                n_voxel_layers=n_voxel_layers,
+                padding_m=padding_m,
+                regions=regions,
+                transparent=transparent,
+                dark_background=dark_background,
+            )
+        finally:
+            reader.close()
+    elif render_mode == "surface":
         if plan.regions:
             # Regions are an xray-only feature for now (see
             # generate_xray_plan_regions's docstring) -- surface mode's
@@ -1032,41 +1195,6 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
     def should_process(name: str) -> bool:
         return filter_names is None or name in filter_names
 
-    # Preflight memory estimate: the render below needs the whole project's
-    # points resident at once (see known-issues.md's "Aggregate render-time
-    # memory" entry) -- a header-only point count (near-free, no point data
-    # read) lets us warn BEFORE spending minutes loading a cloud that's
-    # going to swap-thrash or get OOM-killed anyway, instead of finding out
-    # partway through (the crash this estimate is meant to give a user a
-    # chance to avoid: a real 944M-point single-scan E57 needs ~24 GB just
-    # for its resident xyz+rgb arrays).
-    counts = [_cloud_point_count(c.path) for c in proj.clouds]
-    if all(n is not None for n in counts):
-        total_pts = sum(counts)
-        est_gb = total_pts * 27 / (1024 ** 3)   # ~24 B/pt xyz float64 + ~3 B/pt rgb, upper bound
-        avail_gb = _available_ram_gb()
-        if avail_gb is not None and est_gb > 0.8 * avail_gb:
-            click.echo(
-                f"  [WARNING] {total_pts:,} points ~= {est_gb:.1f} GB resident "
-                f"vs {avail_gb:.1f} GB available RAM -- loading may swap heavily "
-                f"or be killed by the OOM manager. Consider decimating the cloud "
-                f"or freeing RAM before continuing.\n"
-            )
-
-    # Load all clouds once (concatenated + source-tagged), then share with workers
-    # via fork (see globals).  Per-render cloud selection masks this shared set.
-    global _WORKER_POINTS, _WORKER_COLORS, _WORKER_SOURCE, _WORKER_NAME_TO_IDX
-    points, colors, source, name_to_idx = _load_all_clouds(proj.clouds)
-    _WORKER_POINTS, _WORKER_COLORS = points, colors
-    _WORKER_SOURCE, _WORKER_NAME_TO_IDX = source, name_to_idx
-    for cd in proj.clouds:
-        n = int(np.count_nonzero(source == name_to_idx[cd.name]))
-        click.echo(f"  {cd.name}: {n:,} points")
-    if len(proj.clouds) > 1:
-        click.echo(f"  total: {len(points):,} points"
-                   + ("  (RGB)" if colors is not None else "  (no RGB)"))
-    click.echo()
-
     metadata = {"project": proj.name, "images": []}
 
     # PNG filenames only carry a drawing number when there's a print template
@@ -1086,6 +1214,9 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
 
     # ── Build the job list (grouped: facades, then sections, then plans) ───────
     # Each job is (worker_fn, kwargs, name) where kwargs excludes the big cloud.
+    # Built BEFORE any cloud is loaded (see the per-job streaming decision
+    # right below): whether the render below even NEEDS a resident cloud at
+    # all now depends on what's in this list, not the other way around.
     jobs_list: list[tuple] = []
 
     for sec_type, secs in (("facade", proj.facades), ("section", proj.sections)):
@@ -1137,8 +1268,92 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
             dark_background = proj.dark_background,
         ), plan.name))
 
+    # ── Per-job streaming decision ──────────────────────────────────────────
+    # A header-only point count (near-free, no point data read) per job's own
+    # clouds lets us decide -- BEFORE spending minutes loading anything --
+    # whether that job's clouds would exceed available RAM, and if so, render
+    # it via projection.generate_xray_streaming (reading its clouds directly
+    # from disk, in bounded chunks) instead of the shared resident array this
+    # loop otherwise falls back to. xray-mode jobs whose clouds are all E57
+    # are eligible (`_job_can_stream`); surface mode and any LAS/LAZ cloud
+    # still need real known-issues.md follow-up (a global depth-buffer sort /
+    # no chunked LAS/LAZ reader yet), so they keep the old behaviour: a
+    # residual warning if they still look too big, same as this preflight
+    # check has always given (the crash it's meant to give a user a chance to
+    # avoid: a real 944M-point single-scan E57 needs ~24 GB just for its
+    # resident xyz+rgb arrays).
+    avail_gb = _available_ram_gb()
+    for _fn, kw, name in jobs_list:
+        cloud_defs = _resolve_job_clouds(kw["clouds"], proj.clouds)
+        est_gb = _estimate_job_gb(cloud_defs)
+        if est_gb is None or avail_gb is None:
+            continue
+        if est_gb <= _STREAM_RAM_FRACTION * avail_gb:
+            continue
+        if _job_can_stream(kw["render_mode"], cloud_defs):
+            kw["stream_paths"] = [cd.path for cd in cloud_defs]
+            click.echo(
+                f"  {name}: streaming ({est_gb:.1f} GB > {avail_gb:.1f} GB "
+                "available RAM)"
+            )
+        else:
+            why = "surface mode" if kw["render_mode"] == "surface" else "a non-E57 cloud"
+            click.echo(
+                f"  [WARNING] {name}: {est_gb:.1f} GB ~= its clouds vs "
+                f"{avail_gb:.1f} GB available RAM -- {why} can't stream yet, "
+                "loading may swap heavily or be killed by the OOM manager. "
+                "Consider decimating the cloud or freeing RAM before continuing."
+            )
+
+    # Load only the clouds a NON-streaming job actually needs once
+    # (concatenated + source-tagged), then share with workers via fork (see
+    # globals) -- skipped entirely when every selected job streams, which is
+    # the actual point of the decision above: the huge cloud this preflight
+    # used to warn about and load anyway is now never resident at all.
+    global _WORKER_POINTS, _WORKER_COLORS, _WORKER_SOURCE, _WORKER_NAME_TO_IDX
+    non_streaming_kws = [kw for _, kw, _ in jobs_list if "stream_paths" not in kw]
+    if non_streaming_kws:
+        if any(kw["clouds"] is None for kw in non_streaming_kws):
+            resident_clouds = list(proj.clouds)
+        else:
+            wanted = {n for kw in non_streaming_kws for n in kw["clouds"]}
+            resident_clouds = [cd for cd in proj.clouds if cd.name in wanted]
+        points, colors, source, name_to_idx = _load_all_clouds(resident_clouds)
+        _WORKER_POINTS, _WORKER_COLORS = points, colors
+        _WORKER_SOURCE, _WORKER_NAME_TO_IDX = source, name_to_idx
+        for cd in resident_clouds:
+            n = int(np.count_nonzero(source == name_to_idx[cd.name]))
+            click.echo(f"  {cd.name}: {n:,} points")
+        if len(resident_clouds) > 1:
+            click.echo(f"  total: {len(points):,} points"
+                       + ("  (RGB)" if colors is not None else "  (no RGB)"))
+    else:
+        # Every selected job streams -- echo header-only counts so the
+        # summary output isn't silently empty.
+        for cd in proj.clouds:
+            n = _cloud_point_count(cd.path)
+            click.echo(f"  {cd.name}: {n:,} points (streaming)" if n is not None
+                       else f"  {cd.name}: streaming")
+    click.echo()
+
     # ── Resolve worker count ──────────────────────────────────────────────────
-    if jobs <= 0:
+    any_streaming = any("stream_paths" in kw for _, kw, _ in jobs_list)
+    if any_streaming:
+        # A streaming job re-reads its own (potentially huge) cloud file(s)
+        # directly from disk -- running more than one at once would mean N
+        # workers concurrently re-reading the same file, thrashing disk I/O
+        # for no benefit. Forcing sequential BEFORE any pool is ever created
+        # means a streaming job never runs inside ProcessPoolExecutor at all
+        # -- no concurrent-access case to reason about. (Today's default
+        # `--jobs 1` already means this only changes behaviour for
+        # `--jobs 0`/explicit N>1 "Process all" runs.)
+        n_jobs = 1
+        if jobs == 0 or jobs > 1:
+            click.echo(
+                "  [note] streaming render(s) in this batch -- forcing "
+                "sequential execution (ignoring --jobs)"
+            )
+    elif jobs <= 0:
         has_surface = any(kw.get("render_mode") == "surface" for _, kw, _ in jobs_list)
         n_jobs = _default_auto_jobs(has_surface=has_surface)
     else:

@@ -6,6 +6,7 @@ import pytest
 from cloud2section.geometry import define_vertical_plane
 from cloud2section.projection import (
     generate_surface, generate_xray, generate_xray_plan_regions, overlay_section_cut,
+    generate_xray_streaming, _paint_cut_pixels,
     render_side_view, render_top_view,
 )
 
@@ -659,3 +660,160 @@ def test_plan_regions_later_region_wins_on_overlap():
     )
     arr = np.asarray(img)
     assert arr.min() < 250   # points rendered -- the later region applied
+
+
+# ── generate_xray_streaming ──────────────────────────────────────────────────
+# Equivalence tests below pass clip_percentile=0.0 to isolate the per-chunk
+# projection/mask/voxel-accumulation logic from the bounds-approximation
+# question (exact histogram vs. the in-memory percentile/connected-range
+# trim) -- with clip_percentile=0 both paths reduce to plain exact min/max,
+# so any pixel difference here would be a real accumulation bug, not a
+# bounds-approximation artifact. The bounds approximation itself is verified
+# separately, with its own explicit tolerance, by
+# test_streaming_bounds_include_sparse_connected_chimney below.
+
+def test_generate_xray_streaming_matches_in_memory_plain_slab():
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud(n=20000, seed=3)
+    parts = np.array_split(cloud, 5)   # simulate 5 separate scan files/units
+
+    img_mem, *bounds_mem = generate_xray(
+        cloud, origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0, clip_percentile=0.0,
+    )
+    img_s, *bounds_s, cut_pixels = generate_xray_streaming(
+        lambda i: parts[i], list(range(5)), origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0, clip_percentile=0.0,
+    )
+    assert cut_pixels is None   # no cut_half_width given
+    assert np.array_equal(np.asarray(img_mem), np.asarray(img_s))
+    assert bounds_mem == pytest.approx(bounds_s, abs=1e-6)
+
+
+def test_generate_xray_streaming_matches_in_memory_plan_regions():
+    regions = [(5.0, 0.0, 10.0, 10.0, 3.0, 4.0)]
+    cloud = _two_room_cloud()
+    parts = np.array_split(cloud, 4)
+
+    img_mem, *bounds_mem = generate_xray_plan_regions(
+        cloud, z_bottom=0.0, z_top=3.0, regions=regions,
+        cell_size=0.1, n_voxel_layers=32, clip_percentile=0.0,
+    )
+    img_s, *bounds_s, cut_pixels = generate_xray_streaming(
+        lambda i: parts[i], list(range(4)),
+        np.zeros(3), np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]),
+        np.array([0.0, 0.0, 1.0]),
+        cell_size=0.1, w_min=0.0, w_max=3.0, n_voxel_layers=32,
+        regions=regions, clip_percentile=0.0,
+    )
+    assert cut_pixels is None
+    assert np.array_equal(np.asarray(img_mem), np.asarray(img_s))
+    assert bounds_mem == pytest.approx(bounds_s, abs=1e-6)
+
+
+def test_generate_xray_streaming_matches_in_memory_with_cut_overlay():
+    """Covers the union-slab subtlety: pass 2 must read the union of the
+    xray slab and the cut band, and produce the same painted pixels as
+    overlay_section_cut on the same cloud."""
+    rng = np.random.default_rng(4)
+    n = 30000
+    x = rng.uniform(0, 10, n)
+    z = rng.uniform(0, 3, n)
+    y = rng.uniform(-2.0, 2.0, n)   # depth, wider than the xray slab
+    cloud = np.column_stack([x, y, z])
+    parts = np.array_split(cloud, 6)
+
+    origin = np.zeros(3)
+    u_hat = np.array([1.0, 0.0, 0.0])
+    v_hat = np.array([0.0, 0.0, 1.0])
+    n_hat = np.array([0.0, 1.0, 0.0])
+    w_min, w_max = -0.05, 2.0
+    cut_half_width, cut_point_size = 0.05, 3
+
+    img_mem, u_min, u_max, v_min, v_max = generate_xray(
+        cloud, origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=w_min, w_max=w_max, clip_percentile=0.0,
+    )
+    img_mem_cut = overlay_section_cut(
+        img_mem, cloud, origin, u_hat, v_hat, n_hat, u_min, v_min, 0.05,
+        cut_half_width=cut_half_width, point_size=cut_point_size,
+    )
+
+    img_s, su_min, su_max, sv_min, sv_max, cut_pixels = generate_xray_streaming(
+        lambda i: parts[i], list(range(6)), origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=w_min, w_max=w_max, clip_percentile=0.0,
+        cut_half_width=cut_half_width,
+    )
+    img_s_cut = _paint_cut_pixels(img_s, cut_pixels, img_s.width, cut_point_size, False)
+
+    assert np.array_equal(np.asarray(img_mem), np.asarray(img_s))  # base xray, no cut
+    assert np.array_equal(np.asarray(img_mem_cut), np.asarray(img_s_cut))  # with cut painted
+
+
+def test_streaming_bounds_include_sparse_connected_chimney():
+    """Gating test for the streaming path's exact-histogram bounds
+    (_grid_bounds_from_hist): split across multiple units so the merge
+    across units is exercised, and assert agreement with the in-memory
+    _connected_range-based result within one _TRIM_BIN_M bin (0.25 m) --
+    the streaming histogram anchors bins at an absolute lattice rather than
+    at the caller's own min, so exact equality isn't expected, only
+    agreement within one bin width. Ships the sparse-connected chimney
+    correctly (not silently under-sampled away) or this test fails."""
+    from cloud2section.projection import _TRIM_BIN_M
+
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _chimney_cloud()
+    parts = np.array_split(cloud, 5)
+
+    _img_mem, u_min_mem, u_max_mem, v_min_mem, v_max_mem = generate_xray(
+        cloud, origin, u_hat, v_hat, n_hat, cell_size=0.05, w_min=-1.0, w_max=1.0,
+    )
+    _img_s, u_min_s, u_max_s, v_min_s, v_max_s, _cut = generate_xray_streaming(
+        lambda i: parts[i], list(range(5)), origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0,
+    )
+    assert v_max_s >= 5.0   # chimney top + margin included, same as test_xray_bounds_...
+    for mem, s in ((u_min_mem, u_min_s), (u_max_mem, u_max_s),
+                   (v_min_mem, v_min_s), (v_max_mem, v_max_s)):
+        assert abs(mem - s) <= _TRIM_BIN_M
+
+
+def test_generate_xray_streaming_merge_path_matches_single_pass():
+    """More units than _STREAM_MERGE_EVERY (16) so the periodic per-unit
+    unique-id merge actually triggers, not just the final merge."""
+    from cloud2section.projection import _STREAM_MERGE_EVERY
+    assert _STREAM_MERGE_EVERY < 40   # sanity: this split must exceed it
+
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud(n=40000, seed=5)
+    parts = np.array_split(cloud, 40)
+
+    img_mem, *bounds_mem = generate_xray(
+        cloud, origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0, clip_percentile=0.0,
+    )
+    img_s, *bounds_s, _cut = generate_xray_streaming(
+        lambda i: parts[i], list(range(40)), origin, u_hat, v_hat, n_hat,
+        cell_size=0.05, w_min=-1.0, w_max=1.0, clip_percentile=0.0,
+    )
+    assert np.array_equal(np.asarray(img_mem), np.asarray(img_s))
+    assert bounds_mem == pytest.approx(bounds_s, abs=1e-6)
+
+
+def test_generate_xray_streaming_no_units_raises():
+    with pytest.raises(ValueError, match="No cloud units"):
+        generate_xray_streaming(
+            lambda u: np.zeros((0, 3)), [],
+            np.zeros(3), np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0]),
+            np.array([0.0, 1.0, 0.0]), cell_size=0.05, w_min=-1.0, w_max=1.0,
+        )
+
+
+def test_generate_xray_streaming_no_points_in_slab_raises():
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud(n=1000, seed=6)
+    with pytest.raises(ValueError, match="No points found in slab"):
+        generate_xray_streaming(
+            lambda i: cloud, [0], origin, u_hat, v_hat, n_hat,
+            cell_size=0.05, w_min=100.0, w_max=101.0,
+        )

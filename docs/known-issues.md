@@ -3,10 +3,13 @@
 - **FreeCAD cursor offset**: resolved by design — all images are flat on
   the XY plane, the top working plane is always active. No per-section
   proxy, no cursor offset issue.
-- `--only` re-loads the full cloud; a bounding-box pre-filter would speed
-  this up for large clouds with many spatially separated sections (it does
-  merge into the existing `sections.json`, so untouched images keep their
-  placement — only the cloud read is unoptimised).
+- `--only` re-loads the full cloud **when that job doesn't stream** (see
+  the streaming-render entry below — a streaming-eligible `--only` job now
+  reads its cloud in bounded chunks instead); a bounding-box pre-filter
+  would still speed up the non-streaming case for large clouds with many
+  spatially separated sections (it does merge into the existing
+  `sections.json`, so untouched images keep their placement — only the
+  cloud read is unoptimised there).
 - Intensity channel not yet used as an alternative X-ray accumulation
   source.
 - `flip_y` option not implemented (may be needed for some FreeCAD
@@ -16,24 +19,36 @@
   Still open: per-element absolute-height annotation on individual
   sections/facades (only the shared Z0 Level line and each plan's origin
   text carry it today).
-- Aggregate render-time memory for a full ~300-station scan-group project
-  is unsolved — see @concurrency-memory.md's "Multi-cloud memory note". The
-  same ceiling applies to a single pre-merged/"unified" E57 export (one
-  scan, hundreds of millions of points): `cli._load_e57` reads it in
-  bounded chunks now (fixed in this version — a real 944M-point, 28 GB
-  single-scan file used to OOM the whole process just opening the GUI
-  preview), so it no longer crashes on *load*, but the actual full-
-  resolution `run`/export still needs the whole cloud resident at once
-  (`cli._load_all_clouds` → `projection.generate_xray`) — for a scan that
-  size, that resident array alone (~20+ GB) can still exceed a laptop's
-  available RAM even though loading it no longer multiplies that further.
-  A true streaming `generate_xray` (bounded memory through the actual
-  render, not just the read) is the same unattempted effort as the scan-
-  group case, generalized to "one huge unit" instead of "many small ones".
-  The GUI's own top/side preview (`gui.CloudLoader` /
-  `cli._preview_chunk_units` / `cli.E57PreviewChunkReader`) already streams
-  a single huge scan the same way it streams a scan-group's many files, in
-  bounded chunks — that's what the fix above covers.
+- Aggregate render-time memory: **solved for xray-mode facades/sections/
+  plans/plan-regions on E57 clouds** (`projection.generate_xray_streaming`,
+  wired into `cli.run()`'s per-job decision — see @concurrency-memory.md's
+  "Streaming render" section). A job whose clouds would exceed available
+  RAM streams them directly from disk in bounded chunks instead of going
+  through the shared resident array `cli._load_all_clouds` builds for
+  everything else, so neither a full ~300-station scan-group project nor a
+  single pre-merged/"unified" E57 export (one scan, hundreds of millions of
+  points — a real 944M-point, 28 GB single-scan file used to OOM the whole
+  process) needs to be fully resident to render.
+  Still open, deliberately out of scope for this fix:
+    - **`surface` render mode** — its depth-buffer rasterize needs one
+      global sort over the whole retained point set to resolve per-pixel
+      depth winners; a correct chunked version needs a cross-chunk
+      max-depth merge per pixel, a materially different algorithm change.
+      Its existing mitigation (10 GB/worker budgeting, see
+      @concurrency-memory.md) is unchanged.
+    - **LAS/LAZ clouds** — `cli._load_las` still reads the whole file in
+      one `laspy` call; there is no chunked LAS/LAZ reader yet (laspy does
+      expose a native `chunk_iterator()` API — adding one, on the same
+      `cli._stream_units`/`CloudUnitReader` "unit" abstraction the E57 path
+      uses, is a smaller, separate follow-up).
+    - A job that can't stream (surface mode, or any LAS/LAZ cloud) and
+      still looks too big for RAM gets only a residual warning, same as
+      before this fix — `cli.run()` still loads and renders it the old way.
+  The GUI's own top/side preview (`gui.CloudLoader` / `cli._stream_units` /
+  `cli.CloudUnitReader`) already streamed a single huge scan the same way
+  it streams a scan-group's many files, in bounded chunks, before this fix
+  — that machinery (renamed from its preview-only names since it's now
+  shared) is what the full-resolution render path above reuses.
 - Plan regions (see CLAUDE.md's "Plan regions") only apply in xray mode —
   a surface-mode plan with regions renders with just the plan's global
   range plus a `[WARNING]`; extending `generate_surface`'s depth-buffer

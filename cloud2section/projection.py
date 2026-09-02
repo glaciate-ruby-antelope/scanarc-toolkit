@@ -140,6 +140,45 @@ def _project_filter(
     return u_f, v_f, w_f, c_f, src_f
 
 
+def _stream_point_masks(
+    u: np.ndarray,
+    v: np.ndarray,
+    w: np.ndarray,
+    w_min: float,
+    w_max: float,
+    regions: list[tuple[float, float, float, float, float, float]] | None,
+    cut_half_width: float | None,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+    """Per-unit mask computation shared by both `generate_xray_streaming`
+    passes, so bounds (pass 1) and accumulation (pass 2) can never disagree
+    on which points are in-slab.
+
+    Returns `(slab_mask, w_min_eff, w_max_eff, cut_mask)`:
+      - `w_min_eff`/`w_max_eff` are `None` unless `regions` is given (a
+        per-point z-range override via axis-aligned world rectangles --
+        only meaningful when `u, v` are world X, Y, i.e. plans; same
+        restriction and `np.where` cascade as `generate_xray_plan_regions`).
+      - `cut_mask` is `None` unless `cut_half_width` is given (a section's
+        cut-overlay band, independent of `slab_mask`/`regions` -- mirrors
+        `overlay_section_cut`'s own separate filter).
+    """
+    if regions:
+        w_min_eff = np.full(len(u), w_min, dtype=np.float64)
+        w_max_eff = np.full(len(u), w_max, dtype=np.float64)
+        for rx_min, ry_min, rx_max, ry_max, rz_bottom, rz_top in regions:
+            in_rect = (u >= rx_min) & (u <= rx_max) & (v >= ry_min) & (v <= ry_max)
+            w_min_eff = np.where(in_rect, rz_bottom, w_min_eff)
+            w_max_eff = np.where(in_rect, rz_top, w_max_eff)
+        slab_mask = (w >= w_min_eff) & (w <= w_max_eff)
+    else:
+        w_min_eff = w_max_eff = None
+        slab_mask = (w >= w_min) & (w <= w_max)
+    cut_mask = None
+    if cut_half_width is not None:
+        cut_mask = (w >= -cut_half_width) & (w <= cut_half_width)
+    return slab_mask, w_min_eff, w_max_eff, cut_mask
+
+
 def _connected_range(x: np.ndarray) -> tuple[float, float]:
     """Extent of the structure *connected* to the main point mass along one
     projected axis.
@@ -208,6 +247,19 @@ def _compute_grid_bounds(
         v_min = float(v_f.min())
         v_max = float(v_f.max())
 
+    return _finalize_grid_bounds(u_min, u_max, v_min, v_max, cell_size, padding_m)
+
+
+def _finalize_grid_bounds(
+    u_min: float, u_max: float, v_min: float, v_max: float,
+    cell_size: float, padding_m: float,
+) -> tuple[float, float, float, float, int, int]:
+    """Shared tail of `_compute_grid_bounds`/`_grid_bounds_from_hist`: adds the
+    proportional + absolute margin and sizes the pixel grid, guarding against
+    a pathologically large grid. Extracted so the in-memory and streaming
+    bounds paths -- which compute the tight (unmargined) extent differently
+    (a resident array vs. a running histogram) -- can never diverge on what
+    happens to that extent afterward."""
     margin_u = _MARGIN_FRAC * (u_max - u_min) + padding_m
     margin_v = _MARGIN_FRAC * (v_max - v_min) + padding_m
     u_min -= margin_u
@@ -223,6 +275,112 @@ def _compute_grid_bounds(
             "Increase cell_size or reduce slab extent."
         )
     return u_min, u_max, v_min, v_max, n_cols, n_rows
+
+
+def _update_axis_hist(hist: dict[int, int], x: np.ndarray, bin_size: float) -> None:
+    """Accumulate exact per-bin occupancy for one chunk/unit into a running
+    sparse counter -- bin index = floor(x / bin_size), a lattice anchored at
+    0 (not at the caller's eventual min/max), so passes/chunks/units never
+    need to agree on a shared lo/hi up front. Used by the streaming bounds
+    path (`_grid_bounds_from_hist`) as an exact substitute for the resident
+    `np.histogram` call `_connected_range` makes on a full array."""
+    if len(x) == 0:
+        return
+    idx = np.floor(x / bin_size).astype(np.int64)
+    uniq, counts = np.unique(idx, return_counts=True)
+    for i, c in zip(uniq.tolist(), counts.tolist()):
+        hist[i] = hist.get(i, 0) + c
+
+
+def _connected_range_from_hist(
+    hist: dict[int, int], bin_size: float, total_n: int,
+) -> tuple[float, float]:
+    """Same connected-extent walk as `_connected_range` (see its docstring),
+    sourced from an exact sparse histogram accumulated across streamed units
+    instead of one resident array. Bin anchoring differs from
+    `_connected_range` (an absolute 0-anchored lattice here, vs. one anchored
+    at the caller's own min in `_connected_range`), so results can differ by
+    up to one bin width from the in-memory path -- verified within `bin_size`
+    tolerance by `test_streaming_bounds_include_sparse_connected_chimney`."""
+    if not hist:
+        return 0.0, 0.0
+    keys = sorted(hist)
+    lo_bin, hi_bin = keys[0], keys[-1]
+    if hi_bin == lo_bin:
+        lo = lo_bin * bin_size
+        return lo, lo + bin_size
+    occupied_threshold = max(4.0, total_n * _TRIM_MIN_FRAC)
+    start = max(hist, key=hist.get)  # densest bin
+    top = start
+    gap = 0
+    for b in range(start + 1, hi_bin + 1):
+        if hist.get(b, 0) >= occupied_threshold:
+            top = b
+            gap = 0
+        else:
+            gap += 1
+            if gap > _TRIM_MAX_GAP_BINS:
+                break
+    bottom = start
+    gap = 0
+    for b in range(start - 1, lo_bin - 1, -1):
+        if hist.get(b, 0) >= occupied_threshold:
+            bottom = b
+            gap = 0
+        else:
+            gap += 1
+            if gap > _TRIM_MAX_GAP_BINS:
+                break
+    return float(bottom * bin_size), float((top + 1) * bin_size)
+
+
+def _percentile_from_hist(
+    hist: dict[int, int], bin_size: float, total_n: int, pct: float,
+) -> float:
+    """Weighted quantile off the cumulative histogram, quantized to
+    `bin_size` -- a bounded approximation of `np.percentile` (exact to
+    within one bin), used by the streaming bounds path in place of a full
+    resident-array percentile call."""
+    if not hist or total_n <= 0:
+        return 0.0
+    target = pct / 100.0 * total_n
+    cum = 0
+    last_bin = None
+    for b in sorted(hist):
+        cum += hist[b]
+        last_bin = b
+        if cum >= target:
+            return float(b * bin_size)
+    return float((last_bin + 1) * bin_size)
+
+
+def _grid_bounds_from_hist(
+    u_hist: dict[int, int],
+    v_hist: dict[int, int],
+    u_min_exact: float,
+    u_max_exact: float,
+    v_min_exact: float,
+    v_max_exact: float,
+    total_n: int,
+    cell_size: float,
+    clip_percentile: float,
+    padding_m: float,
+    bin_size: float = _TRIM_BIN_M,
+) -> tuple[float, float, float, float, int, int]:
+    """Streaming equivalent of `_compute_grid_bounds`: same union-of-
+    percentile-and-connected-extent logic, sourced from exact running
+    histograms/min/max instead of one resident (u, v) array — see
+    `generate_xray_streaming`."""
+    if clip_percentile > 0.0 and total_n > 100:
+        cu_min, cu_max = _connected_range_from_hist(u_hist, bin_size, total_n)
+        cv_min, cv_max = _connected_range_from_hist(v_hist, bin_size, total_n)
+        u_min = min(_percentile_from_hist(u_hist, bin_size, total_n, clip_percentile * 100), cu_min)
+        u_max = max(_percentile_from_hist(u_hist, bin_size, total_n, (1.0 - clip_percentile) * 100), cu_max)
+        v_min = min(_percentile_from_hist(v_hist, bin_size, total_n, clip_percentile * 100), cv_min)
+        v_max = max(_percentile_from_hist(v_hist, bin_size, total_n, (1.0 - clip_percentile) * 100), cv_max)
+    else:
+        u_min, u_max, v_min, v_max = u_min_exact, u_max_exact, v_min_exact, v_max_exact
+    return _finalize_grid_bounds(u_min, u_max, v_min, v_max, cell_size, padding_m)
 
 
 def _auto_cell_size(
@@ -577,6 +735,204 @@ def render_top_view(
 #      count-and-sum.
 _STREAM_RESERVOIR_CAP = 3_000_000
 _STREAM_MERGE_EVERY = 16
+
+
+def generate_xray_streaming(
+    load_fn,
+    units: list,
+    origin: np.ndarray,
+    u_hat: np.ndarray,
+    v_hat: np.ndarray,
+    n_hat: np.ndarray,
+    cell_size: float,
+    w_min: float,
+    w_max: float,
+    n_voxel_layers: int = 64,
+    padding_m: float = 0.0,
+    clip_percentile: float = 0.001,
+    regions: list[tuple[float, float, float, float, float, float]] | None = None,
+    cut_half_width: float | None = None,
+    transparent: bool = False,
+    dark_background: bool = False,
+    progress_cb=None,
+) -> tuple[Image.Image, float, float, float, float, np.ndarray | None]:
+    """Full-resolution streaming equivalent of `generate_xray`/
+    `generate_xray_plan_regions`, for a cloud too large to hold resident in
+    RAM. Reads `units` (see `cli._stream_units`) one at a time via
+    `load_fn(unit) -> (N,3) float64`, twice (pass 1 finds exact grid bounds,
+    pass 2 accumulates), never holding more than one unit's points resident
+    at once.
+
+    This is a sibling of the GUI preview's `_generate_xray_streaming` (kept
+    frozen -- do not extend it instead of this function; broadening its
+    contract risks the preview picking up render-path assumptions it
+    doesn't need), sharing only the chunking/dedup primitives, not its
+    simplifications:
+      - `w_min`/`w_max` are REQUIRED, verbatim POLICY inputs (a facade's
+        slab, a plan's z-range) -- NEVER derived from the streamed data.
+        Getting this wrong would silently change voxel-layer encoding
+        relative to every golden-tested in-memory render.
+      - `origin` is a real plane origin (facades/sections use a nonzero
+        one); the preview assumes zero.
+      - Bounds come from an EXACT sparse histogram of the in-slab (u, v)
+        accumulated across every unit (`_grid_bounds_from_hist`), not a
+        capped reservoir sample -- a reservoir risks silently under-
+        sampling a real sparse-but-connected feature (a chimney) that the
+        percentile/connected-range trim exists to protect. Acceptable for a
+        screen preview; not for an exported drawing.
+      - `regions` (plan-only, axis-aligned world rectangles -- same
+        restriction as `generate_xray_plan_regions`) and `cut_half_width`
+        (a section's cut-overlay band) are supported; the preview has
+        neither.
+      - Tone-mapped via the real `_tonemap_xray`, so `transparent`/
+        `dark_background` match the in-memory path exactly (the preview's
+        `_tonemap_streamed_voxels` is opaque/light-background only).
+
+    Returns `(img, u_min, u_max, v_min, v_max, cut_pixels)`. `cut_pixels`,
+    when `cut_half_width` was given, is a deduped array of row-flipped,
+    image-space pixel ids ready for `_paint_cut_pixels` -- `None` otherwise.
+
+    Every unit must be read exactly once per pass, in the same order both
+    passes use -- see `cli.CloudUnitReader`'s docstring: this libE57Format
+    build's forward-only reader desyncs SILENTLY (no exception) if a unit is
+    ever skipped.
+    """
+    if not units:
+        raise ValueError("No cloud units to render.")
+    ou = float(origin @ u_hat)
+    ov = float(origin @ v_hat)
+    ow = float(origin @ n_hat)
+    n_units = len(units)
+
+    # --- Pass 1: exact bounds (sparse histogram + running min/max) ---
+    u_hist: dict[int, int] = {}
+    v_hist: dict[int, int] = {}
+    u_min_exact = u_max_exact = v_min_exact = v_max_exact = None
+    total_n = 0
+    for i, unit in enumerate(units):
+        if progress_cb:
+            progress_cb(i, 2 * n_units)
+        pts = load_fn(unit)
+        u = pts @ u_hat; u -= ou
+        v = pts @ v_hat; v -= ov
+        w = pts @ n_hat; w -= ow
+        del pts
+        slab_mask, _, _, _ = _stream_point_masks(u, v, w, w_min, w_max, regions, None)
+        u_s = u[slab_mask]
+        v_s = v[slab_mask]
+        del u, v, w, slab_mask
+        if len(u_s):
+            _update_axis_hist(u_hist, u_s, _TRIM_BIN_M)
+            _update_axis_hist(v_hist, v_s, _TRIM_BIN_M)
+            fu_min, fu_max = float(u_s.min()), float(u_s.max())
+            fv_min, fv_max = float(v_s.min()), float(v_s.max())
+            u_min_exact = fu_min if u_min_exact is None else min(u_min_exact, fu_min)
+            u_max_exact = fu_max if u_max_exact is None else max(u_max_exact, fu_max)
+            v_min_exact = fv_min if v_min_exact is None else min(v_min_exact, fv_min)
+            v_max_exact = fv_max if v_max_exact is None else max(v_max_exact, fv_max)
+            total_n += len(u_s)
+        del u_s, v_s
+
+    if total_n == 0:
+        raise ValueError(
+            f"No points found in slab (w_min={w_min:.3f}, w_max={w_max:.3f}). "
+            "Check slab_depth and section placement."
+        )
+    u_min, u_max, v_min, v_max, n_cols, n_rows = _grid_bounds_from_hist(
+        u_hist, v_hist, u_min_exact, u_max_exact, v_min_exact, v_max_exact,
+        total_n, cell_size, clip_percentile, padding_m,
+    )
+    del u_hist, v_hist
+
+    # --- Pass 2: re-stream, chunk, encode+dedup voxel ids (xray) and,
+    # if requested, cut-band pixel ids (section cut overlay) ---
+    depth_range = w_max - w_min
+    uniq_parts: list[np.ndarray] = []
+    cut_parts: list[np.ndarray] | None = [] if cut_half_width is not None else None
+
+    def _merge():
+        nonlocal uniq_parts
+        if len(uniq_parts) > 1:
+            uniq_parts = [np.unique(np.concatenate(uniq_parts))]
+
+    def _merge_cut():
+        nonlocal cut_parts
+        if cut_parts is not None and len(cut_parts) > 1:
+            cut_parts = [np.unique(np.concatenate(cut_parts))]
+
+    for i, unit in enumerate(units):
+        if progress_cb:
+            progress_cb(n_units + i, 2 * n_units)
+        pts = load_fn(unit)
+        u = pts @ u_hat; u -= ou
+        v = pts @ v_hat; v -= ov
+        w = pts @ n_hat; w -= ow
+        del pts
+        slab_mask, w_min_eff, w_max_eff, cut_mask = _stream_point_masks(
+            u, v, w, w_min, w_max, regions, cut_half_width,
+        )
+        u_s = u[slab_mask].astype(np.float32)
+        v_s = v[slab_mask].astype(np.float32)
+        w_s = w[slab_mask].astype(np.float32)
+        if regions:
+            w_min_s = w_min_eff[slab_mask].astype(np.float32)
+            w_max_s = w_max_eff[slab_mask].astype(np.float32)
+        if cut_mask is not None and cut_mask.any():
+            u_cut = u[cut_mask]
+            v_cut = v[cut_mask]
+            col_c = np.clip(((u_cut - u_min) / cell_size).astype(np.int32), 0, n_cols - 1)
+            row_c = np.clip(((v_cut - v_min) / cell_size).astype(np.int32), 0, n_rows - 1)
+            row_flip = (n_rows - 1) - row_c
+            flat = row_flip.astype(np.int64) * n_cols + col_c.astype(np.int64)
+            cut_parts.append(np.unique(flat))
+            del u_cut, v_cut, col_c, row_c, row_flip, flat
+        del u, v, w, slab_mask, cut_mask
+
+        chunk = _chunk_pts()
+        for s in range(0, len(u_s), chunk):
+            col_idx, row_idx = _project_to_pixels(
+                u_s[s:s + chunk], v_s[s:s + chunk],
+                u_min, v_min, cell_size, n_cols, n_rows,
+            )
+            vox = row_idx.astype(np.int64) * n_cols + col_idx
+            vox *= n_voxel_layers
+            if regions:
+                dr = np.maximum(w_max_s[s:s + chunk] - w_min_s[s:s + chunk], 1e-9)
+                vox += np.clip(
+                    ((w_s[s:s + chunk] - w_min_s[s:s + chunk]) / dr * n_voxel_layers)
+                    .astype(np.int64),
+                    0, n_voxel_layers - 1,
+                )
+            elif depth_range >= 1e-9:
+                vox += np.clip(
+                    ((w_s[s:s + chunk] - w_min) / depth_range * n_voxel_layers)
+                    .astype(np.int64),
+                    0, n_voxel_layers - 1,
+                )
+            uniq_parts.append(np.unique(vox))
+        del u_s, v_s, w_s
+        if regions:
+            del w_min_s, w_max_s
+
+        if (i + 1) % _STREAM_MERGE_EVERY == 0:
+            _merge()
+            _merge_cut()
+    _merge()
+    _merge_cut()
+
+    unique_3d = uniq_parts[0] if uniq_parts else np.empty(0, dtype=np.int64)
+    unique_2d = unique_3d // n_voxel_layers
+    accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
+    accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
+    img = _tonemap_xray(accumulation, transparent, dark_background)
+
+    cut_pixels = None
+    if cut_parts is not None:
+        cut_pixels = cut_parts[0] if cut_parts else np.empty(0, dtype=np.int64)
+
+    if progress_cb:
+        progress_cb(2 * n_units, 2 * n_units)
+    return img, u_min, u_max, v_min, v_max, cut_pixels
 
 
 def _stream_reservoir_sample(u: np.ndarray, v: np.ndarray, cap: int) -> tuple[np.ndarray, np.ndarray]:
@@ -1271,14 +1627,32 @@ def overlay_section_cut(
     # Deduplicate pixels before expanding to kernel
     flat = row_flip.astype(np.int64) * n_cols + col_idx.astype(np.int64)
     unique_flat = np.unique(flat)
+    return _paint_cut_pixels(img, unique_flat, n_cols, point_size, dark_background)
+
+
+def _paint_cut_pixels(
+    img: Image.Image,
+    unique_flat: np.ndarray | None,
+    n_cols: int,
+    point_size: int,
+    dark_background: bool,
+) -> Image.Image:
+    """Shared tail of `overlay_section_cut`: paint thick marks at pixel ids
+    already computed as row-flipped, image-space `row*n_cols+col` indices
+    (see `overlay_section_cut` and `generate_xray_streaming`'s
+    `cut_half_width` path, which both produce `unique_flat` the same way).
+    A no-op if `unique_flat` is `None` or empty."""
+    if unique_flat is None or len(unique_flat) == 0:
+        return img
+    n_rows = img.height
     uf_row = (unique_flat // n_cols).astype(np.int32)
     uf_col = (unique_flat % n_cols).astype(np.int32)
 
     arr = np.array(img)
-    # ink+opaque, ink chosen by dark_background (see the docstring above) --
-    # NOT by img.mode, since a transparent image's own ink can now be either
-    # colour. Alpha (where the mode carries one) is always forced to fully
-    # opaque, same as before.
+    # ink+opaque, ink chosen by dark_background (see overlay_section_cut's
+    # docstring) -- NOT by img.mode, since a transparent image's own ink can
+    # be either colour. Alpha (where the mode carries one) is always forced
+    # to fully opaque, same as before.
     ink = np.uint8(255) if dark_background else np.uint8(0)
     mark = {
         "L":    ink,

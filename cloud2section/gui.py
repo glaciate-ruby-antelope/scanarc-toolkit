@@ -622,17 +622,10 @@ class CloudLoader(QThread):
     def run(self):
         chunk_reader = None
         try:
-            from .cli import _load_points, _preview_chunk_units, E57PreviewChunkReader
+            from .cli import _stream_units, CloudUnitReader
             from .projection import render_top_and_side_streaming
 
-            chunk_reader = E57PreviewChunkReader()
-
-            def _load_xyz(unit):
-                if unit[0] == "whole":
-                    xyz, _rgb = _load_points(unit[1])
-                    return xyz
-                _, p, scan_idx, n_chunks = unit
-                return chunk_reader.read_chunk(p, scan_idx, n_chunks)
+            chunk_reader = CloudUnitReader()
 
             # Streaming render: reads each unit once per pass (2 reads/unit
             # total for BOTH views together) and never holds more than one
@@ -642,7 +635,7 @@ class CloudLoader(QThread):
             # the old whole-cloud-resident version, but bounded memory
             # instead of an OOM crash on a large scan group.
             #
-            # A "unit" is usually one whole file, but `_preview_chunk_units`
+            # A "unit" is usually one whole file, but `_stream_units`
             # splits a single huge E57 scan (a pre-merged/"unified" export --
             # one FILE, but hundreds of millions of points) into several
             # bounded chunks first: file-level streaming alone is a no-op
@@ -664,9 +657,9 @@ class CloudLoader(QThread):
                 if self.isInterruptionRequested():
                     raise _LoadInterrupted()
                 self.progress.emit(5 + int(90 * done / max(1, total)), "Rendering preview…")
-            units = _preview_chunk_units(self._las_files)
+            units = _stream_units(self._las_files)
             top_img, top_bounds, side_img, side_bounds = render_top_and_side_streaming(
-                _load_xyz, units, cell_size=0.02, n_voxel_layers=64,
+                chunk_reader.load_xyz, units, cell_size=0.02, n_voxel_layers=64,
                 progress_cb=_progress,
             )
             xu_min, xu_max, xv_min, xv_max = top_bounds

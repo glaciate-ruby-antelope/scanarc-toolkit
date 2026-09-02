@@ -83,8 +83,73 @@ single-resident-set memory profile); only a disabled-cloud render pays a
 small subset-copy cost.
 
 **Aggregate render-time memory for a full ~300-station scan-group project
-is an unsolved, stated-explicit limitation**: `_load_all_clouds`
-resident-loads every cloud as float64 XYZ; 300 cropped stations at a
-plausible 10-20M points each is 3-6 **billion** points (70+ GB) — an order
-of magnitude past the documented tested ceiling (~225M points / 32 GB).
-*Rendering* a fully-merged 300-station project remains unsolved.
+is solved for xray-mode jobs on E57 clouds** via the streaming render path
+below — `_load_all_clouds` resident-loading every cloud as float64 XYZ
+(300 cropped stations at a plausible 10-20M points each is 3-6 **billion**
+points / 70+ GB, an order of magnitude past the documented tested ceiling
+of ~225M points / 32 GB) is simply never invoked for a job that streams.
+Surface mode and LAS/LAZ clouds still hit this ceiling — see
+@known-issues.md's "Aggregate render-time memory" entry for what remains
+open.
+
+## Streaming render
+
+`cli.run()` decides **per job**, before loading anything, whether that
+job's own clouds would exceed available RAM (same header-only point-count
+estimate and `MemAvailable` check the old preflight warning used, just
+scoped to one job's clouds instead of the whole project). A job that's
+xray-mode with every cloud `.e57` (`cli._job_can_stream`) and looks too big
+renders via `projection.generate_xray_streaming` instead: it reads its
+clouds directly from disk, one bounded chunk at a time (`cli._stream_units`
+/ `cli.CloudUnitReader` — the same unit/reader machinery `gui.CloudLoader`'s
+preview uses, generalized from preview-only names since it's now shared),
+and never holds more than one chunk's points resident. `_load_all_clouds`
+is then only called for the clouds non-streaming jobs still need (scoped to
+their union, not unconditionally every project cloud) — skipped entirely
+when every selected job streams.
+
+Because a streaming job re-reads its own cloud file(s) from disk rather
+than sharing the once-loaded resident array, `run()` forces `n_jobs = 1`
+for the WHOLE batch the moment any job streams (before the fork pool would
+otherwise be created) — running N workers each independently re-reading the
+same huge file concurrently would thrash disk I/O for no benefit. This only
+changes behaviour for `--jobs 0`/explicit `N > 1` ("Process all"); the
+default `--jobs 1` and the GUI's `--only <name>` background-queue calls
+were already sequential.
+
+`generate_xray_streaming` is a two-pass sibling of the GUI preview's own
+`_generate_xray_streaming` (kept frozen — the streaming render intentionally
+does NOT reuse or extend it), differing in every place the preview cuts a
+corner acceptable for a screen preview but not an exported drawing:
+- `w_min`/`w_max` (a facade's slab, a plan's z-range) are required, verbatim
+  policy inputs, never derived from the streamed data.
+- A real plane `origin` is supported (facades/sections), not assumed zero.
+- Bounds come from an **exact sparse histogram** of the in-slab (u, v)
+  accumulated across every unit, not the preview's capped reservoir sample
+  — a reservoir risks silently under-sampling a real sparse-but-connected
+  feature (a chimney) the percentile/connected-range trim exists to
+  protect. The histogram uses an absolute 0-anchored bin lattice (so passes/
+  units never need to agree on a shared low/high up front), which can
+  disagree with the in-memory percentile-based bounds by up to one bin
+  width (`_TRIM_BIN_M`, 0.25 m) — `tests/test_projection.py`'s
+  `test_streaming_bounds_include_sparse_connected_chimney` gates this.
+- Plan regions (per-point z-range override) and a section's cut-overlay
+  band are supported, folded into the same two passes rather than costing
+  extra cloud reads.
+- Tone-mapped via the real `_tonemap_xray`, so `transparent`/
+  `dark_background` match the in-memory path exactly.
+
+`tests/test_projection.py`'s `generate_xray_streaming` equivalence tests
+pass `clip_percentile=0.0` to isolate the per-chunk projection/mask/voxel-
+accumulation logic (asserted bit-identical to `generate_xray`/
+`generate_xray_plan_regions`/`overlay_section_cut`) from the bounds-
+approximation question above, which has its own dedicated, explicitly-
+toleranced test.
+
+Not yet streamed (see @known-issues.md): `surface` render mode (its
+depth-buffer rasterize needs one global sort over the whole retained point
+set — a correct chunked version needs a cross-chunk max-depth merge per
+pixel, a separate effort) and LAS/LAZ clouds (no chunked reader yet; laspy
+does expose a native `chunk_iterator()` API for a future follow-up). A job
+that can't stream and still looks too big for RAM gets only the old
+residual warning.

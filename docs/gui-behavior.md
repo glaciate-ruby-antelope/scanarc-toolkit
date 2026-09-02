@@ -328,13 +328,18 @@ combined scan for a whole project) can be a single `scan_count == 1` file
 with hundreds of millions of points — pye57's own `read_scan` allocates one
 buffer sized to the WHOLE scan, which OOM-killed the process on a real
 944M-point, 28 GB single-scan file just opening the preview. Before calling
-`CloudLoader`, `cli._preview_chunk_units` expands any E57 scan larger than
-`_PREVIEW_E57_CHUNK_PTS` into several `("e57chunk", path, scan_index,
+`CloudLoader`, `cli._stream_units` expands any E57 scan larger than
+`_STREAM_E57_CHUNK_PTS` into several `("e57chunk", path, scan_index,
 n_chunks)` units instead of one `("whole", path)` unit — `n_files` in
 `render_top_and_side_streaming` becomes the chunk count, so the existing
 reservoir-cap and progress-callback math (already divided by `n_files`)
 naturally stays bounded/fine-grained with no changes to projection.py.
-`cli.E57PreviewChunkReader` delivers the chunks: this libE57Format build's
+This same unit/reader machinery (renamed from preview-only names — it's no
+longer preview-only, see @known-issues.md's "Aggregate render-time memory")
+is reused by `cli.run()`'s full-resolution streaming render.
+`cli.CloudUnitReader` delivers the chunks (via its `load_xyz` method, the
+shared `load_fn` both the preview and the full-resolution streaming render
+pass in): this libE57Format build's
 `CompressedVectorReader.seek()` raises `ErrorNotImplemented`, so a chunk
 can't be re-read by position on demand — the reader instead keeps one
 open forward-only reader per (path, scan_index), handing out the next
