@@ -616,3 +616,125 @@ class TestCleanupReplacedPngs:
         _cleanup_replaced_pngs(tmp_path / "sections.json", [], tmp_path)
 
 
+class TestE57ChunkedLoad:
+    """`_load_e57` was rewritten to read in bounded chunks via the low-level
+    libe57 reader instead of pye57.read_scan's whole-scan buffer allocation
+    (a real 944M-point single-scan E57 export OOM-killed the process on
+    that path -- see docs/known-issues.md). These tests build a small
+    synthetic 2-scan E57 (one posed + coloured + one invalid point, one
+    identity-pose + colourless) with pye57's own writer, so a regression in
+    the chunked reader's pose/invalid-point/colour handling shows up as a
+    mismatch against pye57's own `read_scan`, not just "no crash"."""
+
+    @staticmethod
+    def _write_synthetic_e57(path):
+        import pye57
+        e57 = pye57.E57(str(path), mode="w")
+        n0 = 10
+        x0 = np.arange(n0, dtype=np.float64)
+        y0 = np.zeros(n0, dtype=np.float64)
+        z0 = np.zeros(n0, dtype=np.float64)
+        invalid0 = np.zeros(n0, dtype=np.int8)
+        invalid0[3] = 1   # one point dropped by both the old and new readers
+        cr = np.arange(n0, dtype=np.uint8)
+        cg = (np.arange(n0, dtype=np.uint8) * 2)
+        cb = (np.arange(n0, dtype=np.uint8) * 3)
+        rotation = np.array([np.cos(np.pi / 4), 0, 0, np.sin(np.pi / 4)])  # 90 deg about Z
+        translation = np.array([10.0, 20.0, 30.0])
+        e57.write_scan_raw(
+            {
+                "cartesianX": x0, "cartesianY": y0, "cartesianZ": z0,
+                "cartesianInvalidState": invalid0,
+                "colorRed": cr, "colorGreen": cg, "colorBlue": cb,
+            },
+            rotation=rotation, translation=translation,
+        )
+        n1 = 7
+        x1 = np.arange(n1, dtype=np.float64) + 100
+        y1 = np.arange(n1, dtype=np.float64) + 200
+        z1 = np.zeros(n1, dtype=np.float64)
+        e57.write_scan_raw({"cartesianX": x1, "cartesianY": y1, "cartesianZ": z1})
+        e57.close()
+
+    def _baseline_xyz(self, path):
+        """What pye57's own (unmodified) read_scan produces, pose applied,
+        invalid points dropped -- the ground truth the chunked reader must
+        reproduce exactly."""
+        import pye57
+        e57 = pye57.E57(str(path))
+        parts = []
+        for i in range(e57.scan_count):
+            data = e57.read_scan(i, ignore_missing_fields=True)
+            parts.append(np.stack([data["cartesianX"], data["cartesianY"], data["cartesianZ"]], axis=1))
+        e57.close()
+        return np.vstack(parts)
+
+    def test_load_e57_matches_pose_and_invalid_filtering(self, tmp_path):
+        from cloud2section.cli import _load_e57
+        path = tmp_path / "synthetic.e57"
+        self._write_synthetic_e57(path)
+
+        xyz, rgb = _load_e57(path)
+        expected = self._baseline_xyz(path)
+
+        assert xyz.shape == expected.shape == (16, 3)   # 10 - 1 invalid + 7
+        assert np.allclose(xyz, expected)
+        # Pose actually applied (90 deg about Z + translation), not skipped:
+        # scan 0's point index 1 (x=1,y=0,z=0 local) must land at (10,21,30).
+        assert np.allclose(xyz[1], [10.0, 21.0, 30.0])
+        # Colour is dropped for the WHOLE cloud once any scan lacks it (scan 1 has none).
+        assert rgb is None
+
+    def test_chunk_count_exact_multiple_no_off_by_one(self, tmp_path):
+        """chunk_pts dividing point_count evenly is the risky boundary: the
+        last real `read()` call fills the buffer completely, so whether one
+        more `read()` (returning 0) is needed to end the scan determines
+        whether the chunk count the reader expects matches what the
+        generator actually yields. An off-by-one here means
+        `E57PreviewChunkReader` closes a reader early and a later call opens
+        a fresh one mid-scan, silently restarting instead of continuing."""
+        import pye57
+        from cloud2section.cli import _iter_e57_scan_chunks
+
+        path = tmp_path / "exact.e57"
+        e57w = pye57.E57(str(path), mode="w")
+        n = 10
+        x = np.arange(n, dtype=np.float64)
+        e57w.write_scan_raw({"cartesianX": x, "cartesianY": np.zeros(n), "cartesianZ": np.zeros(n)})
+        e57w.close()
+
+        e57 = pye57.E57(str(path))
+        chunks = list(_iter_e57_scan_chunks(e57, 0, colors=False, chunk_pts=5))
+        e57.close()
+
+        assert len(chunks) == 2   # ceil(10 / 5), exact multiple
+        assert [len(c) for c, _ in chunks] == [5, 5]
+        assert np.array_equal(np.concatenate([c[:, 0] for c, _ in chunks]), x)
+
+    def test_preview_chunks_reconstruct_same_points_two_passes(self, tmp_path, monkeypatch):
+        """Drives `_preview_chunk_units` + `E57PreviewChunkReader` exactly the
+        way `render_top_and_side_streaming` does: build the unit list once,
+        then read every unit in order, TWICE (one per pass) -- since
+        libE57Format's `CompressedVectorReader.seek()` isn't implemented in
+        this build, a regression here would mean the second pass silently
+        returns stale/wrong data instead of raising."""
+        import cloud2section.cli as cli
+        path = tmp_path / "synthetic.e57"
+        self._write_synthetic_e57(path)
+        monkeypatch.setattr(cli, "_PREVIEW_E57_CHUNK_PTS", 3)   # force multiple chunks per scan
+
+        units = cli._preview_chunk_units([path])
+        assert all(u[0] == "e57chunk" for u in units)
+        assert len(units) > 2   # actually split, not one unit per scan
+
+        expected = self._baseline_xyz(path)
+        for _pass in range(2):
+            reader = cli.E57PreviewChunkReader(chunk_pts=3)
+            got = np.vstack([
+                reader.read_chunk(p, scan_idx, n_chunks)
+                for (_, p, scan_idx, n_chunks) in units
+            ])
+            reader.close()
+            assert np.allclose(got, expected)
+
+

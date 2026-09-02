@@ -610,13 +610,15 @@ def _upsert_draft_view(name, page, source_group, scale, line_width):
     stranded at the document root instead of nested under it.
 
     X/Y are absolute page coordinates from the page's bottom-left corner (an
-    A3-landscape TechDraw page is 420x297 mm) -- NOT page-centre-relative, as
-    an earlier version (X=-30.0) incorrectly assumed; that put the view's
-    centre almost exactly on the page's *left edge* instead of 3 cm left of
-    page centre, since -30 is barely off X=0. X=180.0 is page-centre (210)
-    minus 3 cm, leaving room for the ~6 cm title block on the page's right
-    edge; Y=150.0 is (deliberately rounded from) the page's vertical centre
-    (148.5), which the title block doesn't affect.
+    A3-landscape TechDraw page is 420x297 mm; A1 is 841x594 mm) -- NOT
+    page-centre-relative, as an earlier version (X=-30.0) incorrectly
+    assumed; that put the view's centre almost exactly on the page's *left
+    edge* instead of 3 cm left of page centre, since -30 is barely off X=0.
+    The X/Y values substituted in below come from
+    `_DRAFT_VIEW_XY_BY_PAPER_SIZE` (see its own comment) -- for A3, X=180.0
+    is page-centre (210) minus 3 cm, leaving room for the ~6 cm title block
+    on the page's right edge; Y=150.0 is (deliberately rounded from) the
+    page's vertical centre (148.5), which the title block doesn't affect.
 
     X/Y are set AFTER page.addView(view), not before -- page.addView() on a
     freshly created view re-centres it on the page itself (TechDraw's own

@@ -207,6 +207,46 @@ def test_preview_load_progress_shows_in_status_bar_not_a_dialog(win, monkeypatch
     win._on_load_ready(img, (0, 1, 0, 1), img, (0, 1, 0, 1), "lidar.laz")
     assert win._load_progress_bar.isHidden()
     assert win._load_cancel_btn.isHidden()
+    # A real reported crash: _on_load_ready used to leave self._loader
+    # pointing at the just-finished CloudLoader, whose `finished ->
+    # deleteLater` (see _start_cloud_load) destroys the underlying C++
+    # object shortly after. A later, unrelated _bg_maybe_start() call (the
+    # background render queue's own debounce timer) would then raise
+    # RuntimeError touching self._loader.isRunning() on that deleted
+    # object -- see test_bg_maybe_start_self_heals_deleted_loader below for
+    # the direct repro of that half.
+    assert win._loader is None
+
+
+def test_on_load_error_also_clears_loader(win, monkeypatch):
+    """Same fix as _on_load_ready -- the error path is the loader's other
+    (and only other) way of finishing, so it must clear self._loader too."""
+    monkeypatch.setattr("cloud2section.gui.QMessageBox.critical", lambda *a, **k: None)
+    win._loader = type("L", (), {"isRunning": lambda self: False})()
+    win._on_load_error("boom", "lidar.laz")
+    assert win._loader is None
+
+
+def test_bg_maybe_start_self_heals_deleted_loader(win):
+    """Unit-level repro of the reported crash's root cause: self._loader
+    references a CloudLoader whose underlying C++/Qt object has already
+    been deleted (PyQt raises RuntimeError from any method call on it,
+    exactly as it would after `finished -> deleteLater` fired following a
+    real preview load). Before the fix, _bg_maybe_start's own
+    `self._loader and self._loader.isRunning()` guard let that RuntimeError
+    propagate out of this call -- and in production that call happens
+    inside a QTimer callback, where an uncaught exception crashed the whole
+    app (this test calls _bg_maybe_start() directly, so it only proves
+    _loader_running() itself no longer raises and self-heals the stale
+    reference -- it doesn't exercise the QTimer dispatch path that made the
+    original crash fatal rather than just a caught error)."""
+    class DeletedLoader:
+        def isRunning(self):
+            raise RuntimeError("wrapped C/C++ object of type CloudLoader has been deleted")
+
+    win._loader = DeletedLoader()
+    win._bg_maybe_start()          # must not raise
+    assert win._loader is None
 
 
 def test_load_cancel_button_confirms_then_cancels(win, monkeypatch):
@@ -417,6 +457,41 @@ def test_settings_tab_cancel_discards_pending_edits(win):
     win._settings_dlg._tile_big_png_cb.setChecked(True)
     win._settings_dlg._on_cancel()
     assert win._state["project"].get("tile_big_png", False) is False
+
+
+# ── ProjectSettingsDialog "Drawing" tab: paper size + built-in-template-only ──
+
+def test_paper_size_combo_defaults_and_stages(app):
+    from cloud2section.gui import ProjectSettingsDialog, _default_state
+    dlg = ProjectSettingsDialog()
+    dlg.refresh(_default_state())
+    assert dlg._paper_size_combo.currentText() == "A3"
+    dlg._paper_size_combo.setCurrentText("A1")
+    assert dlg._pending["paper_size"] == "A1"
+
+
+def test_save_enables_page_template_only_when_previously_unset(win):
+    """The Template SVG picker (and its 'Use built-in' button) is gone --
+    saving Project settings is now the only way to turn print pages on for
+    a project that doesn't already have page_template set (e.g. CLI
+    `init`, or predating this feature). It must only flip this ONCE: a
+    project that already has page_template (on OR a legacy custom path)
+    keeps its exact stored value, since re-enabling it on every unrelated
+    save would silently rename every rendered PNG on the next render
+    (page_template's presence gates numbered filenames -- see
+    cli.compute_drawing_numbers)."""
+    win._settings_dlg.refresh(win._state)
+    win._state["project"]["page_template"] = ""   # simulate a CLI-init project
+    win._settings_dlg.refresh(win._state)          # re-stage _pending from that state
+    win._settings_dlg._on_save()
+    assert win._state["project"]["page_template"] == "<built-in>"
+
+    # Second save (e.g. just changing drawn_by) must NOT touch an already
+    # explicit legacy custom path -- only the "previously unset" case forces it.
+    win._state["project"]["page_template"] = "some/custom/template.svg"
+    win._settings_dlg.refresh(win._state)
+    win._settings_dlg._on_save()
+    assert win._state["project"]["page_template"] == "some/custom/template.svg"
 
 
 # ── whole-window drag-and-drop ───────────────────────────────────────────────

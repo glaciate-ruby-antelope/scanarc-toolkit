@@ -322,6 +322,26 @@ approximation. Verified bit-identical against the whole-array
 `render_top_view`/`render_side_view` when no file needs subsampling
 (`tests/test_projection.py`).
 
+Per-*file* bounding is a no-op when the whole project IS one huge file: a
+pre-merged/"unified" E57 export (Cyclone Register 360 can write one
+combined scan for a whole project) can be a single `scan_count == 1` file
+with hundreds of millions of points — pye57's own `read_scan` allocates one
+buffer sized to the WHOLE scan, which OOM-killed the process on a real
+944M-point, 28 GB single-scan file just opening the preview. Before calling
+`CloudLoader`, `cli._preview_chunk_units` expands any E57 scan larger than
+`_PREVIEW_E57_CHUNK_PTS` into several `("e57chunk", path, scan_index,
+n_chunks)` units instead of one `("whole", path)` unit — `n_files` in
+`render_top_and_side_streaming` becomes the chunk count, so the existing
+reservoir-cap and progress-callback math (already divided by `n_files`)
+naturally stays bounded/fine-grained with no changes to projection.py.
+`cli.E57PreviewChunkReader` delivers the chunks: this libE57Format build's
+`CompressedVectorReader.seek()` raises `ErrorNotImplemented`, so a chunk
+can't be re-read by position on demand — the reader instead keeps one
+open forward-only reader per (path, scan_index), handing out the next
+chunk each call and reopening from the scan's start once `n_chunks` have
+been delivered (which happens naturally: the two-pass loop visits every
+unit, in the same order, exactly twice).
+
 **Cancelling a load is cooperative, NEVER `QThread.terminate()`.** The
 loader checks `isInterruptionRequested()` once per file (piggybacked on
 the existing per-file progress callback), so it stops on its own within

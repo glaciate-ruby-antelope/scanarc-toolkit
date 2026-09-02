@@ -109,8 +109,10 @@ n_voxel_layers = 64
 
 # Optional print-page / title-block fields (opt-in per element via include_layout,
 # see @docs/print-pages.md): page_template, project_code, project_street,
-# project_town, owner_name, owner_address1/2, scale ("1:100" or "1:50")
-# page_template   = "template.svg"   # or "<built-in>" for the bundled ScanArc template
+# project_town, owner_name, owner_address1/2, scale ("1:100" or "1:50"),
+# paper_size ("A3" or "A1")
+# page_template   = "<built-in>"   # any truthy value = pages on; always the bundled
+                                    # ScanArc template for `paper_size` -- no custom path
 
 # Optional georeference of the project origin (see @docs/print-pages.md#georeference)
 # origin_e / origin_n (CH1903+/LV95, m), origin_elevation (m ü. M.),
@@ -291,7 +293,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.41.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.42.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

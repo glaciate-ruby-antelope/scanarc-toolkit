@@ -1,35 +1,75 @@
 # Print pages (TechDraw), georeference, drawing numbering
 
 Every element (plan, facade, section) can get its own **TechDraw page**
-bound to an A3-landscape SVG title-block template with editable text
-fields filled in. Opt-in and fully backward compatible: a project without
-`page_template` gets byte-identical per-element macro output.
+bound to a bundled SVG title-block template (A3 or A1 landscape, see
+"Paper size" below) with editable text fields filled in. Opt-in and fully
+backward compatible: a project without `page_template` gets byte-identical
+per-element macro output.
 
 ## TOML fields
 
-All optional, under `[project]`: `page_template` (path, or sentinel
-`"<built-in>"`, whose presence turns page generation on at all),
-`project_code`, `project_title`, `building_name`, `project_street`,
-`project_town`, `owner_name`, `owner_address1/2`, `plan_type`, `drawn_by`,
-`drawn_date`, `scale` (`project.SCALE_OPTIONS`, default `"1:100"`).
+All optional, under `[project]`: `page_template` (any truthy value turns
+page generation on — see "Built-in template only" below), `paper_size`
+(`project.PAPER_SIZE_OPTIONS`, default `"A3"`), `project_code`,
+`project_title`, `building_name`, `project_street`, `project_town`,
+`owner_name`, `owner_address1/2`, `plan_type`, `drawn_by`, `drawn_date`,
+`scale` (`project.SCALE_OPTIONS`, default `"1:100"`).
 
 **Per-element `include_layout`** (bool, default `False`) is the separate
 opt-in gating whether *this* element gets a page — `page_template` alone
 isn't sufficient. Upgrading a project with `page_template` already set
 generates zero pages until each element's checkbox is ticked.
 
-## Built-in template
+## Built-in template only (no custom path)
 
-`cloud2section/resources/ScanArc_Template_A3.svg`, packaged via
-`[tool.setuptools.package-data]`. `project.BUILTIN_TEMPLATE_SENTINEL =
-"<built-in>"`; `load_project` resolves it via `importlib.resources`
-instead of the TOML folder. GUI: "Use built-in" button next to Browse…
-(`_on_use_builtin_template`). **New GUI projects default `page_template`
-to the sentinel** — an element only needs "Include layout" checked;
-nothing further to configure. CLI `init` is unaffected (omits
-`page_template` entirely, unnumbered filenames) unless added by hand. The
-sentinel re-resolves fresh from the installed cloud2section version, so it
-needs no per-machine path remap entry.
+`cloud2section/resources/ScanArc_Template_A3.svg` /
+`ScanArc_Template_A1.svg`, packaged via
+`[tool.setuptools.package-data]`, selected by `proj.paper_size` via
+`project.bundled_template_path(paper_size)`. A project-local custom
+template path is no longer supported — `page_template` is purely an
+on/off switch (any truthy value, including a legacy custom path from an
+older TOML, means "on"); `load_project` always resolves it to the bundled
+SVG for `paper_size`, ignoring whatever the stored value actually was.
+`project.BUILTIN_TEMPLATE_SENTINEL = "<built-in>"` is the value the GUI
+writes. **New GUI projects default `page_template` to the sentinel** — an
+element only needs "Include layout" checked; nothing further to
+configure. CLI `init` is unaffected (omits `page_template` entirely,
+unnumbered filenames) unless added by hand. The bundled path re-resolves
+fresh from the installed cloud2section version, so it needs no
+per-machine path remap entry.
+
+### Paper size
+
+GUI: **Project settings → Drawing → Paper size**, directly below Scale —
+a `QComboBox` over `project.PAPER_SIZE_OPTIONS`, staged into `_pending`
+like Scale (see `ProjectSettingsDialog._on_paper_size_changed`). Changing
+it and re-running `cloud2section export macro` (or Process all) swaps
+which bundled SVG every page's `TechDraw::DrawSVGTemplate.Template`
+points at — TechDraw derives the page's own physical dimensions from that
+SVG, so no FreeCAD-side page-size property needs setting separately. Two
+things our OWN macro-generation code (not the SVG) hardcode per paper
+size, both in `freecad_macro.py`:
+
+- The `PlanNr` text's "Grösse ISO {paper_size}" segment (dynamic, was a
+  hardcoded `"A3"` literal before this field existed).
+- The fresh "To print" `DrawViewDraft`'s `X`/`Y` centring — see
+  `_DRAFT_VIEW_XY_BY_PAPER_SIZE`'s comment for the full reasoning. A1's
+  title-block layout is NOT simply A3's scaled up (A3's title-block groups
+  carry no SVG transform; A1's use a `rotate(90)`/`rotate(-90)` pair that
+  composes to a translation, not scaling) — its placement was worked out
+  by manually composing those transforms for the A1 template's raw
+  coordinates, putting all title-block content within roughly
+  x ∈ [655, 811] mm of the 841mm page. **Not yet visually verified against
+  a real A1 TechDraw render.**
+
+⚠️ **The bundled `ScanArc_Template_A1.svg`'s static (non-`freecad:editable`)
+"Grösse ISO A3" title-block text mislabels every A1 print as A3.** It's a
+leftover from being derived from the A3 template, and lives in the SVG
+artwork itself — outside anything this codebase's macro generation can
+override (only `freecad:editable`-tagged texts are set programmatically).
+Fix it in the SVG directly (Inkscape), or tag it
+`freecad:editable="PaperSize"` and add it to `render_macro`'s
+`editable_texts` dict so the macro can set it going forward.
 
 `project_title`/`building_name` are deliberately independent of
 `proj.name` (the file-facing identifier — TOML base name, macro filename,
@@ -42,7 +82,7 @@ Arch Building label).
 Edits are staged into `self._pending` (reset by `refresh()`); Save merges
 into main state, Cancel (or any other close) discards. Tabs: **Project**,
 **Owner**, **Site** (georeference, below), **Drawing** (drawn
-by/date/type/scale/template), **Settings** (Cell size, transparent/dark
+by/date/type/scale/paper size), **Settings** (Cell size, transparent/dark
 background PNG, Create tiles for PNG — see @xray-algorithm.md and
 @exports.md; `_on_save` enqueues background re-render only when
 cell_size/transparent/dark actually changed, `tile_big_png` never does).
@@ -69,11 +109,10 @@ against `TechDraw::DrawSVGTemplate.EditableTexts`):
 | Gebäudeaufnahme caption | `PlanType` | `proj.plan_type` |
 | Gezeichnet von… | `DrawnInfo` | `f"Gezeichnet von {drawn_by} {drawn_date}"` |
 | Masstab | `Scale` | `proj.scale` |
-| Plan Nr. | `PlanNr` | `f"{project_code} {number} {name} A3 {scale}"` |
+| Plan Nr. | `PlanNr` | `f"{project_code} {number} {name} {paper_size} {scale}"` |
 
 `freecad:autofill` deliberately not used — texts are set directly and
-deterministically since the macro runs unattended. PaperSize is hardcoded
-`"A3"` (template only ships at A3).
+deterministically since the macro runs unattended.
 
 **Scale is user-selectable**, not estimated (an earlier `_suggest_scale`
 size-estimate was removed — real print scale is only known once the
@@ -123,11 +162,14 @@ that a surrounding try/except can silently swallow — a real regression
 once left the view fully disconnected). `Scale=1/_scale_denominator(...)`.
 
 **`DrawViewDraft.X`/`.Y` are absolute page coordinates (origin =
-bottom-left, A3 landscape 420×297mm, centre = (210,148.5)), and MUST be
-set AFTER `page.addView(view)`** — `addView` re-centres a freshly-added
-view as TechDraw's default auto-placement, overwriting any earlier
-assignment. Current values: `X=180.0` (3cm left of centre, clears the
-title block), `Y=150.0`.
+bottom-left; A3 landscape is 420×297mm centre (210,148.5), A1 is
+841×594mm centre (420.5,297)), and MUST be set AFTER `page.addView(view)`**
+— `addView` re-centres a freshly-added view as TechDraw's default
+auto-placement, overwriting any earlier assignment. Values per paper size
+come from `_DRAFT_VIEW_XY_BY_PAPER_SIZE`: A3 keeps the original
+`X=180.0` (3cm left of centre, clears the title block), `Y=150.0`; A1 is
+`X=390.5`, `Y=297.0` (see "Paper size" above for the reasoning and its
+unverified-in-FreeCAD caveat).
 
 ## DraftView print formatting
 

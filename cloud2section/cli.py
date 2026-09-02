@@ -364,41 +364,151 @@ def _load_las(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
     return xyz, rgb
 
 
+# Points per low-level E57 read call. pye57's own read_scan() allocates one
+# buffer sized to the WHOLE scan's point count -- fine for a normal station
+# scan, but a pre-merged/"unified" single-scan export (Cyclone Register 360
+# can write one combined scan for a whole project) can hold 900M+ points,
+# and read_scan's xyz astype+vstack then doubles that as a transient. Both
+# together OOM-killed the whole process on a real 944M-point, 28 GB single-
+# scan file on a 30 GB machine (reported as "crashes on preview generation").
+# Reading in bounded chunks via the low-level libe57 reader keeps any one
+# resident buffer to ~180 MB regardless of total scan size.
+_E57_READ_CHUNK_PTS = 8_000_000
+
+
+def _e57_scan_fields(header, colors: bool):
+    """(coordinate_system, field list, invalid-state field name or None) for
+    one E57 scan header -- the same field selection `pye57.E57.read_scan`
+    does, factored out so the chunked reader below can mirror it exactly."""
+    from pye57.e57 import (
+        COORDINATE_SYSTEMS, SUPPORTED_CARTESIAN_POINT_FIELDS, SUPPORTED_SPHERICAL_POINT_FIELDS,
+    )
+    coordinate_system = header.get_coordinate_system(COORDINATE_SYSTEMS)
+    if coordinate_system is COORDINATE_SYSTEMS.CARTESIAN:
+        fields = list(SUPPORTED_CARTESIAN_POINT_FIELDS.keys())
+        valid_field = "cartesianInvalidState"
+    else:
+        fields = list(SUPPORTED_SPHERICAL_POINT_FIELDS.keys())
+        valid_field = "sphericalInvalidState"
+    if colors:
+        fields += ["colorRed", "colorGreen", "colorBlue"]
+    fields = [f for f in fields if f in header.point_fields]
+    if valid_field not in header.point_fields:
+        valid_field = None
+    else:
+        fields.append(valid_field)
+    return coordinate_system, fields, valid_field
+
+
+def _iter_e57_scan_chunks(e57, scan_index: int, colors: bool, chunk_pts: int = _E57_READ_CHUNK_PTS):
+    """Yield (xyz_chunk, rgb_chunk_or_None) for one scan in bounded-size
+    pieces, applying the same per-scan pose transform and invalid-point
+    filtering `pye57.E57.read_scan` does -- just per chunk instead of once
+    over a whole-scan buffer. `transform=True` is pye57's default and the
+    behaviour CLAUDE.md warns not to redo manually for `read_scan`; this
+    bypasses `read_scan` entirely, so it must (and does, below) apply the
+    pose itself via the same `E57.to_global`."""
+    import pye57
+    from pye57.e57 import COORDINATE_SYSTEMS
+    from pye57.utils import convert_spherical_to_cartesian
+
+    header = e57.get_header(scan_index)
+    n_points = int(header.point_count)
+    if n_points == 0:
+        return
+    coordinate_system, fields, valid_field = _e57_scan_fields(header, colors)
+    cap = min(chunk_pts, n_points)
+    data, buffers = e57.make_buffers(fields, cap)
+    reader = header.points.reader(buffers)
+    has_pose = header.has_pose()
+    rotation = header.rotation if has_pose else None
+    translation = header.translation if has_pose else None
+    try:
+        while True:
+            n = reader.read()
+            if n <= 0:
+                break
+            if coordinate_system is COORDINATE_SYSTEMS.CARTESIAN:
+                xyz = np.stack(
+                    [data["cartesianX"][:n], data["cartesianY"][:n], data["cartesianZ"][:n]],
+                    axis=1,
+                ).astype(np.float64, copy=True)
+            else:
+                rae = np.stack(
+                    [data["sphericalRange"][:n], data["sphericalAzimuth"][:n], data["sphericalElevation"][:n]],
+                    axis=1,
+                )
+                xyz = convert_spherical_to_cartesian(rae)
+            valid = None
+            if valid_field is not None:
+                valid = ~data[valid_field][:n].astype(bool)
+                xyz = xyz[valid]
+            if has_pose:
+                xyz = pye57.E57.to_global(xyz, rotation, translation)
+            rgb = None
+            if colors and "colorRed" in data:
+                cr = np.asarray(data["colorRed"][:n],   dtype=np.float32)
+                cg = np.asarray(data["colorGreen"][:n], dtype=np.float32)
+                cb = np.asarray(data["colorBlue"][:n],  dtype=np.float32)
+                if valid is not None:
+                    cr, cg, cb = cr[valid], cg[valid], cb[valid]
+                # E57 colour channels can be float 0-1 or uint8 0-255 depending on scanner
+                if cr.size and cr.max() <= 1.0:
+                    cr, cg, cb = cr * 255, cg * 255, cb * 255
+                rgb = np.stack([cr, cg, cb], axis=1).astype(np.uint8)
+            yield xyz, rgb
+    finally:
+        reader.close()
+
+
 def _load_e57(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
     import pye57
     e57 = pye57.E57(str(path))
-    xyz_chunks: list[np.ndarray] = []
-    rgb_chunks: list[np.ndarray] = []
-    has_rgb = True
-    for i in range(e57.scan_count):
-        # transform=True (pye57 default) applies the per-scan pose automatically;
-        # do not re-apply the rotation/translation manually.
-        data = e57.read_scan(i, ignore_missing_fields=True, colors=True)
-        x = data["cartesianX"].astype(np.float64)
-        y = data["cartesianY"].astype(np.float64)
-        z = data["cartesianZ"].astype(np.float64)
-        xyz_chunks.append(np.vstack([x, y, z]).T)
-        if has_rgb:
-            try:
-                # E57 colour channels can be float 0-1 or uint8 0-255 depending on scanner
-                cr = np.asarray(data["colorRed"],   dtype=np.float32)
-                cg = np.asarray(data["colorGreen"], dtype=np.float32)
-                cb = np.asarray(data["colorBlue"],  dtype=np.float32)
-                # Normalise to 0-255 if stored as 0-1 float
-                if cr.max() <= 1.0:
-                    cr, cg, cb = cr * 255, cg * 255, cb * 255
-                rgb_chunks.append(np.stack(
-                    [cr.astype(np.uint8), cg.astype(np.uint8), cb.astype(np.uint8)],
-                    axis=1
-                ))
-            except (KeyError, Exception):
-                has_rgb = False
-    xyz = np.vstack(xyz_chunks)
-    rgb = np.vstack(rgb_chunks) if has_rgb and rgb_chunks else None
-    # Scanner without a camera exports all-zero colour channels.
-    if rgb is not None and int(rgb.max()) < 5:
-        rgb = None
-    return xyz, rgb
+    try:
+        counts = [int(e57.get_header(i).point_count) for i in range(e57.scan_count)]
+        # Upper bound before invalid-point filtering -- preallocate once and
+        # trim (a free view, not a copy, since it's a leading slice) instead
+        # of the old per-scan list + np.vstack, which briefly doubled peak
+        # memory on the read.
+        n_max = sum(counts)
+        xyz = np.empty((n_max, 3), dtype=np.float64)
+        rgb: np.ndarray | None = None
+        has_rgb = True
+        off = 0
+        for i in range(e57.scan_count):
+            for xyz_chunk, rgb_chunk in _iter_e57_scan_chunks(e57, i, colors=has_rgb):
+                n = len(xyz_chunk)
+                if n == 0:
+                    continue
+                xyz[off:off + n] = xyz_chunk
+                if has_rgb:
+                    if rgb_chunk is not None:
+                        if rgb is None:
+                            rgb = np.empty((n_max, 3), dtype=np.uint8)
+                        rgb[off:off + n] = rgb_chunk
+                    else:
+                        # Scan lacks colour fields entirely -- matches the old
+                        # behaviour of dropping colour for the WHOLE cloud.
+                        has_rgb = False
+                        rgb = None
+                off += n
+        # A leading-slice view is free but keeps the WHOLE over-allocated
+        # buffer alive (n_max is an upper bound before invalid-point
+        # filtering) -- only worth it when little was trimmed. If a large
+        # fraction of points were invalid, copy down to `off` instead so the
+        # oversized tail is actually released.
+        if off < n_max * 0.9:
+            xyz = xyz[:off].copy()
+            rgb = rgb[:off].copy() if rgb is not None else None
+        else:
+            xyz = xyz[:off]
+            rgb = rgb[:off] if rgb is not None else None
+        # Scanner without a camera exports all-zero colour channels.
+        if rgb is not None and rgb.size and int(rgb.max()) < 5:
+            rgb = None
+        return xyz, rgb
+    finally:
+        e57.close()
 
 
 def _cloud_point_count(path: Path) -> int | None:
@@ -412,6 +522,111 @@ def _cloud_point_count(path: Path) -> int | None:
             return int(f.header.point_count)
     except Exception:
         return None
+
+
+# Target chunk size (points) for the GUI preview's E57 streaming units --
+# see `_preview_chunk_units`/`E57PreviewChunkReader`, used only by
+# gui.CloudLoader. Smaller than `_E57_READ_CHUNK_PTS` (xyz-only, no colour,
+# no full-scan resident array to average against) so one unit's resident
+# array stays a comfortable fraction of a GB even on a scan with a billion
+# points.
+_PREVIEW_E57_CHUNK_PTS = 20_000_000
+
+
+def _preview_chunk_units(paths: list[Path]) -> list[tuple]:
+    """Expand each cloud path into one or more streaming units for the GUI's
+    non-modal top/side preview (see gui.CloudLoader). Every non-E57 file, and
+    any E57 scan small enough to fit in one chunk, becomes a `("whole", path)`
+    unit read the normal way via `_load_points`. A large E57 scan is split
+    into `n_chunks` `("e57chunk", path, scan_index, n_chunks)` units instead,
+    all four fields identical across the group -- `E57PreviewChunkReader`
+    tracks progress through the scan itself (see its docstring for why: this
+    libE57Format build's `CompressedVectorReader.seek()` raises
+    ErrorNotImplemented, so a chunk can't be addressed by byte/record offset
+    on demand -- only read forward, in order).
+
+    This is what lets a pre-merged, single-scan E57 export (one real FILE,
+    `scan_count == 1`, but hundreds of millions of points -- e.g. a Cyclone
+    Register 360 "unified" project export) stream through
+    `projection.render_top_and_side_streaming`'s per-*file* loop in bounded
+    pieces. That loop already bounds memory across many small files (a
+    scan-group import); without this split it reads a whole-scan buffer in
+    one `_load_points` call regardless of file count, which is a no-op
+    memory bound when the whole project is one huge scan -- the crash this
+    fixes (see CLAUDE.md known issues)."""
+    units: list[tuple] = []
+    for p in paths:
+        if p.suffix.lower() != ".e57":
+            units.append(("whole", p))
+            continue
+        try:
+            import pye57
+            e57 = pye57.E57(str(p))
+            try:
+                scan_counts = [int(e57.get_header(i).point_count) for i in range(e57.scan_count)]
+            finally:
+                e57.close()
+        except Exception:
+            units.append(("whole", p))
+            continue
+        for scan_idx, n in enumerate(scan_counts):
+            if n == 0:
+                continue
+            n_chunks = max(1, -(-n // _PREVIEW_E57_CHUNK_PTS))   # ceil div
+            units.extend([("e57chunk", p, scan_idx, n_chunks)] * n_chunks)
+    return units
+
+
+class E57PreviewChunkReader:
+    """Delivers one E57 scan's points to the GUI preview loader as a
+    sequence of `n_chunks` bounded xyz arrays, matching `_preview_chunk_units`'s
+    expansion. `render_top_and_side_streaming` calls `load_fn(unit)`
+    independently for every unit, twice (once per pass) -- normally that
+    would mean re-reading a chunk by position, but this libE57Format build's
+    `CompressedVectorReader.seek()` is not implemented, so a scan can only be
+    read forward from its start.
+
+    Instead this keeps one open forward-only reader per (path, scan_index)
+    and hands out its next chunk on each call, closing and forgetting it once
+    `n_chunks` chunks have been delivered. The next call for that same key
+    (the second pass revisiting the same units, in the same order) then opens
+    a fresh reader and starts over -- each scan is still read exactly twice
+    in total, matching the non-chunked per-file design's I/O cost."""
+
+    def __init__(self, chunk_pts: int = _PREVIEW_E57_CHUNK_PTS):
+        self._chunk_pts = chunk_pts
+        self._state: dict[tuple, list] = {}   # (path, scan_idx) -> [e57, gen, chunks_left]
+
+    def read_chunk(self, path: Path, scan_idx: int, n_chunks: int) -> np.ndarray:
+        key = (str(path), scan_idx)
+        st = self._state.get(key)
+        if st is None:
+            import pye57
+            e57 = pye57.E57(str(path))
+            gen = _iter_e57_scan_chunks(e57, scan_idx, colors=False, chunk_pts=self._chunk_pts)
+            st = [e57, gen, n_chunks]
+        e57, gen, chunks_left = st
+        try:
+            xyz, _rgb = next(gen)
+        except StopIteration:
+            # Header count and the actual stream disagreed -- treat as exhausted.
+            e57.close()
+            self._state.pop(key, None)
+            return np.empty((0, 3), dtype=np.float64)
+        chunks_left -= 1
+        if chunks_left <= 0:
+            e57.close()
+            self._state.pop(key, None)
+        else:
+            st[2] = chunks_left
+            self._state[key] = st
+        return xyz
+
+    def close(self):
+        """Release any reader left open by a cancelled/errored preview load."""
+        for e57, _gen, _n in self._state.values():
+            e57.close()
+        self._state.clear()
 
 
 def _load_all_clouds(
@@ -816,6 +1031,27 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
 
     def should_process(name: str) -> bool:
         return filter_names is None or name in filter_names
+
+    # Preflight memory estimate: the render below needs the whole project's
+    # points resident at once (see known-issues.md's "Aggregate render-time
+    # memory" entry) -- a header-only point count (near-free, no point data
+    # read) lets us warn BEFORE spending minutes loading a cloud that's
+    # going to swap-thrash or get OOM-killed anyway, instead of finding out
+    # partway through (the crash this estimate is meant to give a user a
+    # chance to avoid: a real 944M-point single-scan E57 needs ~24 GB just
+    # for its resident xyz+rgb arrays).
+    counts = [_cloud_point_count(c.path) for c in proj.clouds]
+    if all(n is not None for n in counts):
+        total_pts = sum(counts)
+        est_gb = total_pts * 27 / (1024 ** 3)   # ~24 B/pt xyz float64 + ~3 B/pt rgb, upper bound
+        avail_gb = _available_ram_gb()
+        if avail_gb is not None and est_gb > 0.8 * avail_gb:
+            click.echo(
+                f"  [WARNING] {total_pts:,} points ~= {est_gb:.1f} GB resident "
+                f"vs {avail_gb:.1f} GB available RAM -- loading may swap heavily "
+                f"or be killed by the OOM manager. Consider decimating the cloud "
+                f"or freeing RAM before continuing.\n"
+            )
 
     # Load all clouds once (concatenated + source-tagged), then share with workers
     # via fork (see globals).  Per-render cloud selection masks this shared set.

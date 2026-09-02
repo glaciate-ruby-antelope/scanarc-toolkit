@@ -38,7 +38,7 @@ from PyQt6.QtWidgets import (
 
 from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
 from .project import (
-    BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, PLAN_TYPES, SCALE_OPTIONS,
+    BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, PAPER_SIZE_OPTIONS, PLAN_TYPES, SCALE_OPTIONS,
     compute_drawing_numbers_from_lists,
 )
 from .projection import _DEFAULT_SURFACE_POINT_SIZE
@@ -316,6 +316,8 @@ def _write_toml(state: dict, path: Path) -> None:
     # (File > Project settings), so untouched projects gain no new keys.
     if p.get("page_template"):
         lines.append(f'page_template  = {repr(p["page_template"])}')
+    if p.get("paper_size"):
+        lines.append(f'paper_size     = {repr(p["paper_size"])}')
     if p.get("project_code"):
         lines.append(f'project_code   = {repr(p["project_code"])}')
     if p.get("project_title"):
@@ -529,6 +531,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "dark_background": bool(proj.get("dark_background", False)),
             "tile_big_png":   bool(proj.get("tile_big_png", False)),
             "page_template":  proj.get("page_template", ""),
+            "paper_size":     proj.get("paper_size", PAPER_SIZE_OPTIONS[0]),
             "project_code":   proj.get("project_code", ""),
             "project_street": proj.get("project_street", ""),
             "project_town":   proj.get("project_town", ""),
@@ -583,6 +586,7 @@ def _default_state() -> dict:
             # still defaults False, so nothing prints until the user opts an
             # element in.
             "page_template": BUILTIN_TEMPLATE_SENTINEL,
+            "paper_size": PAPER_SIZE_OPTIONS[0],
             "project_code": "", "project_street": "", "project_town": "",
             "owner_name": "", "owner_address1": "", "owner_address2": "",
             "project_title": "", "building_name": "", "plan_type": PLAN_TYPES[0],
@@ -616,27 +620,41 @@ class CloudLoader(QThread):
         self._las_files = [las_files] if isinstance(las_files, Path) else list(las_files)
 
     def run(self):
+        chunk_reader = None
         try:
-            from .cli import _load_points
+            from .cli import _load_points, _preview_chunk_units, E57PreviewChunkReader
             from .projection import render_top_and_side_streaming
 
-            def _load_xyz(f):
-                xyz, _rgb = _load_points(f)
-                return xyz
+            chunk_reader = E57PreviewChunkReader()
 
-            # Streaming render: reads each file once per pass (2 reads/file
+            def _load_xyz(unit):
+                if unit[0] == "whole":
+                    xyz, _rgb = _load_points(unit[1])
+                    return xyz
+                _, p, scan_idx, n_chunks = unit
+                return chunk_reader.read_chunk(p, scan_idx, n_chunks)
+
+            # Streaming render: reads each unit once per pass (2 reads/unit
             # total for BOTH views together) and never holds more than one
-            # file's points resident at a time, so a ~300-file scan-group
+            # unit's points resident at a time, so a ~300-file scan-group
             # preview doesn't need the whole project concatenated in memory
             # (see projection.render_top_and_side_streaming). More I/O than
             # the old whole-cloud-resident version, but bounded memory
             # instead of an OOM crash on a large scan group.
             #
+            # A "unit" is usually one whole file, but `_preview_chunk_units`
+            # splits a single huge E57 scan (a pre-merged/"unified" export --
+            # one FILE, but hundreds of millions of points) into several
+            # bounded chunks first: file-level streaming alone is a no-op
+            # bound when the whole project IS one huge scan, which is what
+            # OOM-killed the process on a real 944M-point single-scan file
+            # (see CLAUDE.md known issues).
+            #
             # This callback also doubles as the cooperative-cancel
             # checkpoint (see _cancel_load): render_top_and_side_streaming
-            # calls it once per file in both passes, so raising here bounds
+            # calls it once per unit in both passes, so raising here bounds
             # the delay before this thread actually stops to roughly one
-            # file's read+process time -- NOT QThread.terminate(), which was
+            # unit's read+process time -- NOT QThread.terminate(), which was
             # the real bug (forcibly killing a thread mid numpy/pye57 C call
             # can leave the GIL or an allocator lock held forever, hanging
             # the whole process -- not just this thread -- until it's force-
@@ -646,8 +664,9 @@ class CloudLoader(QThread):
                 if self.isInterruptionRequested():
                     raise _LoadInterrupted()
                 self.progress.emit(5 + int(90 * done / max(1, total)), "Rendering preview…")
+            units = _preview_chunk_units(self._las_files)
             top_img, top_bounds, side_img, side_bounds = render_top_and_side_streaming(
-                _load_xyz, self._las_files, cell_size=0.02, n_voxel_layers=64,
+                _load_xyz, units, cell_size=0.02, n_voxel_layers=64,
                 progress_cb=_progress,
             )
             xu_min, xu_max, xv_min, xv_max = top_bounds
@@ -662,6 +681,10 @@ class CloudLoader(QThread):
             return   # cancelled cooperatively -- no ready/error, nothing to report
         except Exception as exc:
             self.error.emit(str(exc))
+        finally:
+            # A cancelled/errored load can leave one E57 reader open mid-scan.
+            if chunk_reader is not None:
+                chunk_reader.close()
 
 
 class _PointCountWorker(QThread):
@@ -1196,17 +1219,16 @@ class ProjectSettingsDialog(QDialog):
         self._scale_combo.currentTextChanged.connect(self._on_scale_changed)
         drawing_form.addRow("Scale:", self._scale_combo)
 
-        tmpl_row = QHBoxLayout()
-        self._template_edit = QLineEdit()
-        self._template_edit.setReadOnly(True)
-        tmpl_builtin_btn = QPushButton("Use built-in")
-        tmpl_builtin_btn.clicked.connect(self._on_use_builtin_template)
-        tmpl_browse_btn = QPushButton("Browse…")
-        tmpl_browse_btn.clicked.connect(self._on_browse_template)
-        tmpl_row.addWidget(self._template_edit)
-        tmpl_row.addWidget(tmpl_builtin_btn)
-        tmpl_row.addWidget(tmpl_browse_btn)
-        drawing_form.addRow("Template SVG:", tmpl_row)
+        self._paper_size_combo = QComboBox()
+        self._paper_size_combo.addItems(PAPER_SIZE_OPTIONS)
+        self._paper_size_combo.setToolTip(
+            "Print-page paper size (bundled ScanArc title-block template, "
+            "A3 or A1). Changing this and re-running the macro (or Process "
+            "all / export macro) swaps every page's title block and page "
+            "size -- no other setup needed."
+        )
+        self._paper_size_combo.currentTextChanged.connect(self._on_paper_size_changed)
+        drawing_form.addRow("Paper size:", self._paper_size_combo)
 
         # Settings: project-wide rendering options (moved here from the
         # Clouds panel, v0.34.0, where they used to apply live/instantly --
@@ -1333,6 +1355,9 @@ class ProjectSettingsDialog(QDialog):
     def _on_scale_changed(self, text: str):
         self._pending["scale"] = text
 
+    def _on_paper_size_changed(self, text: str):
+        self._pending["paper_size"] = text
+
     def _on_cell_size_changed(self, text: str):
         try:
             mm = float(text.replace("mm", "").strip())
@@ -1349,29 +1374,6 @@ class ProjectSettingsDialog(QDialog):
     def _on_tile_big_png_changed(self, checked: bool):
         self._pending["tile_big_png"] = checked
 
-    def _on_browse_template(self):
-        main = self.parent()
-        if main is None:
-            return
-        start_dir = (str(main._toml_path.parent) if main._toml_path else _last_dir())
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Select print template (SVG)", start_dir,
-            "SVG files (*.svg);;All files (*)",
-        )
-        if not path:
-            return
-        new_path = Path(path)
-        _remember_dir(new_path)
-        stored = main._store_cloud_path(new_path)
-        self._pending["page_template"] = stored
-        self._template_edit.setText(stored)
-        self._template_edit.setCursorPosition(0)
-
-    def _on_use_builtin_template(self):
-        self._pending["page_template"] = BUILTIN_TEMPLATE_SENTINEL
-        self._template_edit.setText(BUILTIN_TEMPLATE_SENTINEL)
-        self._template_edit.setCursorPosition(0)
-
     def _on_save(self):
         main = self.parent()
         if main is not None:
@@ -1386,6 +1388,25 @@ class ProjectSettingsDialog(QDialog):
             old_cell = float(proj.get("cell_size", 0.005))
             old_transparent = bool(proj.get("transparent_background", False))
             old_dark = bool(proj.get("dark_background", False))
+            # Removing the Template SVG picker (built-in template only, see
+            # PAPER_SIZE_OPTIONS) took away this dialog's only control for
+            # turning print pages on for a project that doesn't already have
+            # page_template set (e.g. one from CLI `init`, or predating this
+            # feature). Enable it here instead -- but ONLY the first time
+            # (page_template was falsy before this save), not on every save:
+            # page_template's presence is also what switches every rendered
+            # PNG's filename from plain ("EG.png") to numbered ("100
+            # EG.png") -- see cli.py's compute_drawing_numbers gating -- so
+            # silently flipping it on every unrelated save (changing the
+            # date, say) would unexpectedly rename every PNG on the next
+            # render. Per-element `include_layout` still gates whether any
+            # given element actually gets a page either way.
+            if not proj.get("page_template"):
+                self._pending["page_template"] = BUILTIN_TEMPLATE_SENTINEL
+                main._status.showMessage(
+                    "Print pages enabled (built-in template) -- "
+                    "rendered PNGs will be renamed with drawing numbers "
+                    "on the next render.", 6000)
             proj.update(self._pending)
             main._mark_dirty()
             new_cell = float(proj.get("cell_size", 0.005))
@@ -1439,8 +1460,12 @@ class ProjectSettingsDialog(QDialog):
         self._scale_combo.blockSignals(False)
         self._pending["scale"] = self._scale_combo.currentText()
 
-        self._template_edit.setText(proj.get("page_template", ""))
-        self._template_edit.setCursorPosition(0)
+        self._paper_size_combo.blockSignals(True)
+        paper_size = proj.get("paper_size") or PAPER_SIZE_OPTIONS[0]
+        idx = self._paper_size_combo.findText(paper_size)
+        self._paper_size_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._paper_size_combo.blockSignals(False)
+        self._pending["paper_size"] = self._paper_size_combo.currentText()
 
         # Cell size: display only the CLOSEST preset (see CELL_SIZE_OPTIONS_MM)
         # -- deliberately NOT written back into _pending, unlike every combo
@@ -3804,7 +3829,7 @@ class MainWindow(QMainWindow):
         needed -- see _on_point_counts_ready)."""
         if not self._point_count_pending:
             return
-        if self._count_worker is not None and self._count_worker.isRunning():
+        if self._count_worker_running():
             return
         paths = [Path(k) for k in self._point_count_pending]
         self._point_count_pending.clear()
@@ -4331,6 +4356,42 @@ class MainWindow(QMainWindow):
         )
         self._regenerate_preview()
 
+    def _loader_running(self) -> bool:
+        """True if self._loader is a live, running CloudLoader.
+
+        Self-heals a stale reference: `_on_load_ready`/`_on_load_error`/
+        `_cancel_load` all clear `self._loader` on their own paths, but this
+        is deliberate defense in depth for this specific attribute -- an
+        uncaught RuntimeError here ("wrapped C/C++ object of type
+        CloudLoader has been deleted", raised when the underlying QThread
+        was already destroyed via its own `finished -> deleteLater`) was a
+        real reported crash: it surfaced inside `_bg_maybe_start`'s
+        independent debounce-timer callback, unrelated to whatever the user
+        was doing at the time, and took the whole app down with it (a
+        Qt-level segfault immediately followed the Python exception)."""
+        if self._loader is None:
+            return False
+        try:
+            return self._loader.isRunning()
+        except RuntimeError:
+            self._loader = None
+            return False
+
+    def _count_worker_running(self) -> bool:
+        """Same self-healing shape as `_loader_running`, for `_count_worker`
+        (_PointCountWorker). Its own done-handler (`_on_point_counts_ready`)
+        already clears the reference before `finished -> deleteLater` runs,
+        so this shouldn't currently be reachable in the deleted state -- kept
+        as defense in depth so a future edit to that handler doesn't
+        reintroduce the exact crash class fixed for `_loader_running`."""
+        if self._count_worker is None:
+            return False
+        try:
+            return self._count_worker.isRunning()
+        except RuntimeError:
+            self._count_worker = None
+            return False
+
     def _start_cloud_load(self, las_paths):
         # Non-modal (unlike Process all/selected): preview generation runs in
         # the background, same as the section-render queue -- the rest of the
@@ -4342,7 +4403,7 @@ class MainWindow(QMainWindow):
         # A running loader is still a valid guard elsewhere (_run_generate,
         # _bg_maybe_start), so this can't race a foreground/queued render; the
         # check below just stops a second preview load from stacking.
-        if self._loader and self._loader.isRunning():
+        if self._loader_running():
             self._status.showMessage("A preview is already loading…", 3000)
             return
         if isinstance(las_paths, Path):
@@ -4389,7 +4450,7 @@ class MainWindow(QMainWindow):
             self._cancel_load()
 
     def _cancel_load(self):
-        if self._loader and self._loader.isRunning():
+        if self._loader_running():
             # Cooperative cancel ONLY -- do NOT QThread.terminate()+wait()
             # here. Forcibly killing a thread mid numpy/pye57 C call is
             # unsafe: the interpreter can lose track of a lock (the GIL
@@ -4423,6 +4484,19 @@ class MainWindow(QMainWindow):
                         label: str, loader: "CloudLoader" = None):
         if loader is not None and loader is not self._loader:
             return   # stale result from a cancelled/replaced loader
+        # This loader is about to finish (ready/error are its last signals --
+        # see CloudLoader.run()), which fires its own `finished ->
+        # deleteLater` connection (_start_cloud_load) and schedules the
+        # underlying C++ QThread for destruction. `self._loader` must be
+        # cleared here too, or a later _bg_maybe_start() (the background
+        # render queue's debounce timer, run independently of any user
+        # action) touches `self._loader.isRunning()` on an already-deleted
+        # object -- a real reported crash: "RuntimeError: wrapped C/C++
+        # object of type CloudLoader has been deleted" raised from inside a
+        # Qt timer callback, immediately followed by a hard segfault in Qt
+        # itself. _cancel_load already clears it on the cancel path; this is
+        # the missing normal-completion path.
+        self._loader = None
         self._load_progress_bar.setVisible(False)
         self._load_cancel_btn.setVisible(False)
         xu_min, xu_max, xv_min, xv_max = top_bounds
@@ -4445,6 +4519,9 @@ class MainWindow(QMainWindow):
     def _on_load_error(self, msg: str, label: str, loader: "CloudLoader" = None):
         if loader is not None and loader is not self._loader:
             return   # stale error from a cancelled/replaced loader
+        # See _on_load_ready's comment: this loader is finishing too (its
+        # last signal), so clear the reference here as well.
+        self._loader = None
         self._load_progress_bar.setVisible(False)
         self._load_cancel_btn.setVisible(False)
         self._status.showMessage(f"Error loading {label}", 5000)
@@ -4490,7 +4567,7 @@ class MainWindow(QMainWindow):
         if self._toml_path is None:
             QMessageBox.warning(self, "No project", "Save the project first.")
             return
-        if self._loader and self._loader.isRunning():
+        if self._loader_running():
             QMessageBox.warning(self, "Loading", "Wait for the cloud to finish loading.")
             return
         if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
@@ -4638,7 +4715,7 @@ class MainWindow(QMainWindow):
         elements"). Persistent guards (no TOML / no clouds) do NOT re-arm --
         they only clear via a user action, which retries anyway."""
         if (self._bg_running()
-                or (self._loader and self._loader.isRunning())
+                or self._loader_running()
                 or (self._proc and
                     self._proc.state() != QProcess.ProcessState.NotRunning)
                 or (self._export_proc and
@@ -4766,14 +4843,14 @@ class MainWindow(QMainWindow):
         # ("QThread: Destroyed while thread is still running"), independent
         # of the interactive-cancel path in _cancel_load (which doesn't wait
         # at all, since there nothing is being torn down underneath it).
-        if self._loader is not None and self._loader.isRunning():
+        if self._loader_running():
             self._loader.requestInterruption()
             self._loader.wait(2000)
             self._loader = None
         # Same reasoning for a still-running point-count fetch (see
         # _PointCountWorker) -- much shorter-lived in practice (header reads
         # only), but the same teardown hazard applies in principle.
-        if self._count_worker is not None and self._count_worker.isRunning():
+        if self._count_worker_running():
             self._count_worker.requestInterruption()
             self._count_worker.wait(2000)
             self._count_worker = None

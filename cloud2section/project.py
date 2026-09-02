@@ -19,8 +19,10 @@ n_voxel_layers = 64               # accumulation depth resolution
 # Optional: TechDraw print page per element (see freecad_macro.py). Omit
 # page_template entirely to skip page generation (default, fully backward compatible).
 # All fields below are edited via the GUI's File > Project settings dialog.
-page_template   = "template.svg"  # relative to this TOML; A3-landscape SVG w/ freecad:editable fields
-# page_template   = "<built-in>"  # or: use the ScanArc template shipped inside cloud2section itself
+page_template   = "<built-in>"    # any truthy value = pages on; always the bundled ScanArc
+                                    # SVG template for `paper_size` below -- a custom template
+                                    # path is no longer supported
+paper_size      = "A3"            # one of PAPER_SIZE_OPTIONS ("A3", "A1")
 project_code    = "MYH"           # 3-letter code; short Building BIM object label + plan-number prefix
 project_title   = "My House"      # title-block "Project name" field (independent of `name` above)
 building_name   = "My House"      # title-block "Building name" field
@@ -100,22 +102,41 @@ PLAN_TYPES = (
 # title-block "Scale" text and the DraftView's numeric Scale (1/N).
 SCALE_OPTIONS = ("1:100", "1:50")
 
+# Print-page paper size choices. First entry is the default. Selects which
+# bundled ScanArc title-block SVG `bundled_template_path()` resolves to, and
+# (via freecad_macro.py) the "Grösse ISO <X>" text in the PlanNr field and
+# the DraftView's centring on the page -- see
+# freecad_macro.py's `_DRAFT_VIEW_XY_BY_PAPER_SIZE`.
+PAPER_SIZE_OPTIONS = ("A3", "A1")
+
 # Sentinel `page_template` value meaning "use the ScanArc title-block SVG
-# shipped inside cloud2section itself" instead of a project-local file path.
-# The template's `freecad:editable` field names (see freecad_macro.py's "What
+# shipped inside cloud2section itself". Alongside the `paper_size` field,
+# a project-local custom template path is no longer supported --
+# `page_template` is purely an on/off switch for print-page generation, and
+# `load_project` resolves any truthy value (including a legacy custom path
+# from an older TOML) to the bundled template for `paper_size`. The
+# template's `freecad:editable` field names (see freecad_macro.py's "What
 # ends up on the SVG template") are version-locked to this app's macro
 # generation code, so bundling it removes an entire class of "someone linked
 # a stale/wrong copy" bugs and needs no per-machine path-remap at all -- it
 # resolves fresh from whatever cloud2section version is currently installed,
-# every load. A project that wants a genuinely custom template still stores
-# a real (TOML-relative) path here, unaffected.
+# every load.
 BUILTIN_TEMPLATE_SENTINEL = "<built-in>"
 
+# Bundled title-block SVG filename per paper size (cloud2section/resources/).
+_BUNDLED_TEMPLATE_FILES = {
+    "A3": "ScanArc_Template_A3.svg",
+    "A1": "ScanArc_Template_A1.svg",
+}
 
-def bundled_template_path() -> Path:
+
+def bundled_template_path(paper_size: str = PAPER_SIZE_OPTIONS[0]) -> Path:
     """Absolute path to the ScanArc title-block SVG template shipped inside
-    the installed cloud2section package."""
-    return Path(str(resources.files("cloud2section") / "resources" / "ScanArc_Template_A3.svg"))
+    the installed cloud2section package, for the given paper size (falls
+    back to A3 for an unrecognised value, same as the rest of this module's
+    free-string option fields)."""
+    filename = _BUNDLED_TEMPLATE_FILES.get(paper_size, _BUNDLED_TEMPLATE_FILES["A3"])
+    return Path(str(resources.files("cloud2section") / "resources" / filename))
 
 # GUI dropdown presets (mm) for the project-wide `cell_size` (pixel size).
 # `cell_size` itself stays a free float in the TOML/dataclass -- these are
@@ -240,6 +261,7 @@ class Project:
     drawn_by:        str = ""
     drawn_date:      str = ""              # "DD/MM/YYYY", freeform display string
     scale:           str = SCALE_OPTIONS[0]  # one of SCALE_OPTIONS; default "1:100"
+    paper_size:      str = PAPER_SIZE_OPTIONS[0]  # one of PAPER_SIZE_OPTIONS; default "A3"
     # Named batches of clouds (e.g. a scan-group import) -- a [[clouds]]
     # entry opts in via its own `group` field.
     cloud_groups:    list["CloudGroupDef"] = field(default_factory=list)
@@ -574,10 +596,14 @@ def load_project(toml_path: Path) -> Project:
         transparent_background=bool(proj.get("transparent_background", False)),
         dark_background=bool(proj.get("dark_background", False)),
         tile_big_png=bool(proj.get("tile_big_png", False)),
+        # A custom project-local template path is no longer supported (see
+        # BUILTIN_TEMPLATE_SENTINEL's docstring) -- ANY truthy `page_template`
+        # (the sentinel, or a legacy custom path from an older TOML) means
+        # "print pages on", always resolved to the bundled SVG matching
+        # `paper_size`, never a stored path's actual content.
         page_template=(
-            bundled_template_path() if proj.get("page_template") == BUILTIN_TEMPLATE_SENTINEL
-            else (base / proj["page_template"]).resolve() if proj.get("page_template")
-            else None
+            bundled_template_path(proj.get("paper_size", PAPER_SIZE_OPTIONS[0]))
+            if proj.get("page_template") else None
         ),
         project_code=proj.get("project_code", ""),
         project_street=proj.get("project_street", ""),
@@ -591,6 +617,7 @@ def load_project(toml_path: Path) -> Project:
         drawn_by=proj.get("drawn_by", ""),
         drawn_date=proj.get("drawn_date", ""),
         scale=proj.get("scale", SCALE_OPTIONS[0]),
+        paper_size=proj.get("paper_size", PAPER_SIZE_OPTIONS[0]),
         cloud_groups=cloud_groups,
         origin_e=float(proj["origin_e"]) if proj.get("origin_e") is not None else None,
         origin_n=float(proj["origin_n"]) if proj.get("origin_n") is not None else None,

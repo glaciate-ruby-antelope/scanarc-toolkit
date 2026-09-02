@@ -43,6 +43,22 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.42.0" date="2026-09-02">
+      <description>
+        <p>Fixed a crash where the app could terminate unexpectedly while
+           loading a cloud preview or generating images in the background.
+           Very large single-scan E57 files (hundreds of millions of points)
+           no longer run the GUI out of memory while previewing. Project
+           Settings → Drawing now has a Paper size (A3/A1) option; the
+           separate Template SVG selection was removed in favour of the
+           bundled ScanArc templates for both sizes.</p>
+      </description>
+    </release>
+    <release version="0.41.0" date="2026-09-01">
+      <description>
+        <p>remove point-cloud cleaning, add plan regions, fix freeze/crash bugs</p>
+      </description>
+    </release>
     <release version="0.40.0" date="2026-08-31">
       <description>
         <p>fix OOM crash in scan-group cleaning on wide stations</p>

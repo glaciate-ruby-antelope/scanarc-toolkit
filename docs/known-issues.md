@@ -17,7 +17,23 @@
   sections/facades (only the shared Z0 Level line and each plan's origin
   text carry it today).
 - Aggregate render-time memory for a full ~300-station scan-group project
-  is unsolved — see @concurrency-memory.md's "Multi-cloud memory note".
+  is unsolved — see @concurrency-memory.md's "Multi-cloud memory note". The
+  same ceiling applies to a single pre-merged/"unified" E57 export (one
+  scan, hundreds of millions of points): `cli._load_e57` reads it in
+  bounded chunks now (fixed in this version — a real 944M-point, 28 GB
+  single-scan file used to OOM the whole process just opening the GUI
+  preview), so it no longer crashes on *load*, but the actual full-
+  resolution `run`/export still needs the whole cloud resident at once
+  (`cli._load_all_clouds` → `projection.generate_xray`) — for a scan that
+  size, that resident array alone (~20+ GB) can still exceed a laptop's
+  available RAM even though loading it no longer multiplies that further.
+  A true streaming `generate_xray` (bounded memory through the actual
+  render, not just the read) is the same unattempted effort as the scan-
+  group case, generalized to "one huge unit" instead of "many small ones".
+  The GUI's own top/side preview (`gui.CloudLoader` /
+  `cli._preview_chunk_units` / `cli.E57PreviewChunkReader`) already streams
+  a single huge scan the same way it streams a scan-group's many files, in
+  bounded chunks — that's what the fix above covers.
 - Plan regions (see CLAUDE.md's "Plan regions") only apply in xray mode —
   a surface-mode plan with regions renders with just the plan's global
   range plus a `[WARNING]`; extending `generate_surface`'s depth-buffer

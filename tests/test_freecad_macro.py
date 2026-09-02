@@ -282,6 +282,35 @@ def test_proj_with_page_template_emits_page_and_toprint_group(project_dir):
     assert "_upsert_page('nordPage', 'MYH 200 nord A3 1-100', '/abs/path/template.svg'" in text
 
 
+def test_paper_size_a1_changes_plan_nr_and_draft_view_placement(project_dir):
+    """paper_size="A1" (default falls back to "A3" via getattr) must change
+    BOTH the PlanNr title-block text's paper-size segment AND the fresh "To
+    print" DraftView's X/Y centring -- see
+    freecad_macro._DRAFT_VIEW_XY_BY_PAPER_SIZE."""
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    proj = _fake_proj(page_template="/abs/path/template.svg", project_code="MYH",
+                       paper_size="A1")
+    text = render_macro(layout, proj=proj)
+
+    assert "'PlanNr': 'MYH 200 nord A1 1-100'" in text
+    assert "view.X = 390.5" in text
+    assert "view.Y = 297.0" in text
+    assert "view.X = 180.0" not in text
+    assert "view.Y = 150.0" not in text
+
+
+def test_paper_size_defaults_to_a3_draft_view_placement(project_dir):
+    """A fake proj with no paper_size attribute at all (getattr fallback)
+    must still emit the historical A3 constants unchanged."""
+    layout = load_layout(project_dir / "sections" / "sections.json")
+    proj = _fake_proj(page_template="/abs/path/template.svg", project_code="MYH")
+    text = render_macro(layout, proj=proj)
+
+    assert "'PlanNr': 'MYH 200 nord A3 1-100'" in text
+    assert "view.X = 180.0" in text
+    assert "view.Y = 150.0" in text
+
+
 def test_drawn_info_strips_when_drawn_by_and_date_blank(project_dir):
     """Blank drawn_by/drawn_date shouldn't leave a dangling trailing space."""
     layout = load_layout(project_dir / "sections" / "sections.json")

@@ -21,7 +21,11 @@ Z0 altitude annotation helpers — _remove_by_key, list-text _upsert_text,
 and the proj=None _remove_by_key cleanup emissions; the v0.33.0 lossless
 CAD tiling — every per-element image call now routes through the new
 _upsert_image_tiles/_expected_names runtime helpers, wrapping the untiled
-case's single ImagePlane in a one-entry tiles list with no other change).
+case's single ImagePlane in a one-entry tiles list with no other change;
+the paper_size field -- _upsert_draft_view's docstring reworded to
+cover A1 alongside A3 and point at _DRAFT_VIEW_XY_BY_PAPER_SIZE; no
+functional change for these proj=None fixtures, which still resolve to the
+A3 X=180.0/Y=150.0 constants).
 """
 
 import json

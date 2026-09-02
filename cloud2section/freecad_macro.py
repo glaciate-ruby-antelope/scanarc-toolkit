@@ -111,6 +111,36 @@ _DEFAULT_SCALE = "1:100"
 # read as too thin once actually plotted at that size.
 _DRAFT_LINE_WIDTH_BY_SCALE = {"1:100": 0.05, "1:50": 0.1}
 _DEFAULT_DRAFT_LINE_WIDTH = 0.05
+
+# DrawViewDraft.X/Y (see `_upsert_draft_view`'s docstring): the print-area
+# centre a fresh "To print" view is placed at, per project.PAPER_SIZE_OPTIONS.
+# A3's entry is pinned to the exact historical constants (180.0, 150.0 --
+# the second a deliberate round-up from the true centre 148.5) rather than
+# recomputed, so no existing A3 project's already-placed print views shift
+# by this change.
+#
+# A1's entry is NOT simply A3's formula rescaled -- ScanArc_Template_A1.svg
+# is a structurally different layout from A3's (its title-block groups use
+# an SVG `rotate(90, cx, cy)` + per-text `rotate(-90)` pair that composes to
+# a pure translation, not an actual rotation; A3's equivalent groups carry
+# no transform at all), so the two templates' title-block footprints aren't
+# related by any clean scale factor. Manually composing those transforms
+# for the A1 template's title-block text anchors and scale-bar/north-sign
+# geometry places ALL of it within x ∈ [~655, ~811] mm of the 841mm-wide
+# page (worked from ScanArc_Template_A1.svg's raw `<g>`/`<text>` coordinates
+# -- see git history around this comment for the arithmetic) -- i.e. the
+# title block occupies roughly the rightmost quarter of the sheet, not a
+# fixed-width strip along the very edge. X=390.5 (comfortably left of 655,
+# ~264mm of clearance) and Y=297.0 (page's vertical centre; the title
+# content's y-extent, ~314-564mm, doesn't reach far enough up-page to
+# matter given that X clearance) were chosen from that computed footprint.
+# Still NOT visually verified against a real FreeCAD TechDraw render --
+# this was worked out from raw SVG coordinates, not a rasterized page, and
+# doesn't account for actual glyph widths (only text anchors) -- check
+# title-block clearance on a real A1 print page and adjust here if the
+# drawn content overlaps it.
+_DRAFT_VIEW_XY_BY_PAPER_SIZE = {"A3": (180.0, 150.0), "A1": (390.5, 297.0)}
+_DEFAULT_DRAFT_VIEW_XY = _DRAFT_VIEW_XY_BY_PAPER_SIZE["A3"]
 # DrawViewDraft.FontSize prints Draft texts at an em size of FontSize/2 mm on
 # paper (measured on FreeCAD 1.1.1 via offscreen exportPageAsSvg: FontSize=10
 # emits SVG font-size 500 model units x the 0.1 view transform = 5.0 mm em;
@@ -995,13 +1025,15 @@ def _upsert_draft_view(name, page, source_group, scale, line_width):
     stranded at the document root instead of nested under it.
 
     X/Y are absolute page coordinates from the page's bottom-left corner (an
-    A3-landscape TechDraw page is 420x297 mm) -- NOT page-centre-relative, as
-    an earlier version (X=-30.0) incorrectly assumed; that put the view's
-    centre almost exactly on the page's *left edge* instead of 3 cm left of
-    page centre, since -30 is barely off X=0. X=180.0 is page-centre (210)
-    minus 3 cm, leaving room for the ~6 cm title block on the page's right
-    edge; Y=150.0 is (deliberately rounded from) the page's vertical centre
-    (148.5), which the title block doesn't affect.
+    A3-landscape TechDraw page is 420x297 mm; A1 is 841x594 mm) -- NOT
+    page-centre-relative, as an earlier version (X=-30.0) incorrectly
+    assumed; that put the view's centre almost exactly on the page's *left
+    edge* instead of 3 cm left of page centre, since -30 is barely off X=0.
+    The X/Y values substituted in below come from
+    `_DRAFT_VIEW_XY_BY_PAPER_SIZE` (see its own comment) -- for A3, X=180.0
+    is page-centre (210) minus 3 cm, leaving room for the ~6 cm title block
+    on the page's right edge; Y=150.0 is (deliberately rounded from) the
+    page's vertical centre (148.5), which the title block doesn't affect.
 
     X/Y are set AFTER page.addView(view), not before -- page.addView() on a
     freshly created view re-centres it on the page itself (TechDraw's own
@@ -1031,8 +1063,8 @@ def _upsert_draft_view(name, page, source_group, scale, line_width):
             if view in getattr(page, "Views", []):
                 page.removeView(view)
             page.addView(view)
-        view.X = 180.0
-        view.Y = 150.0
+        view.X = {draft_view_x}
+        view.Y = {draft_view_y}
     except Exception as exc:
         FreeCAD.Console.PrintError(
             f"[cloud2section] Could not add print view {name}: {exc}\\n")
@@ -1211,6 +1243,8 @@ def render_macro(
         scale = _DEFAULT_SCALE
     scale_denom = _scale_denominator(scale)
     line_width  = _DRAFT_LINE_WIDTH_BY_SCALE.get(scale, _DEFAULT_DRAFT_LINE_WIDTH)
+    paper_size  = (getattr(proj, "paper_size", None) or "A3") if proj is not None else "A3"
+    draft_view_x, draft_view_y = _DRAFT_VIEW_XY_BY_PAPER_SIZE.get(paper_size, _DEFAULT_DRAFT_VIEW_XY)
 
     # LV95 origin / Z0 altitude annotations (shared formatting with
     # dxf_export via project.py; empty/None when the Site fields are unset).
@@ -1225,6 +1259,8 @@ def render_macro(
         .replace("{font_size}", f"{_DRAFT_FONT_SIZE:.2f}")
         .replace("{line_spacing}", f"{_DRAFT_LINE_SPACING:.2f}")
         .replace("{z_lift}", f"{_Z_LINE_LIFT_MM:.1f}")
+        .replace("{draft_view_x}", f"{draft_view_x:.1f}")
+        .replace("{draft_view_y}", f"{draft_view_y:.1f}")
     )
     lines  = [header]
 
@@ -1415,7 +1451,7 @@ def render_macro(
             # string is also the Page's Label (drives the suggested PDF
             # filename), so the scale's ":" becomes "-" here specifically.
             # The standalone "Scale" field below keeps the normal ":" form.
-            plan_nr = f"{proj.project_code} {number} {el.name} A3 {scale}".strip()
+            plan_nr = f"{proj.project_code} {number} {el.name} {paper_size} {scale}".strip()
             plan_nr = plan_nr.replace(":", "-")
             editable_texts = {
                 "ProjectName":    proj.project_title,

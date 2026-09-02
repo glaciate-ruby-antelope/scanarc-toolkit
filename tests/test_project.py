@@ -479,12 +479,18 @@ def test_page_template_unset_stays_none(tmp_path):
     assert proj.page_template is None
 
 
-def test_page_template_explicit_path_resolves_relative_to_toml(tmp_path):
+def test_page_template_legacy_custom_path_resolves_to_bundled(tmp_path):
+    """A project-local custom template path is no longer supported --
+    ANY truthy page_template, including a legacy custom path from an
+    older TOML, is just an on/off switch now; the actual template always
+    comes from bundled_template_path(paper_size), never the stored path's
+    content."""
     _touch_cloud(tmp_path)
     (tmp_path / "tpl.svg").write_text("<svg/>", encoding="utf-8")
     body = BASIC.replace('name = "Test"', 'name = "Test"\npage_template = "tpl.svg"')
     proj = load_project(_write(tmp_path, body))
-    assert proj.page_template == (tmp_path / "tpl.svg").resolve()
+    assert proj.page_template == bundled_template_path()
+    assert proj.page_template != (tmp_path / "tpl.svg").resolve()
 
 
 def test_page_template_builtin_sentinel_resolves_to_bundled_resource(tmp_path):
@@ -494,6 +500,25 @@ def test_page_template_builtin_sentinel_resolves_to_bundled_resource(tmp_path):
     )
     proj = load_project(_write(tmp_path, body))
     assert proj.page_template == bundled_template_path()
+    assert proj.page_template.is_file()
+
+
+def test_paper_size_defaults_to_a3(tmp_path):
+    _touch_cloud(tmp_path)
+    proj = load_project(_write(tmp_path, BASIC))
+    assert proj.paper_size == "A3"
+
+
+def test_paper_size_a1_selects_bundled_a1_template(tmp_path):
+    _touch_cloud(tmp_path)
+    body = BASIC.replace(
+        'name = "Test"',
+        f'name = "Test"\npage_template = "{BUILTIN_TEMPLATE_SENTINEL}"\npaper_size = "A1"',
+    )
+    proj = load_project(_write(tmp_path, body))
+    assert proj.paper_size == "A1"
+    assert proj.page_template == bundled_template_path("A1")
+    assert proj.page_template != bundled_template_path("A3")
     assert proj.page_template.is_file()
 
 
