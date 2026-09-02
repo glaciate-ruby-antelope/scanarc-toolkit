@@ -43,6 +43,14 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.46.0" date="2026-09-02">
+      <description>
+        <p>The drag handles, direction arrows, and name labels on the plan/
+           facade/section preview canvas now stay a fixed, legible size
+           regardless of zoom — on a large project, zooming out to see the
+           whole site no longer shrinks them to unusable.</p>
+      </description>
+    </release>
     <release version="0.45.0" date="2026-09-02">
       <description>
         <p>Rendering progress ("Process all"/"Process selected") no longer

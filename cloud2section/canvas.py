@@ -132,6 +132,15 @@ class HandleItem(QGraphicsRectItem):
         self.setPen(QPen(_HANDLE_BORDER, 1.5))
         self.setBrush(QBrush(_HANDLE_FILL))
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
+        # Keep a constant, legible on-screen size regardless of the view's
+        # zoom -- a handle isn't world geometry, it's a control, and at
+        # zoom-out on a large project it used to shrink to unclickable
+        # (real user report). Position still tracks its parent normally;
+        # only the view's own scale/rotation is ignored. Safe here because
+        # FacadeItem/PlanBandItem/PlanRegionItem never transform themselves
+        # (they position children via already-scene-space coordinates), so
+        # there's no parent transform for this flag to fight.
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
         self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
         self.setZValue(10)
         self.setVisible(False)
@@ -171,6 +180,11 @@ class DirectionTriangle(QGraphicsPolygonItem):
         self.setPen(QPen(QColor(180, 80, 0, 200), 1.5))
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setAcceptHoverEvents(True)
+        # Same zoom-invariant-size rationale as HandleItem above. Its own
+        # setRotation() call (see _rebuild) is unaffected -- this flag only
+        # ignores INHERITED transforms (the view's zoom), not the item's own
+        # explicit rotation, so the direction arrow keeps pointing correctly.
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
         self.setZValue(12)  # above handles (z=10) so it's always clickable
         self.setToolTip(
             "Points in the direction of the cut/view.\n"
@@ -234,6 +248,10 @@ class FacadeItem(QGraphicsItem):
         self._label = QGraphicsTextItem(self)
         self._label.setFont(font)
         self._label.setDefaultTextColor(_LABEL_COLOR)
+        # Same zoom-invariant-size rationale as HandleItem -- a name label
+        # shrinking to unreadable at zoom-out is the same complaint as a
+        # handle shrinking to unclickable.
+        self._label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
 
         self._h_dir = DirectionTriangle(self, on_reverse)
 
@@ -548,6 +566,10 @@ class PlanBandItem(QGraphicsItem):
         self._label = QGraphicsTextItem(self)
         self._label.setFont(font)
         self._label.setDefaultTextColor(_LABEL_COLOR)
+        # Same zoom-invariant-size rationale as HandleItem -- a name label
+        # shrinking to unreadable at zoom-out is the same complaint as a
+        # handle shrinking to unclickable.
+        self._label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
 
         self._h_top    = HandleItem(self, self._move_top)
         self._h_bottom = HandleItem(self, self._move_bottom)
@@ -716,6 +738,10 @@ class PlanRegionItem(QGraphicsItem):
         self._label = QGraphicsTextItem(self)
         self._label.setFont(font)
         self._label.setDefaultTextColor(_LABEL_COLOR)
+        # Same zoom-invariant-size rationale as HandleItem -- a name label
+        # shrinking to unreadable at zoom-out is the same complaint as a
+        # handle shrinking to unclickable.
+        self._label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
 
         self._h_p1 = HandleItem(self, self._move_p1)
         self._h_p2 = HandleItem(self, self._move_p2)

@@ -114,6 +114,18 @@ swallows drag events otherwise.
 
 ## Canvas items
 
+**Zoom-invariant handles/arrows/labels**: `HandleItem`, `DirectionTriangle`,
+and every canvas item's name-label `QGraphicsTextItem` set
+`ItemIgnoresTransformations` — their on-screen size stays constant
+regardless of the view's zoom (real report: at zoom-out on a large project
+they shrank to unclickable/unreadable). Position still tracks the parent
+normally; only the VIEW's own scale is ignored, which works cleanly here
+because `FacadeItem`/`PlanBandItem`/`PlanRegionItem` never transform
+themselves — they position children with already-scene-space coordinates
+from `WorldTransform.world_to_scene`. The line/rectangle/band geometry
+itself is deliberately NOT flagged — it represents real-world extent and
+must keep scaling with zoom.
+
 **`FacadeItem`** (TopViewCanvas):
 - `sec_type="facade"`: line + direction triangle + P1/P2 handles.
 - `sec_type="section"`: rectangle with fill + all 4 handles (P1, P2,

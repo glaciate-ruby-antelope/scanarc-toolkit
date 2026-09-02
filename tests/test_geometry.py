@@ -1,10 +1,13 @@
 """Plane-geometry conventions — the contract everything else builds on."""
 
+import math
+
 import numpy as np
 import pytest
 
 from cloud2section.geometry import (
     define_vertical_plane, facade_alpha_degrees, project_to_plane,
+    rotated_rect_aabb, rotated_rect_center_half_extents, rotated_rect_corners,
 )
 
 
@@ -68,3 +71,52 @@ def test_canvas_normal_matches_cli_convention():
         assert np.allclose(n_canvas, n_cli[:2]), (
             f"canvas normal {n_canvas} != CLI normal {n_cli[:2]} for {p1}->{p2}"
         )
+
+
+# ── rotated-rectangle helpers (plan-region rotation) ──────────────────────────
+
+def test_rotated_rect_zero_angle_matches_axis_aligned_bounds():
+    p1, p2 = [1.0, 2.0], [5.0, 8.0]
+    cx, cy, hw, hh = rotated_rect_center_half_extents(p1, p2, 0.0)
+    assert (cx, cy) == pytest.approx((3.0, 5.0))
+    assert (hw, hh) == pytest.approx((2.0, 3.0))
+    assert rotated_rect_aabb(p1, p2, 0.0) == pytest.approx((1.0, 2.0, 5.0, 8.0))
+    corners = rotated_rect_corners(p1, p2, 0.0)
+    assert corners[0] == pytest.approx((1.0, 2.0))
+    assert corners[2] == pytest.approx((5.0, 8.0))
+
+
+def test_rotated_rect_90_degrees_swaps_half_extents():
+    p1, p2 = [0.0, 0.0], [4.0, 2.0]
+    _, _, hw0, hh0 = rotated_rect_center_half_extents(p1, p2, 0.0)
+    _, _, hw90, hh90 = rotated_rect_center_half_extents(p1, p2, 90.0)
+    assert (hw90, hh90) == pytest.approx((hh0, hw0))
+
+
+def test_rotated_rect_diagonal_corners_survive_45_degrees():
+    """A square whose diagonal corners are p1/p2 must not degenerate to a
+    zero-width box under naive axis min/max -- the numeric case that
+    motivated storing p1/p2 as literal rotated corners rather than
+    pre-normalising them (see geometry.py's module docstring)."""
+    p1, p2 = [0.0, -math.sqrt(2)], [0.0, math.sqrt(2)]
+    cx, cy, hw, hh = rotated_rect_center_half_extents(p1, p2, 45.0)
+    assert (cx, cy) == pytest.approx((0.0, 0.0), abs=1e-9)
+    assert hw == pytest.approx(1.0)
+    assert hh == pytest.approx(1.0)
+
+
+def test_rotated_rect_corners_reproduce_p1_p2():
+    """p1/p2 must literally be two of the four returned corners (the
+    property that lets corner-dragging stay a free, unmodified resize)."""
+    p1, p2, angle = [2.0, -1.0], [9.0, 4.0], 33.0
+    corners = rotated_rect_corners(p1, p2, angle)
+    assert any(c == pytest.approx(tuple(p1), abs=1e-9) for c in corners)
+    assert any(c == pytest.approx(tuple(p2), abs=1e-9) for c in corners)
+
+
+def test_rotated_rect_aabb_encloses_corners():
+    p1, p2, angle = [0.0, 0.0], [4.0, 1.0], 20.0
+    x_min, y_min, x_max, y_max = rotated_rect_aabb(p1, p2, angle)
+    for cx, cy in rotated_rect_corners(p1, p2, angle):
+        assert x_min - 1e-9 <= cx <= x_max + 1e-9
+        assert y_min - 1e-9 <= cy <= y_max + 1e-9

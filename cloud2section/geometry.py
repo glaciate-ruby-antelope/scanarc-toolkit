@@ -84,3 +84,64 @@ def facade_alpha_degrees(u_hat: np.ndarray) -> float:
     Used to build the FreeCAD rotation.
     """
     return math.degrees(math.atan2(float(u_hat[1]), float(u_hat[0])))
+
+
+# ── Rotated-rectangle helpers (GUI-only: PlanRegionItem in canvas.py) ─────────
+#
+# A plan region rectangle is stored as two diagonally opposite corners
+# (p1, p2) plus an orientation angle_deg (degrees, CCW from world +X, same
+# convention as facade_alpha_degrees). Given those, p1/p2 are themselves two
+# of the rectangle's four true corners: decomposing the diagonal d = p2 - p1
+# onto the rectangle's own rotated axes e1 = (cos θ, sin θ), e2 = (-sin θ,
+# cos θ) gives half-extents hw = |d·e1| / 2, hh = |d·e2| / 2, and
+# p1 = c - hw·e1 - hh·e2 (c = midpoint) is exactly one of the four corners
+# c ± hw·e1 ± hh·e2. This means dragging a corner freely (unchanged from the
+# pre-rotation interaction) is already the correct "resize a rotated
+# rectangle" gesture -- no separate local-frame projection is needed in the
+# drag handler itself, only when deriving corners/bounds/handle positions
+# for painting. At angle_deg == 0.0 every helper below reduces exactly to
+# today's axis-aligned min()/max() formulas.
+
+def _rotated_rect_center_half_extents(
+    p1: list[float], p2: list[float], angle_deg: float,
+) -> tuple[float, float, float, float]:
+    cx, cy = (p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    ca, sa = math.cos(math.radians(angle_deg)), math.sin(math.radians(angle_deg))
+    hw = abs(dx * ca + dy * sa) / 2.0
+    hh = abs(-dx * sa + dy * ca) / 2.0
+    return cx, cy, hw, hh
+
+
+def rotated_rect_center_half_extents(
+    p1: list[float], p2: list[float], angle_deg: float,
+) -> tuple[float, float, float, float]:
+    """(cx, cy, hw, hh) -- used to position the rotate handle."""
+    return _rotated_rect_center_half_extents(p1, p2, angle_deg)
+
+
+def rotated_rect_corners(
+    p1: list[float], p2: list[float], angle_deg: float,
+) -> list[tuple[float, float]]:
+    """The 4 actual corners of the rectangle, in order, for painting."""
+    cx, cy, hw, hh = _rotated_rect_center_half_extents(p1, p2, angle_deg)
+    ca, sa = math.cos(math.radians(angle_deg)), math.sin(math.radians(angle_deg))
+    e1 = (ca, sa)
+    e2 = (-sa, ca)
+    return [
+        (cx - hw * e1[0] - hh * e2[0], cy - hw * e1[1] - hh * e2[1]),
+        (cx + hw * e1[0] - hh * e2[0], cy + hw * e1[1] - hh * e2[1]),
+        (cx + hw * e1[0] + hh * e2[0], cy + hw * e1[1] + hh * e2[1]),
+        (cx - hw * e1[0] + hh * e2[0], cy - hw * e1[1] + hh * e2[1]),
+    ]
+
+
+def rotated_rect_aabb(
+    p1: list[float], p2: list[float], angle_deg: float,
+) -> tuple[float, float, float, float]:
+    """(x_min, y_min, x_max, y_max) bounding box of the rotated rectangle --
+    for boundingRect()/the side-view band's world-X extent."""
+    corners = rotated_rect_corners(p1, p2, angle_deg)
+    xs = [c[0] for c in corners]
+    ys = [c[1] for c in corners]
+    return min(xs), min(ys), max(xs), max(ys)
