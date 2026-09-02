@@ -1130,7 +1130,32 @@ class _CloudCanvas(QGraphicsView):
     # ── scroll/zoom/pan ───────────────────────────────────────────────────────
 
     def wheelEvent(self, event):
-        factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
+        # Some platforms/compositors report trackpad two-finger scroll as
+        # true on-screen pixelDelta (angleDelta left at 0 there) instead of
+        # angleDelta -- prefer it when present. Scale gently and clamp so a
+        # single event can never jump more than 1.5x/0.67x regardless of
+        # how large a delta the platform reports.
+        pixel_dy = event.pixelDelta().y()
+        if pixel_dy != 0:
+            factor = 1.0 + max(-0.5, min(0.5, pixel_dy * 0.002))
+            self.scale(factor, factor)
+            return
+        # Otherwise angleDelta is the only channel -- true for every mouse
+        # wheel, and for trackpads on platforms with no pixelDelta support
+        # (this app's target, X11/Wayland on Fedora, generally included). A
+        # physical mouse wheel reports a fixed +-120 angleDelta per notch,
+        # so a flat 1.15x step per event felt right (real user feedback). A
+        # trackpad's two-finger scroll instead reports many SMALLER
+        # angleDelta events per gesture -- applying that same flat 1.15x to
+        # every one of them compounded into wildly oversensitive zoom (real
+        # user report). Scale proportionally to the actual delta so one
+        # mouse notch still reproduces the original 1.15x exactly, while a
+        # trackpad's smaller per-event deltas zoom by a proportionally
+        # smaller amount instead of the same fixed jump.
+        delta = event.angleDelta().y()
+        if delta == 0:
+            return
+        factor = 1.15 ** (delta / 120.0)
         self.scale(factor, factor)
 
     def mousePressEvent(self, event):

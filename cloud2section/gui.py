@@ -3148,13 +3148,32 @@ class MainWindow(QMainWindow):
 
     def _show_plan_regions(self, plan_index: int):
         """(Re)materialise every region of plans[plan_index] as canvas items.
-        Safe to call repeatedly (e.g. after an edit) -- always clears first."""
-        self._hide_plan_regions()
+
+        No-op if plan_index's regions are already shown AND materialised
+        1:1 (region count unchanged since) -- this matters beyond avoiding
+        redundant work: `_select_item` calls this synchronously from a
+        region item's own `on_selected` (fired from its `mousePressEvent`,
+        still on the call stack). Without the "already shown" half of this
+        guard, clicking a region rectangle destroyed-and-recreated its own
+        QGraphicsItem (via `_hide_plan_regions` -> `scene().removeItem`)
+        from inside its own event handler -- a real reported crash: a raw
+        SIGSEGV deep in libQt6Widgets (no Python traceback at all, unlike
+        the unrelated CloudLoader RuntimeError bug) when Qt's scene event
+        dispatch touched the now-deleted item after the handler returned.
+        The region-count half matters too: `_on_region_drawn` appends to
+        plan["regions"] then re-selects the SAME (already-shown) plan to
+        materialise the new region -- without it, that add would silently
+        no-op and the new rectangle would never appear."""
         plans = self._state.get("plans", [])
         if not (0 <= plan_index < len(plans)):
+            self._hide_plan_regions()
             return
-        plan = plans[plan_index]
-        for r_index, region in enumerate(plan.get("regions", [])):
+        regions = plans[plan_index].get("regions", [])
+        if (self._regions_shown_for_plan == plan_index
+                and len(self._region_canvas_items) == len(regions)):
+            return
+        self._hide_plan_regions()
+        for r_index, region in enumerate(regions):
             self._add_region_canvas_items(plan_index, r_index, region)
         self._regions_shown_for_plan = plan_index
 
@@ -3280,10 +3299,19 @@ class MainWindow(QMainWindow):
         else:
             self._hide_plan_regions()
 
-        target_widget = self._side_canvas if sec_type == "plan" else self._top_canvas
-        target_tab = self._tabs.indexOf(target_widget)
-        if self._tabs.currentIndex() != target_tab:
-            self._tabs.setCurrentIndex(target_tab)
+        # Skip the forced tab switch for a canvas-originated selection: the
+        # user is already looking at whatever canvas they clicked on. This
+        # matters specifically for a region click -- its rectangle lives on
+        # the top canvas (Facades & Sections tab) but sec_type is "plan"
+        # (side canvas / Plans tab) since a region has no render job of its
+        # own, so without this guard selecting a region while working in
+        # the top view yanked the tab back to Plans on every click (real
+        # user report). A tree-originated selection still switches tabs.
+        if not from_canvas:
+            target_widget = self._side_canvas if sec_type == "plan" else self._top_canvas
+            target_tab = self._tabs.indexOf(target_widget)
+            if self._tabs.currentIndex() != target_tab:
+                self._tabs.setCurrentIndex(target_tab)
 
         for item in self._canvas_items.values():
             item.set_selected(False)
