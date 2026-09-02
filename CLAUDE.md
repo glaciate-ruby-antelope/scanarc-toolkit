@@ -267,8 +267,11 @@ Parameters props panel), right side a tabbed Plans (side/XZ) and Facades &
 Sections (top/XY) X-ray canvas. A background render queue debounce-renders
 dirty elements ~3s after an edit so images stay (mostly) ready at export
 time; cloud preview loading is non-modal and streams per-file to bound
-memory. Full GUI architecture, canvas item behavior, undo/redo, the
-background queue, and preview caching: @docs/gui-behavior.md.
+memory. Every background activity's progress (cloud loading, the render
+queue, export, and "Process all/selected") shows as a non-blocking
+status-bar indicator — nothing in the app locks the window while rendering.
+Full GUI architecture, canvas item behavior, undo/redo, the background
+queue, and preview caching: @docs/gui-behavior.md.
 
 ## Generation concurrency & memory
 
@@ -293,7 +296,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.44.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.45.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

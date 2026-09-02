@@ -197,6 +197,21 @@ def _kill_process_tree(proc: QProcess) -> None:
     proc.kill()
 
 
+_STREAM_PCT_RE = re.compile(r": streaming (\d+)%")
+
+
+def _last_stream_percent(raw: str) -> int | None:
+    """Extract the last `NAME: streaming NN%` line's percentage from one
+    chunk of subprocess output (see `cli._stream_progress_echo`) -- shared
+    by `_on_proc_output` (foreground generate) and `_bg_on_output`
+    (background queue) to drive the status-bar activity bar determinately
+    while a streaming render reports real progress. `None` if this chunk
+    carries no such line (a fast in-memory job, or one that hasn't emitted
+    a line yet)."""
+    matches = _STREAM_PCT_RE.findall(raw)
+    return int(matches[-1]) if matches else None
+
+
 # ── TOML I/O ──────────────────────────────────────────────────────────────────
 
 def _fmt_float(v: float, decimals: int = 4) -> str:
@@ -922,62 +937,6 @@ class LogWindow(QDialog):
     def append(self, text: str):
         self._text.insertPlainText(text)
         self._text.ensureCursorVisible()
-
-
-# ── Progress dialog (shared for cloud loading and generation) ─────────────────
-
-class ProgressDialog(QDialog):
-    cancel_requested = pyqtSignal()
-
-    def __init__(self, parent=None):
-        super().__init__(parent, Qt.WindowType.Dialog)
-        self.setWindowTitle("cloud2section")
-        self.setModal(True)
-        self.setFixedSize(420, 120)
-        self.setWindowFlags(
-            Qt.WindowType.Dialog |
-            Qt.WindowType.CustomizeWindowHint |
-            Qt.WindowType.WindowTitleHint
-        )
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 12)
-        layout.setSpacing(8)
-
-        self._label = QLabel("Initializing…")
-        self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self._label)
-
-        self._bar = QProgressBar()
-        self._bar.setRange(0, 100)
-        self._bar.setFixedHeight(16)
-        layout.addWidget(self._bar)
-
-        btn_row = QHBoxLayout()
-        btn_row.addStretch()
-        self._cancel_btn = QPushButton("Cancel")
-        self._cancel_btn.setFixedWidth(80)
-        self._cancel_btn.clicked.connect(self._on_cancel)
-        btn_row.addWidget(self._cancel_btn)
-        layout.addLayout(btn_row)
-
-    def set_message(self, msg: str):
-        self._label.setText(msg)
-
-    def set_progress(self, pct: int):
-        self._bar.setRange(0, 100)
-        self._bar.setValue(pct)
-
-    def set_indeterminate(self):
-        self._bar.setRange(0, 0)
-
-    def _on_cancel(self):
-        reply = QMessageBox.question(
-            self, "Cancel",
-            "Cancel the current operation?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
-            self.cancel_requested.emit()
 
 
 # ── About dialog ──────────────────────────────────────────────────────────────
@@ -2104,7 +2063,6 @@ class MainWindow(QMainWindow):
         self._commit_timer.timeout.connect(self._commit_undo_state)
 
         self._log_win      = LogWindow(self)
-        self._progress_dlg = ProgressDialog(self)
         self._about_dlg    = AboutDialog(self)
         self._info_dlg     = ProjectInfoDialog(self)
         self._settings_dlg = ProjectSettingsDialog(self)
@@ -2132,6 +2090,28 @@ class MainWindow(QMainWindow):
         self._load_cancel_btn.clicked.connect(self._on_load_cancel_clicked)
         self._status.addPermanentWidget(self._load_progress_bar)
         self._status.addPermanentWidget(self._load_cancel_btn)
+        # Same non-modal pattern, for the OTHER three background activities
+        # that used to either show plain status-bar text (the render queue,
+        # export) or a blocking modal (Process all/selected's now-removed
+        # ProgressDialog -- real user request: rendering is a background
+        # system, its progress must never lock the window). Kept as a
+        # second, separate pair rather than folding all four activities
+        # into one: the loading pair's cancel path (QThread
+        # requestInterruption) is a different, already-correct mechanism
+        # from killing a QProcess, not worth the added risk of touching it
+        # for polymorphism. The background queue, export, and foreground
+        # generate are mutually exclusive at any given time (existing
+        # guards below), so only one of the two pairs is ever visible.
+        self._activity_progress_bar = QProgressBar()
+        self._activity_progress_bar.setRange(0, 100)
+        self._activity_progress_bar.setFixedSize(140, 16)
+        self._activity_progress_bar.setVisible(False)
+        self._activity_cancel_btn = QPushButton("Cancel")
+        self._activity_cancel_btn.setFixedWidth(70)
+        self._activity_cancel_btn.setVisible(False)
+        self._activity_cancel_btn.clicked.connect(self._on_activity_cancel_clicked)
+        self._status.addPermanentWidget(self._activity_progress_bar)
+        self._status.addPermanentWidget(self._activity_cancel_btn)
         # Restore the last window size/position (falls back to the resize above).
         geo = _settings().value("window_geometry")
         if geo is not None:
@@ -4524,12 +4504,15 @@ class MainWindow(QMainWindow):
     # ── generate ──────────────────────────────────────────────────────────────
 
     def _set_generating(self, generating: bool):
-        """Freeze/unfreeze the interface during generate."""
-        self._tabs.setEnabled(not generating)
-        self._props_stack.setEnabled(not generating)
-        self._tree.setEnabled(not generating)
-        self._btn_facade_grp.setEnabled(not generating)
-        self._btn_plan_grp.setEnabled(not generating)
+        """Disable starting another render/export while one (foreground
+        "Process all/selected") is already running -- NOT the editing
+        surface. Rendering is a background system (real user request): the
+        canvas/parameters panel/tree stay fully live during a foreground
+        generate, exactly like they already do during the background
+        auto-render queue (which never calls this at all). This is safe,
+        not just cosmetic -- `_on_proc_done`'s `_run_launch_dirty`
+        reconciliation already exists specifically to handle "a name edited
+        again while this run was still in flight" correctly."""
         self._gen_all_act.setEnabled(not generating)
         self._gen_sel_act.setEnabled(not generating and self._selected_key is not None)
         has_cloud = bool(self._state.get("clouds"))
@@ -4597,32 +4580,62 @@ class MainWindow(QMainWindow):
                           "--no-macro"] + extra)
         self._set_generating(True)
 
-        try:
-            self._progress_dlg.cancel_requested.disconnect()
-        except Exception:
-            pass
-        self._progress_dlg.cancel_requested.connect(self._cancel_generate)
         label = extra[extra.index("--only") + 1] if "--only" in extra else "all sections"
-        self._progress_dlg.set_message(f"Generating {label}…")
-        self._progress_dlg.set_indeterminate()
-        self._progress_dlg.setModal(True)   # Process (all/selected) still blocks
-        self._progress_dlg.show()
+        self._status.showMessage(f"Generating {label}…")
+        self._activity_progress_bar.setRange(0, 0)   # indeterminate until a
+        self._activity_progress_bar.setVisible(True)  # streaming job reports %
+        self._activity_cancel_btn.setVisible(True)
+
+    def _on_activity_cancel_clicked(self):
+        """Click target for `_activity_cancel_btn`, shared by the three
+        activities that use it (foreground generate, background queue,
+        export) -- dispatches to whichever is actually running. Same
+        confirm-then-cancel pattern as the loading pair's
+        `_on_load_cancel_clicked`."""
+        if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
+            what = "generate"
+        elif self._bg_running():
+            what = "background render"
+        elif self._export_proc and self._export_proc.state() != QProcess.ProcessState.NotRunning:
+            what = "export"
+        else:
+            return
+        reply = QMessageBox.question(
+            self, "Cancel", f"Cancel the current {what}?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        if what == "generate":
+            self._cancel_generate()
+        elif what == "background render":
+            self._bg_cancel(requeue=True)   # hides the activity pair itself
+        else:
+            self._cancel_export()
+
+    def _hide_activity_bar(self):
+        self._activity_progress_bar.setVisible(False)
+        self._activity_cancel_btn.setVisible(False)
 
     def _cancel_generate(self):
         if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
             _kill_process_tree(self._proc)
-        self._progress_dlg.hide()
+        self._hide_activity_bar()
         self._set_generating(False)
         self._log_win.append("\n✗ Cancelled\n")
 
     def _on_proc_output(self):
         raw = bytes(self._proc.readAllStandardOutput()).decode("utf-8", errors="replace")
         self._log_win.append(raw)
+        pct = _last_stream_percent(raw)
+        if pct is not None:
+            self._activity_progress_bar.setRange(0, 100)
+            self._activity_progress_bar.setValue(pct)
 
     def _on_proc_done(self, code: int, _):
         self._log_win.append(f"\n{'✓ Done' if code == 0 else f'✗ Exited {code}'}\n")
         self._set_generating(False)
-        self._progress_dlg.hide()
+        self._hide_activity_bar()
         # A successful render brings the rendered names up to date for the
         # background queue: --only names, or everything when none were given.
         # Only clear names that were ALREADY dirty when this run launched
@@ -4654,14 +4667,15 @@ class MainWindow(QMainWindow):
             self._bg_maybe_start()
 
     def _on_proc_error(self, err):
-        # FailedToStart is the only error not followed by finished(), so it is the
-        # one that would otherwise hang the modal spinner indefinitely. Other
-        # errors (crash, etc.) still emit finished() and are cleaned up there.
+        # FailedToStart is the only error not followed by finished(), so it is
+        # the one that would otherwise leave the status-bar bar stuck forever.
+        # Other errors (crash, etc.) still emit finished() and are cleaned up
+        # there.
         if err != QProcess.ProcessError.FailedToStart:
             return
         self._log_win.append("\n✗ Could not start the cloud2section CLI.\n")
         self._set_generating(False)
-        self._progress_dlg.hide()
+        self._hide_activity_bar()
         QMessageBox.critical(
             self, "Generation failed",
             "Could not start the cloud2section CLI subprocess.\n\n"
@@ -4743,6 +4757,9 @@ class MainWindow(QMainWindow):
             f"--only {' --only '.join(names)}\n")
         self._status.showMessage(
             f"Rendering in background: {', '.join(names)}…")
+        self._activity_progress_bar.setRange(0, 0)   # indeterminate until a
+        self._activity_progress_bar.setVisible(True)  # streaming job reports %
+        self._activity_cancel_btn.setVisible(True)
         self._bg_proc = self._bg_spawn(argv)
 
     def _bg_spawn(self, argv: list[str]) -> QProcess:
@@ -4771,6 +4788,11 @@ class MainWindow(QMainWindow):
             self._status.showMessage(
                 f"Background render: {m.group(1)} "
                 f"({min(self._bg_progress, total)}/{total})…")
+            self._activity_progress_bar.setRange(0, 0)   # reset to "busy"
+        pct = _last_stream_percent(raw)
+        if pct is not None:
+            self._activity_progress_bar.setRange(0, 100)
+            self._activity_progress_bar.setValue(pct)
 
     def _bg_on_done(self, code: int, _status=None):
         names, self._bg_inflight = self._bg_inflight, set()
@@ -4784,6 +4806,8 @@ class MainWindow(QMainWindow):
             self._renumber_metadata_only()
             if self._bg_dirty:
                 self._bg_maybe_start()     # next batch (guards re-checked)
+            else:
+                self._hide_activity_bar()
         else:
             # Hold the failed names: no auto-retry (avoids render loops) until
             # one of them is edited again (_bg_enqueue clears the hold).
@@ -4791,6 +4815,7 @@ class MainWindow(QMainWindow):
             self._log_win.append(f"\n✗ Background render exited {code}\n")
             self._status.showMessage(
                 "Background render failed — see Log (Ctrl+L)", 8000)
+            self._hide_activity_bar()
 
     def _bg_on_error(self, err):
         if err != QProcess.ProcessError.FailedToStart:
@@ -4811,6 +4836,7 @@ class MainWindow(QMainWindow):
                 except TypeError:
                     pass
             _kill_process_tree(self._bg_proc)
+            self._hide_activity_bar()
         self._bg_proc = None
         if requeue:
             self._bg_dirty |= self._bg_inflight
@@ -5004,6 +5030,19 @@ class MainWindow(QMainWindow):
         self._export_proc.start(sys.executable, args)
         self._set_exporting(True)
         self._status.showMessage(f"Exporting {label}…")
+        # Export never streams progress (a pure sections.json transform) --
+        # indeterminate, same non-modal status-bar pair the render queue and
+        # foreground generate use.
+        self._activity_progress_bar.setRange(0, 0)
+        self._activity_progress_bar.setVisible(True)
+        self._activity_cancel_btn.setVisible(True)
+
+    def _cancel_export(self):
+        if self._export_proc and self._export_proc.state() != QProcess.ProcessState.NotRunning:
+            _kill_process_tree(self._export_proc)
+        self._set_exporting(False)
+        self._hide_activity_bar()
+        self._log_win.append("\n✗ Cancelled\n")
 
     def _set_exporting(self, exporting: bool):
         for act in (self._export_dxf_act, self._export_ifc_act,
@@ -5018,7 +5057,7 @@ class MainWindow(QMainWindow):
     def _on_export_done(self, code: int, kind: str, target: Path):
         label, _ = self._EXPORT_KINDS[kind]
         self._set_exporting(False)
-        self._progress_dlg.hide()
+        self._hide_activity_bar()
         if code == 0:
             self._log_win.append("\n✓ Export done\n")
             self._status.showMessage(f"Exported {label} → {target.name}", 8000)
@@ -5036,7 +5075,7 @@ class MainWindow(QMainWindow):
             return
         self._log_win.append("\n✗ Could not start the cloud2section CLI.\n")
         self._set_exporting(False)
-        self._progress_dlg.hide()
+        self._hide_activity_bar()
         QMessageBox.critical(
             self, "Export failed",
             "Could not start the cloud2section CLI subprocess.\n\n"

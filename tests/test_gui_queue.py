@@ -740,6 +740,67 @@ def test_bg_output_updates_status_progress(win):
     win._bg_proc = None
 
 
+# ── non-modal activity indicator ─────────────────────────────────────────────
+
+def test_bg_batch_start_shows_activity_bar_not_a_dialog(win):
+    """The background queue shows the same non-modal status-bar pair as
+    export/foreground generate (real user request: no activity's progress
+    may block window interaction) -- indeterminate until a streaming job
+    reports a real percentage."""
+    win._bg_enqueue("nord")
+    win._bg_maybe_start()
+    assert not win._activity_progress_bar.isHidden()
+    assert not win._activity_cancel_btn.isHidden()
+    assert win._activity_progress_bar.maximum() == 0   # indeterminate
+
+
+def test_bg_output_streaming_percent_drives_activity_bar(win):
+    class FakeProc:
+        def __init__(self, chunks):
+            self._chunks = chunks
+
+        def readAllStandardOutput(self):
+            return self._chunks.pop(0).encode()
+
+        def state(self):
+            from PyQt6.QtCore import QProcess
+            return QProcess.ProcessState.Running
+
+    win._bg_inflight = {"nord"}
+    win._bg_progress = 0
+    win._bg_proc = FakeProc([
+        "  ▸ rendering nord …\n",
+        "    nord: streaming 12%\n",
+        "    nord: streaming 57%\n",
+    ])
+    win._bg_on_output()   # job start -> indeterminate
+    assert win._activity_progress_bar.maximum() == 0
+    win._bg_on_output()   # first percent line -> determinate
+    assert win._activity_progress_bar.maximum() == 100
+    assert win._activity_progress_bar.value() == 12
+    win._bg_on_output()   # a later chunk with two lines -> last one wins
+    assert win._activity_progress_bar.value() == 57
+    win._bg_proc = None
+
+
+def test_bg_on_done_hides_activity_bar(win):
+    win._bg_enqueue("nord")
+    win._bg_maybe_start()
+    win._bg_inflight = {"nord"}
+    win._bg_on_done(0)
+    assert win._activity_progress_bar.isHidden()
+    assert win._activity_cancel_btn.isHidden()
+
+
+def test_bg_on_done_failure_hides_activity_bar(win):
+    win._bg_enqueue("nord")
+    win._bg_maybe_start()
+    win._bg_inflight = {"nord"}
+    win._bg_on_done(1)
+    assert win._activity_progress_bar.isHidden()
+    assert win._activity_cancel_btn.isHidden()
+
+
 # ── staleness tolerance matches TOML precision (v0.24.0 bugfix) ──────────────
 
 def test_freshly_drawn_precision_is_not_stale(win):

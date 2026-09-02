@@ -263,27 +263,71 @@ Shift for its own meaning (draw axis-snap, handle angle-lock). Shares
 `_pan_last` state; release triggers on either MiddleButton or LeftButton
 while `_pan_last is not None`.
 
-## Progress dialog
+## Progress indicator — non-modal, one shared pair
 
-`ProgressDialog` — shown for CLI generation (Process all/selected): status
-label, indeterminate progress bar, Cancel (confirms before emitting
-`cancel_requested`). Process blocks via `_set_generating`, so this is
-modal in effect. **Cloud preview loading does NOT use it** (see "Preview
-loading" below) — a popup, even non-modal, still sat in front of
-everything and could steal focus.
+There is no modal progress dialog anywhere in the app (the old
+`ProgressDialog`, previously shown for CLI generation, was removed — real
+user request: rendering is a background system, so its progress must never
+lock the window the way that modal did). Every background activity except
+cloud-preview loading (which has its own dedicated pair, see "Preview
+loading" below) shares one status-bar pair: `_activity_progress_bar` +
+`_activity_cancel_btn`, permanent widgets next to the loading pair, hidden
+until something is running.
 
-## Freeze during generate
+- **Foreground generate** (`_run_generate`, "Process all/selected"): shown
+  indeterminate on start, hidden in `_on_proc_done`/`_on_proc_error`/
+  `_cancel_generate`.
+- **Background render queue** (`_bg_maybe_start`): shown indeterminate when
+  a batch actually spawns, hidden by `_bg_cancel` itself whenever it kills a
+  running batch (so every one of its many call sites — cloud list changes,
+  project rename, etc. — gets this for free) and by `_bg_on_done`/
+  `_bg_on_error` when a batch finishes with nothing left dirty.
+- **Export** (`_run_export`): shown indeterminate on start (export is a
+  pure `sections.json` transform, never streams progress), hidden in
+  `_on_export_done`/`_on_export_error`/the new `_cancel_export`.
+- **Real percentage when available**: a streaming render's job echoes
+  `NAME: streaming NN%` lines (`cli._stream_progress_echo`) — the module
+  helper `_last_stream_percent(raw)` (shared by `_on_proc_output` and
+  `_bg_on_output`) extracts the last such line's percentage from a chunk of
+  subprocess output and switches the bar from indeterminate to determinate.
+  A non-streaming job never emits these lines, so the bar just stays a
+  generic "busy" indicator for it — same as before, just non-modal now.
+- **Cancel** (`_activity_cancel_btn` → `_on_activity_cancel_clicked`): a
+  single click target dispatches to whichever of the three is actually
+  running (foreground generate takes priority, matching `_run_generate`'s
+  own "foreground wins" rule elsewhere) behind the same confirm-then-cancel
+  `QMessageBox.question` pattern the loading pair's
+  `_on_load_cancel_clicked` already uses.
 
-`_set_generating(True/False)` disables tabs, props form, tree, add
-buttons.
+Kept as a *second* pair rather than folding cloud-preview loading in too:
+the loading pair's cancel path (`requestInterruption()` on a QThread) is a
+different, already-correct mechanism from killing a QProcess, not worth the
+added risk of touching it for polymorphism. All four activities
+(loading/queue/export/foreground generate) are mutually exclusive at any
+given time (existing guards in `_bg_maybe_start`/`_run_generate`/
+`_start_cloud_load`), so only one pair is ever visible.
+
+## Foreground generate no longer freezes editing
+
+`_set_generating(True/False)` now only disables starting ANOTHER
+render/export (`_gen_all_act`/`_gen_sel_act`/`_regen_act`/export actions) —
+it no longer disables `_tabs`/`_props_stack`/`_tree`/the add-facade/plan
+buttons. The canvas, parameters panel, and tree stay fully live during a
+foreground "Process all/selected" run, exactly like they already do during
+the background auto-render queue (which never called `_set_generating` at
+all). This is safe, not just cosmetic: `_on_proc_done`'s
+`_run_launch_dirty` reconciliation already exists specifically to handle
+"a name edited again while this run was still in flight" correctly — it
+was just effectively unreachable before, since the frozen UI prevented
+triggering that edit in the first place.
 
 ## Generate mechanism
 
 `_run_generate()` spawns `sys.executable -m cloud2section run <toml>` via
 `QProcess`. **Do not** guess the console-script path from
 `sys.executable.parent` — wrong under Flatpak. `errorOccurred` is
-connected so a `FailedToStart` launch failure can't silently hang the
-modal progress dialog forever.
+connected so a `FailedToStart` launch failure can't silently leave the
+status-bar activity pair stuck visible forever.
 
 ## Preview cache (top/side X-ray)
 
@@ -307,8 +351,11 @@ a multi-GB cloud read. Guards against a second overlapping load.
 shown by `_start_cloud_load`, hidden by every completion path.
 `_on_load_progress` folds the percentage into the status message text.
 `_load_cancel_btn` reuses the confirm-then-cancel UX
-(`_on_load_cancel_clicked` → `QMessageBox.question` → `_cancel_load`).
-`ProgressDialog` is never touched anywhere in the cloud-loading flow.
+(`_on_load_cancel_clicked` → `QMessageBox.question` → `_cancel_load`). This
+is its own dedicated pair, separate from `_activity_progress_bar`/
+`_activity_cancel_btn` (see "Progress indicator" above) — the other three
+background activities' shared pair is never touched anywhere in the
+cloud-loading flow.
 
 **`CloudLoader` streams per-file, never resident-loads the whole project**
 — reads each file only ONCE per pass (2 reads/file for both views

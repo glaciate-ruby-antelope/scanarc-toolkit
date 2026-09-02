@@ -138,3 +138,77 @@ def test_bg_cancel_uses_kill_process_tree(win, monkeypatch):
     win._bg_cancel(requeue=False)
     assert calls == [bg_proc]
     assert win._bg_proc is None   # _bg_cancel always clears it after killing
+    assert win._activity_progress_bar.isHidden()   # _bg_cancel hides it too
+
+
+# ── the shared non-modal Cancel button ───────────────────────────────────────
+# `_activity_cancel_btn` dispatches to whichever of {generate, background
+# queue, export} is actually running, behind the same confirm-then-cancel
+# QMessageBox.question pattern the loading pair already uses.
+
+def test_activity_cancel_confirmed_cancels_foreground_generate(win, monkeypatch):
+    from PyQt6.QtCore import QProcess
+    from PyQt6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    calls = []
+    monkeypatch.setattr(win, "_cancel_generate", lambda: calls.append("generate"))
+
+    class FakeQProc:
+        def state(self):
+            return QProcess.ProcessState.Running
+
+    win._proc = FakeQProc()
+    try:
+        win._on_activity_cancel_clicked()
+        assert calls == ["generate"]
+    finally:
+        win._proc = None   # see test_cancel_generate_uses_kill_process_tree
+
+
+def test_activity_cancel_declined_keeps_running(win, monkeypatch):
+    from PyQt6.QtCore import QProcess
+    from PyQt6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.No))
+    monkeypatch.setattr(win, "_cancel_generate", lambda: (_ for _ in ()).throw(
+        AssertionError("must not cancel when declined")))
+
+    class FakeQProc:
+        def state(self):
+            return QProcess.ProcessState.Running
+
+    win._proc = FakeQProc()
+    try:
+        win._on_activity_cancel_clicked()   # must not raise
+    finally:
+        win._proc = None
+
+
+def test_activity_cancel_prefers_generate_over_bg_queue(win, monkeypatch):
+    """A foreground generate always wins the dispatch over a background
+    batch -- matches `_run_generate`'s own "foreground wins" rule
+    elsewhere (it kills any running background batch on start)."""
+    from PyQt6.QtCore import QProcess
+    from PyQt6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    calls = []
+    monkeypatch.setattr(win, "_cancel_generate", lambda: calls.append("generate"))
+    monkeypatch.setattr(win, "_bg_cancel", lambda **k: calls.append("bg"))
+
+    class FakeProc:
+        def state(self):
+            return QProcess.ProcessState.Running
+
+    win._proc = FakeProc()
+    win._bg_proc = FakeProc()
+    try:
+        win._on_activity_cancel_clicked()
+        assert calls == ["generate"]
+    finally:
+        win._proc = None
+        win._bg_proc = None

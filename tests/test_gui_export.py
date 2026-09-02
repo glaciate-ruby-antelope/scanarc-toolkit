@@ -244,3 +244,24 @@ def test_run_export_macro_no_prompt(win, record_proc, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", staticmethod(boom))
     win._run_export("macro")
     assert len(record_proc) == 1
+
+
+# ── non-modal activity indicator ─────────────────────────────────────────────
+
+def test_run_export_shows_activity_bar_not_a_dialog(win, record_proc):
+    """Export shows the same non-modal status-bar pair as the background
+    render queue and foreground generate (real user request: no activity's
+    progress may block window interaction) -- indeterminate, since export
+    never streams progress."""
+    _write_sections_json(win, ["nord", "EG"])
+    win._run_export("dxf")
+    assert not win._activity_progress_bar.isHidden()
+    assert not win._activity_cancel_btn.isHidden()
+
+
+def test_export_done_hides_activity_bar(win, record_proc):
+    _write_sections_json(win, ["nord", "EG"])
+    win._run_export("dxf")
+    win._on_export_done(0, "dxf", win._toml_path.parent / "My_House.dxf")
+    assert win._activity_progress_bar.isHidden()
+    assert win._activity_cancel_btn.isHidden()

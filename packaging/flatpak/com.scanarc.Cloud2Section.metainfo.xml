@@ -43,6 +43,18 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.45.0" date="2026-09-02">
+      <description>
+        <p>Rendering progress ("Process all"/"Process selected") no longer
+           opens a popup window that blocks the rest of the app — like
+           cloud loading already did, it now shows as a slim progress bar
+           at the bottom of the window with a Cancel button, and the
+           canvas/parameters panel/tree stay usable while a render runs.
+           The background auto-render queue and file exports show the same
+           indicator, and it fills in with real percentage progress for a
+           large point cloud rendering in bounded pieces.</p>
+      </description>
+    </release>
     <release version="0.44.0" date="2026-09-02">
       <description>
         <p>The streaming fix from the previous release now also covers

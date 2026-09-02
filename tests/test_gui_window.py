@@ -164,10 +164,13 @@ def test_project_info_refreshes_on_reopen(win):
 # ── preview load: non-blocking ───────────────────────────────────────────────
 
 def test_preview_load_progress_shows_in_status_bar_not_a_dialog(win, monkeypatch):
-    """A preview load must never show the popup ProgressDialog (real user
-    report: it got in the way of editing Project settings while a scan
-    group was loading) -- progress is the status bar's own thin bar +
-    Cancel button instead."""
+    """A preview load must never show a popup dialog (real user report: it
+    got in the way of editing Project settings while a scan group was
+    loading) -- progress is the status bar's own thin bar + Cancel button
+    instead. Also confirms a preview load leaves the OTHER background
+    activities' status-bar pair (`_activity_progress_bar`/
+    `_activity_cancel_btn` -- background queue/export/foreground generate)
+    untouched, since loading and those are mutually exclusive."""
     started = {}
 
     class FakeLoader:
@@ -193,10 +196,12 @@ def test_preview_load_progress_shows_in_status_bar_not_a_dialog(win, monkeypatch
     # isVisible() is always False regardless of setVisible() -- isHidden()
     # reflects the widget's own explicit hidden flag instead, which is what
     # setVisible(True/False) in the code under test actually controls.
-    assert win._progress_dlg.isHidden()
+    assert win._activity_progress_bar.isHidden()
     win._start_cloud_load([cloud_file])
     assert started.get("started")
-    assert win._progress_dlg.isHidden()   # never shown for a preview load
+    # never touches the OTHER activities' pair for a preview load
+    assert win._activity_progress_bar.isHidden()
+    assert win._activity_cancel_btn.isHidden()
     assert not win._load_progress_bar.isHidden()
     assert not win._load_cancel_btn.isHidden()
 
@@ -528,3 +533,52 @@ def test_canvases_do_not_swallow_drops(win):
         assert not canvas.acceptDrops()
         assert not canvas.viewport().acceptDrops()
     assert win.acceptDrops()
+
+
+# ── foreground generate: editing surface stays live ──────────────────────────
+# Real user request: rendering is a background system, so "Process
+# all/selected" must not freeze the canvas/parameters panel/tree the way its
+# now-removed modal ProgressDialog implied it should -- only starting
+# ANOTHER render/export is blocked, matching how the background auto-render
+# queue already behaves (it never calls _set_generating at all).
+
+def test_set_generating_leaves_editing_surface_enabled(win):
+    win._set_generating(True)
+    assert win._tabs.isEnabled()
+    assert win._props_stack.isEnabled()
+    assert win._tree.isEnabled()
+    assert win._btn_facade_grp.isEnabled()
+    assert win._btn_plan_grp.isEnabled()
+    # Still blocked: starting another render/export while one is in flight.
+    assert not win._gen_all_act.isEnabled()
+    assert not win._export_dxf_act.isEnabled()
+    win._set_generating(False)
+
+
+def test_edit_during_live_foreground_run_still_enqueues(win, monkeypatch):
+    """The race `_on_proc_done`'s `_run_launch_dirty` reconciliation exists
+    for -- an element edited again while a foreground run is still in
+    flight -- must actually be reachable now that the editing surface isn't
+    frozen: `_bg_enqueue` (what every element-edit path calls) still works
+    normally with `self._proc` set."""
+    from PyQt6.QtCore import QProcess
+
+    class FakeQProc:
+        def state(self):
+            return QProcess.ProcessState.Running
+
+    win._set_generating(True)
+    win._proc = FakeQProc()
+    try:
+        win._bg_enqueue("nord")
+        assert win._bg_dirty == {"nord"}
+        assert win._bg_timer.isActive()
+        # The queue itself must still refuse to start while _proc is live
+        # (existing guard in _bg_maybe_start) -- re-arms instead of losing
+        # the name, and does NOT spawn anything.
+        win._bg_maybe_start()
+        assert win._bg_dirty == {"nord"}
+        assert win._bg_timer.isActive()
+    finally:
+        win._proc = None
+        win._set_generating(False)
