@@ -265,3 +265,35 @@ def test_export_done_hides_activity_bar(win, record_proc):
     win._on_export_done(0, "dxf", win._toml_path.parent / "My_House.dxf")
     assert win._activity_progress_bar.isHidden()
     assert win._activity_cancel_btn.isHidden()
+
+
+def test_cancel_export_disconnects_before_killing(win, monkeypatch):
+    """A deliberate cancel must not let the kill's eventual finished()
+    still fire _on_export_done with a nonzero code -- that would
+    misreport this as "Export failed" instead of the cancel it was."""
+    from PyQt6.QtCore import QProcess
+
+    calls = []
+    monkeypatch.setattr(gui, "_kill_process_tree", lambda proc: calls.append(proc))
+
+    class FakeExportProc:
+        def state(self):
+            return QProcess.ProcessState.Running
+        finished = type("Sig", (), {"disconnect": lambda self: None})()
+        errorOccurred = finished
+        readyReadStandardOutput = finished
+
+    win._export_proc = FakeExportProc()
+    try:
+        win._cancel_export()
+        assert calls == [win._export_proc]
+        assert win._activity_progress_bar.isHidden()
+        assert win._activity_cancel_btn.isHidden()
+    finally:
+        # _cancel_export doesn't null out self._export_proc (matches
+        # _cancel_generate) -- leaving the fake "Running" stand-in in place
+        # would make the fixture's real win.close() (during teardown) think
+        # an export is still in flight and pop a real, unmocked "Quit
+        # anyway?" confirmation dialog, which hangs forever under offscreen
+        # with no user to click it (see test_gui_cancel.py's equivalent note).
+        win._export_proc = None

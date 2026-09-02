@@ -1692,6 +1692,22 @@ def generate_surface_streaming(
     group when `point_size_overrides` is given (see grouping below) --
     ignored otherwise.
 
+    **REQUIRED when grouping is active: `unit_cloud_id` must be grouped
+    contiguously per cloud** (every unit of cloud 0, then every unit of
+    cloud 1, ...) -- `cli._stream_units_by_cloud` guarantees this by
+    construction. Only ONE group's raw accumulator is ever held resident;
+    pass 2 flushes (dilates + merges into the final result) as soon as the
+    id changes, instead of keeping every group's buffer alive until the
+    end. This is load-bearing for memory, not just an implementation
+    detail: a scan-group project's "Render from" panel writes a
+    `cloud_point_sizes` override for every member of a group at once (see
+    `gui.CloudRow`'s docstring), so naively keeping one resident buffer
+    pair per distinct id could mean ~300 buffer pairs (tens of GB) for a
+    ~300-station project on one point-size nudge -- the same OOM class this
+    whole streaming effort exists to prevent. A non-contiguous id (the same
+    id reappearing after another id was seen) raises `ValueError` rather
+    than silently producing wrong output.
+
     Grouping mirrors `generate_surface`'s branching exactly:
       - `point_size == 1` and no `point_size_overrides`: ONE combined raw
         buffer regardless of source cloud (cross-cloud gap-filling at the
@@ -1773,18 +1789,41 @@ def generate_surface_streaming(
     # --- Pass 2: re-stream, rasterize + raw-merge per group, cut overlay ---
     # `grouped` decides which of generate_surface's three branches this
     # matches -- see the grouping note in the docstring above.
+    #
+    # Only ONE group's raw accumulator is ever resident at a time: since
+    # `cli._stream_units_by_cloud` emits `units` grouped contiguously by
+    # cloud (every unit of cloud 0, then every unit of cloud 1, ...), pass 2
+    # can flush (dilate + merge into the final pix_depth/pix_rgb) as soon as
+    # `unit_cloud_id` changes, instead of keeping every group's buffer
+    # resident until the end. Getting this wrong is a real OOM regression in
+    # the feature meant to prevent one: a scan-group project's "Render from"
+    # panel writes a `cloud_point_sizes` override for every member of a
+    # group at once (see gui.py's CloudRow docstring), so a ~300-station
+    # project could otherwise hold ~300 resident buffer pairs (tens of GB)
+    # for one point-size nudge. Peak here is 2 buffer pairs (the current
+    # group's raw accumulator + the running final result), same as
+    # `generate_surface`'s own per-cloud loop.
     grouped = point_size == 1 and bool(point_size_overrides)
-    groups: dict[int, dict[str, np.ndarray]] = {}
+    pix_depth = np.full((n_rows, n_cols), -np.inf, dtype=np.float32)
+    pix_rgb = np.zeros((n_rows, n_cols, 3), dtype=np.uint8)
+    cur_gid: int | None = None
+    cur_depth: np.ndarray | None = None
+    cur_rgb: np.ndarray | None = None
+    seen_gids: set[int] = set()
 
-    def _group_for(gid: int) -> dict[str, np.ndarray]:
-        g = groups.get(gid)
-        if g is None:
-            g = {
-                "depth": np.full((n_rows, n_cols), -np.inf, dtype=np.float32),
-                "rgb": np.zeros((n_rows, n_cols, 3), dtype=np.uint8),
-            }
-            groups[gid] = g
-        return g
+    def _flush_group():
+        nonlocal cur_depth, cur_rgb
+        if cur_depth is None:
+            return
+        if grouped:
+            size = point_size_overrides.get(cur_gid, _DEFAULT_SURFACE_POINT_SIZE)
+        else:
+            size = _DEFAULT_SURFACE_POINT_SIZE if point_size == 1 else point_size
+        depth_i, rgb_i = _dilate_points(cur_depth, cur_rgb, size)   # only dilate here
+        take = depth_i > pix_depth
+        pix_depth[take] = depth_i[take]
+        pix_rgb[take] = rgb_i[take]
+        cur_depth = cur_rgb = None
 
     cut_parts: list[np.ndarray] | None = [] if cut_half_width is not None else None
 
@@ -1796,6 +1835,21 @@ def generate_surface_streaming(
     for i, unit in enumerate(units):
         if progress_cb:
             progress_cb(n_units + i, 2 * n_units)
+        gid = unit_cloud_id[i] if grouped else 0
+        if gid != cur_gid:
+            _flush_group()
+            if gid in seen_gids:
+                raise ValueError(
+                    "generate_surface_streaming requires unit_cloud_id "
+                    "grouped contiguously per cloud (see "
+                    "cli._stream_units_by_cloud) -- a non-contiguous group "
+                    f"id {gid} reappeared after being flushed"
+                )
+            seen_gids.add(gid)
+            cur_gid = gid
+            cur_depth = np.full((n_rows, n_cols), -np.inf, dtype=np.float32)
+            cur_rgb = np.zeros((n_rows, n_cols, 3), dtype=np.uint8)
+
         xyz, rgb = load_xyzrgb_fn(unit)
         u = xyz @ u_hat; u -= ou
         v = xyz @ v_hat; v -= ov
@@ -1816,7 +1870,6 @@ def generate_surface_streaming(
         v_s = v[slab_mask].astype(np.float32)
         w_s = w[slab_mask].astype(np.float32)
         c_s = rgb[slab_mask] if rgb is not None else None
-        gid = unit_cloud_id[i] if grouped else 0
         del u, v, w, slab_mask, cut_mask, rgb
 
         # NEVER dilate here -- accumulate raw depth/rgb only (see the hard
@@ -1828,30 +1881,15 @@ def generate_surface_streaming(
                 c_s[s:s + chunk] if c_s is not None else None,
                 u_min, v_min, cell_size, n_cols, n_rows,
             )
-            grp = _group_for(gid)
-            take = depth_i > grp["depth"]
-            grp["depth"][take] = depth_i[take]
-            grp["rgb"][take] = rgb_i[take]
+            take = depth_i > cur_depth
+            cur_depth[take] = depth_i[take]
+            cur_rgb[take] = rgb_i[take]
         del u_s, v_s, w_s, c_s
 
         if cut_parts is not None and (i + 1) % _STREAM_MERGE_EVERY == 0:
             _merge_cut()
+    _flush_group()
     _merge_cut()
-
-    # Dilate exactly once per group (the invariant above), then cross-merge
-    # by depth -- mirrors generate_surface's three branches (see grouping
-    # note in the docstring).
-    pix_depth = np.full((n_rows, n_cols), -np.inf, dtype=np.float32)
-    pix_rgb = np.zeros((n_rows, n_cols, 3), dtype=np.uint8)
-    for gid, grp in groups.items():
-        if grouped:
-            size = point_size_overrides.get(gid, _DEFAULT_SURFACE_POINT_SIZE)
-        else:
-            size = _DEFAULT_SURFACE_POINT_SIZE if point_size == 1 else point_size
-        depth_i, rgb_i = _dilate_points(grp["depth"], grp["rgb"], size)
-        take = depth_i > pix_depth
-        pix_depth[take] = depth_i[take]
-        pix_rgb[take] = rgb_i[take]
 
     img = _compose_surface_image(pix_depth, pix_rgb, transparent, dark_background)
 

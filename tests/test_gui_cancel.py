@@ -107,6 +107,9 @@ def test_cancel_generate_uses_kill_process_tree(win, monkeypatch):
     class FakeQProc:
         def state(self):
             return QProcess.ProcessState.Running
+        finished = type("Sig", (), {"disconnect": lambda self: None})()
+        errorOccurred = finished
+        readyReadStandardOutput = finished
 
     win._proc = FakeQProc()
     try:

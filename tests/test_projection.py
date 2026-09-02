@@ -978,3 +978,27 @@ def test_generate_surface_streaming_no_points_in_slab_raises():
             origin, u_hat, v_hat, n_hat,
             cell_size=0.05, w_min=100.0, w_max=101.0,
         )
+
+
+def test_generate_surface_streaming_requires_contiguous_groups():
+    """Grouping only ever holds ONE group's raw accumulator resident (see
+    the hard memory invariant in generate_surface_streaming's docstring) --
+    this requires unit_cloud_id grouped contiguously per cloud
+    (cli._stream_units_by_cloud guarantees this). A caller that violates it
+    (interleaved cloud ids) must get a clear error, not silently wrong
+    output from a group being flushed and restarted mid-cloud."""
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud(n=2000, seed=11)
+    colors = np.full((len(cloud), 3), 100, dtype=np.uint8)
+    parts = np.array_split(cloud, 4)
+    color_parts = np.array_split(colors, 4)
+    unit_cloud_id = [0, 1, 0, 1]   # interleaved -- violates the contract
+
+    with pytest.raises(ValueError, match="contiguously"):
+        generate_surface_streaming(
+            lambda i: parts[i], lambda i: (parts[i], color_parts[i]),
+            list(range(4)), unit_cloud_id,
+            origin, u_hat, v_hat, n_hat,
+            cell_size=0.05, w_min=-1.0, w_max=1.0,
+            point_size_overrides={0: 5, 1: 3},
+        )

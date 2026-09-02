@@ -4619,6 +4619,16 @@ class MainWindow(QMainWindow):
 
     def _cancel_generate(self):
         if self._proc and self._proc.state() != QProcess.ProcessState.NotRunning:
+            # Disconnect first (same as _bg_cancel) -- otherwise the kill's
+            # eventual finished()/errorOccurred() still fires _on_proc_done
+            # with a nonzero exit code, misreporting this deliberate cancel
+            # as "Exited N" and running its cleanup a second time.
+            for sig in (self._proc.finished, self._proc.errorOccurred,
+                        self._proc.readyReadStandardOutput):
+                try:
+                    sig.disconnect()
+                except TypeError:
+                    pass
             _kill_process_tree(self._proc)
         self._hide_activity_bar()
         self._set_generating(False)
@@ -4795,6 +4805,13 @@ class MainWindow(QMainWindow):
             self._activity_progress_bar.setValue(pct)
 
     def _bg_on_done(self, code: int, _status=None):
+        # Hide unconditionally, not just when nothing is left dirty:
+        # _bg_maybe_start() below can no-op (no TOML, missing clouds, or the
+        # remaining dirty names no longer valid) without spawning anything,
+        # which would otherwise leave the bar stuck visible with nothing
+        # running. _bg_maybe_start re-shows it itself the moment it actually
+        # spawns a next batch.
+        self._hide_activity_bar()
         names, self._bg_inflight = self._bg_inflight, set()
         if code == 0:
             self._log_win.append("\n✓ Background render done\n")
@@ -4806,8 +4823,6 @@ class MainWindow(QMainWindow):
             self._renumber_metadata_only()
             if self._bg_dirty:
                 self._bg_maybe_start()     # next batch (guards re-checked)
-            else:
-                self._hide_activity_bar()
         else:
             # Hold the failed names: no auto-retry (avoids render loops) until
             # one of them is edited again (_bg_enqueue clears the hold).
@@ -4815,7 +4830,6 @@ class MainWindow(QMainWindow):
             self._log_win.append(f"\n✗ Background render exited {code}\n")
             self._status.showMessage(
                 "Background render failed — see Log (Ctrl+L)", 8000)
-            self._hide_activity_bar()
 
     def _bg_on_error(self, err):
         if err != QProcess.ProcessError.FailedToStart:
@@ -5039,6 +5053,16 @@ class MainWindow(QMainWindow):
 
     def _cancel_export(self):
         if self._export_proc and self._export_proc.state() != QProcess.ProcessState.NotRunning:
+            # Disconnect first (same as _bg_cancel/_cancel_generate) -- the
+            # kill's eventual finished()/errorOccurred() would otherwise
+            # still fire _on_export_done with a nonzero code, misreporting
+            # this deliberate cancel as "Export failed".
+            for sig in (self._export_proc.finished, self._export_proc.errorOccurred,
+                        self._export_proc.readyReadStandardOutput):
+                try:
+                    sig.disconnect()
+                except TypeError:
+                    pass
             _kill_process_tree(self._export_proc)
         self._set_exporting(False)
         self._hide_activity_bar()

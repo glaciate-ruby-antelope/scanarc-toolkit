@@ -242,6 +242,28 @@ def test_drop_render_metadata_skips_inflight(win):
     assert png.exists()
 
 
+def test_drop_render_metadata_skips_during_live_foreground_run(win):
+    """A delete/rename-fallback during a live foreground "Process
+    all/selected" run must not race that run's own sections.json write --
+    matters more now that the editing surface stays live during a
+    foreground run (see gui-behavior.md's "Foreground generate no longer
+    freezes editing"), which makes this reachable in normal use rather than
+    only via the background queue."""
+    from PyQt6.QtCore import QProcess
+
+    class FakeProc:
+        def state(self):
+            return QProcess.ProcessState.Running
+
+    png = _write_facade_sections_json(win, "nord")
+    win._proc = FakeProc()
+    try:
+        assert not win._drop_render_metadata("facade", "nord")
+        assert png.exists()
+    finally:
+        win._proc = None
+
+
 def test_rename_falls_back_when_png_missing(win):
     """No valid cached PNG to preserve -- fall back to the normal
     discard+enqueue re-render, same as before this optimization existed."""
@@ -797,6 +819,22 @@ def test_bg_on_done_failure_hides_activity_bar(win):
     win._bg_maybe_start()
     win._bg_inflight = {"nord"}
     win._bg_on_done(1)
+    assert win._activity_progress_bar.isHidden()
+    assert win._activity_cancel_btn.isHidden()
+
+
+def test_bg_on_done_hides_activity_bar_even_when_next_batch_cant_start(win):
+    """Regression: hiding used to happen only in the 'nothing left dirty'
+    branch, relying on the next _bg_maybe_start() call to hide it
+    otherwise -- but _bg_maybe_start's own guards (no clouds, no TOML, no
+    still-valid dirty names) can no-op without spawning OR hiding anything,
+    which left the bar stuck visible with nothing actually running."""
+    win._bg_enqueue("nord")
+    win._bg_maybe_start()
+    win._bg_inflight = {"nord"}
+    win._bg_dirty = {"sud"}          # something still dirty...
+    win._state["clouds"] = []        # ...but _bg_maybe_start can't start it
+    win._bg_on_done(0)
     assert win._activity_progress_bar.isHidden()
     assert win._activity_cancel_btn.isHidden()
 
