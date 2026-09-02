@@ -107,11 +107,28 @@ def test_plan_region_roundtrips(tmp_path):
         "include_layout": True, "drawing_number": None,
         "regions": [{
             "name": "wing_a", "points": [[1.0, 2.0], [5.0, 8.0]],
-            "z_bottom": 0.0, "z_top": 3.5,
+            "z_bottom": 0.0, "z_top": 3.5, "angle_deg": 0.0,
         }],
     }]
     out = _roundtrip(state, tmp_path)
     assert out["plans"] == state["plans"]
+
+
+def test_plan_region_angle_deg_roundtrips(tmp_path):
+    state = _default_state()
+    state["project"]["name"] = "X"
+    state["plans"] = [{
+        "name": "EG", "z_bottom": 0.0, "z_top": 3.0,
+        "cell_size": None, "n_voxel_layers": None, "render_mode": "xray",
+        "point_size": None, "clouds": None, "cloud_point_sizes": None,
+        "include_layout": True, "drawing_number": None,
+        "regions": [{
+            "name": "wing_a", "points": [[1.0, 2.0], [5.0, 8.0]],
+            "z_bottom": 0.0, "z_top": 3.5, "angle_deg": 27.5,
+        }],
+    }]
+    out = _roundtrip(state, tmp_path)
+    assert out["plans"][0]["regions"][0]["angle_deg"] == pytest.approx(27.5)
 
 
 def test_plan_with_no_regions_roundtrips_empty_list(tmp_path):

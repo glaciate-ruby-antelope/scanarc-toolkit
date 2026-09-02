@@ -31,6 +31,8 @@ Memory:
   plus one chunk of transients.
 """
 
+import math
+
 import numpy as np
 from PIL import Image
 
@@ -140,13 +142,49 @@ def _project_filter(
     return u_f, v_f, w_f, c_f, src_f
 
 
+def _region_mask(
+    u: np.ndarray, v: np.ndarray,
+    p1x: float, p1y: float, p2x: float, p2y: float, angle_deg: float,
+) -> np.ndarray:
+    """Boolean mask of points inside one plan region rectangle.
+
+    `p1`/`p2` are RAW, unnormalised diagonal corners (NOT a pre-sorted min/
+    max box) plus `angle_deg` (degrees, CCW from world +X). This is a real
+    contract point, not an implementation detail: independently min/maxing
+    the x and y of two diagonal corners only produces the correct corner
+    pairing when the rectangle is axis-aligned -- for a rotated one it can
+    silently give the wrong (even degenerate) extent. Example: a unit
+    square rotated 45 degrees has diagonal corners (0, -1.41)/(0, +1.41);
+    independently normalising x gives x_min == x_max == 0, a zero-width box.
+    See geometry.py's rotated-rectangle helpers for the GUI-side analogue
+    (same e1/e2 decomposition, used for painting/bounds instead of testing).
+
+    The angle_deg == 0.0 branch is bit-identical to the pre-rotation
+    min()/max() test (same two-float comparison, no reconstruction through
+    a center+half-extent division) -- load-bearing for every existing
+    unrotated project's exact output, not just an optimisation.
+    """
+    if angle_deg == 0.0:
+        rx_min, rx_max = min(p1x, p2x), max(p1x, p2x)
+        ry_min, ry_max = min(p1y, p2y), max(p1y, p2y)
+        return (u >= rx_min) & (u <= rx_max) & (v >= ry_min) & (v <= ry_max)
+    cx, cy = (p1x + p2x) / 2.0, (p1y + p2y) / 2.0
+    dx, dy = p2x - p1x, p2y - p1y
+    ca, sa = math.cos(math.radians(angle_deg)), math.sin(math.radians(angle_deg))
+    hw = abs(dx * ca + dy * sa) / 2.0       # diagonal decomposed onto the
+    hh = abs(-dx * sa + dy * ca) / 2.0      # rectangle's OWN rotated axes
+    lx = (u - cx) * ca + (v - cy) * sa      # inverse-rotate points into
+    ly = -(u - cx) * sa + (v - cy) * ca     # that local frame
+    return (np.abs(lx) <= hw) & (np.abs(ly) <= hh)
+
+
 def _stream_point_masks(
     u: np.ndarray,
     v: np.ndarray,
     w: np.ndarray,
     w_min: float,
     w_max: float,
-    regions: list[tuple[float, float, float, float, float, float]] | None,
+    regions: list[tuple[float, float, float, float, float, float, float]] | None,
     cut_half_width: float | None,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
     """Per-unit mask computation shared by both `generate_xray_streaming`
@@ -155,9 +193,10 @@ def _stream_point_masks(
 
     Returns `(slab_mask, w_min_eff, w_max_eff, cut_mask)`:
       - `w_min_eff`/`w_max_eff` are `None` unless `regions` is given (a
-        per-point z-range override via axis-aligned world rectangles --
-        only meaningful when `u, v` are world X, Y, i.e. plans; same
-        restriction and `np.where` cascade as `generate_xray_plan_regions`).
+        per-point z-range override via world rectangles, each optionally
+        rotated -- see `_region_mask` -- only meaningful when `u, v` are
+        world X, Y, i.e. plans; same restriction and `np.where` cascade as
+        `generate_xray_plan_regions`).
       - `cut_mask` is `None` unless `cut_half_width` is given (a section's
         cut-overlay band, independent of `slab_mask`/`regions` -- mirrors
         `overlay_section_cut`'s own separate filter).
@@ -165,8 +204,8 @@ def _stream_point_masks(
     if regions:
         w_min_eff = np.full(len(u), w_min, dtype=np.float64)
         w_max_eff = np.full(len(u), w_max, dtype=np.float64)
-        for rx_min, ry_min, rx_max, ry_max, rz_bottom, rz_top in regions:
-            in_rect = (u >= rx_min) & (u <= rx_max) & (v >= ry_min) & (v <= ry_max)
+        for p1x, p1y, p2x, p2y, rangle, rz_bottom, rz_top in regions:
+            in_rect = _region_mask(u, v, p1x, p1y, p2x, p2y, rangle)
             w_min_eff = np.where(in_rect, rz_bottom, w_min_eff)
             w_max_eff = np.where(in_rect, rz_top, w_max_eff)
         slab_mask = (w >= w_min_eff) & (w <= w_max_eff)
@@ -627,7 +666,7 @@ def generate_xray_plan_regions(
     points: np.ndarray,
     z_bottom: float,
     z_top: float,
-    regions: list[tuple[float, float, float, float, float, float]],
+    regions: list[tuple[float, float, float, float, float, float, float]],
     cell_size: float,
     n_voxel_layers: int = 64,
     padding_m: float = 0.0,
@@ -642,15 +681,20 @@ def generate_xray_plan_regions(
     storey heights) as a single composed image instead of forcing one
     uniform slice across the whole footprint.
 
-    `regions` is a list of `(x_min, y_min, x_max, y_max, z_bottom, z_top)`
-    tuples (already normalised min/max, world metres). A point inside more
-    than one region's rectangle uses whichever region comes LAST in the
-    list (regions are conceptually stacked back-to-front, later wins,
-    matching TOML/tree order). A point outside every region falls back to
-    the plan's own `(z_bottom, z_top)`. Regions only ever change which
-    Z-range test a point must pass and which local voxel-depth encoding it
-    uses -- never its XY position -- so the accumulation/tone-mapping tail
-    is identical to generate_xray (shared via _tonemap_xray).
+    `regions` is a list of `(p1x, p1y, p2x, p2y, angle_deg, z_bottom,
+    z_top)` tuples, world metres -- `p1`/`p2` are RAW, unnormalised diagonal
+    corners (NOT a pre-sorted min/max box: for a rotated rectangle,
+    independently normalising x/y loses the corner pairing needed to derive
+    the correct extent -- see `_region_mask`) and `angle_deg` rotates that
+    rectangle about its own center (0.0 = axis-aligned, matching every
+    pre-rotation project exactly). A point inside more than one region's
+    rectangle uses whichever region comes LAST in the list (regions are
+    conceptually stacked back-to-front, later wins, matching TOML/tree
+    order). A point outside every region falls back to the plan's own
+    `(z_bottom, z_top)`. Regions only ever change which Z-range test a
+    point must pass and which local voxel-depth encoding it uses -- never
+    its XY position -- so the accumulation/tone-mapping tail is identical
+    to generate_xray (shared via _tonemap_xray).
 
     A plan is always axis-aligned in world X/Y/Z (u_hat=X, v_hat=Y, n_hat=Z
     -- see generate_xray's u_hat/v_hat/n_hat docs), so this works directly
@@ -680,8 +724,8 @@ def generate_xray_plan_regions(
         # list order (later regions win on overlap).
         w_min_eff = np.full(len(x), z_bottom, dtype=np.float64)
         w_max_eff = np.full(len(x), z_top, dtype=np.float64)
-        for rx_min, ry_min, rx_max, ry_max, rz_bottom, rz_top in regions:
-            in_rect = (x >= rx_min) & (x <= rx_max) & (y >= ry_min) & (y <= ry_max)
+        for p1x, p1y, p2x, p2y, rangle, rz_bottom, rz_top in regions:
+            in_rect = _region_mask(x, y, p1x, p1y, p2x, p2y, rangle)
             w_min_eff = np.where(in_rect, rz_bottom, w_min_eff)
             w_max_eff = np.where(in_rect, rz_top, w_max_eff)
         mask = (z >= w_min_eff) & (z <= w_max_eff)
@@ -791,7 +835,7 @@ def generate_xray_streaming(
     n_voxel_layers: int = 64,
     padding_m: float = 0.0,
     clip_percentile: float = 0.001,
-    regions: list[tuple[float, float, float, float, float, float]] | None = None,
+    regions: list[tuple[float, float, float, float, float, float, float]] | None = None,
     cut_half_width: float | None = None,
     transparent: bool = False,
     dark_background: bool = False,
@@ -821,10 +865,10 @@ def generate_xray_streaming(
         sampling a real sparse-but-connected feature (a chimney) that the
         percentile/connected-range trim exists to protect. Acceptable for a
         screen preview; not for an exported drawing.
-      - `regions` (plan-only, axis-aligned world rectangles -- same
-        restriction as `generate_xray_plan_regions`) and `cut_half_width`
-        (a section's cut-overlay band) are supported; the preview has
-        neither.
+      - `regions` (plan-only, world rectangles each optionally rotated --
+        same restriction and tuple shape as `generate_xray_plan_regions`)
+        and `cut_half_width` (a section's cut-overlay band) are supported;
+        the preview has neither.
       - Tone-mapped via the real `_tonemap_xray`, so `transparent`/
         `dark_background` match the in-memory path exactly (the preview's
         `_tonemap_streamed_voxels` is opaque/light-background only).

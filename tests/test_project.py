@@ -334,6 +334,29 @@ z_top = 3.5
     assert r.name == "wing_a"
     assert r.points == [[1.0, 2.0], [5.0, 8.0]]
     assert (r.z_bottom, r.z_top) == (0.0, 3.5)
+    assert r.angle_deg == 0.0   # absent from TOML -- defaults axis-aligned
+
+
+def test_plan_region_angle_deg_roundtrips(tmp_path):
+    proj = load_project(_write(tmp_path, """
+[project]
+name = "x"
+[[clouds]]
+name = "a"
+path = "a.laz"
+[[plans]]
+name = "EG"
+z_bottom = 0.0
+z_top = 3.0
+
+[[plans.regions]]
+name = "wing_a"
+points = [[1.0, 2.0], [5.0, 8.0]]
+z_bottom = 0.0
+z_top = 3.5
+angle_deg = 15.5
+"""))
+    assert proj.plans[0].regions[0].angle_deg == pytest.approx(15.5)
 
 
 def test_plan_without_regions_gets_empty_list(tmp_path):

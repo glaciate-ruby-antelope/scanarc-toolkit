@@ -7,7 +7,7 @@ from cloud2section.geometry import define_vertical_plane
 from cloud2section.projection import (
     generate_surface, generate_xray, generate_xray_plan_regions, overlay_section_cut,
     generate_xray_streaming, generate_surface_streaming, _paint_cut_pixels,
-    render_side_view, render_top_view,
+    render_side_view, render_top_view, _region_mask,
 )
 
 
@@ -611,7 +611,7 @@ def test_plan_regions_extends_bounds_to_cover_the_region():
     (x up to ~5, not the full 0-10)."""
     img, u_min, u_max, v_min, v_max = generate_xray_plan_regions(
         _two_room_cloud(), z_bottom=0.0, z_top=3.0,
-        regions=[(5.0, 0.0, 10.0, 10.0, 3.0, 4.0)],
+        regions=[(5.0, 0.0, 10.0, 10.0, 0.0, 3.0, 4.0)],
         cell_size=0.1, n_voxel_layers=32,
     )
     assert u_max > 9.0   # room B's X extent is included
@@ -626,7 +626,7 @@ def test_plan_regions_without_matching_region_excludes_that_area():
         _two_room_cloud(), z_bottom=0.0, z_top=3.0,
         # A region that does NOT extend room B's range -- its points still
         # fail the (now-redundant) z-test, same outcome as no region at all.
-        regions=[(5.0, 0.0, 10.0, 10.0, 0.0, 3.0)],
+        regions=[(5.0, 0.0, 10.0, 10.0, 0.0, 0.0, 3.0)],
         cell_size=0.1, n_voxel_layers=32,
     )
     assert u_max < 6.0   # room B excluded -- bounds stop at room A's edge
@@ -637,7 +637,7 @@ def test_plan_regions_no_points_anywhere_raises():
     with pytest.raises(ValueError, match="No points found"):
         generate_xray_plan_regions(
             cloud, z_bottom=0.0, z_top=3.0,
-            regions=[(0.0, 0.0, 1.0, 1.0, 0.0, 1.0)],
+            regions=[(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0)],
             cell_size=0.1,
         )
 
@@ -653,13 +653,76 @@ def test_plan_regions_later_region_wins_on_overlap():
     img, *_ = generate_xray_plan_regions(
         cloud, z_bottom=0.0, z_top=1.0,
         regions=[
-            (0.0, 0.0, 5.0, 5.0, 0.0, 1.0),   # z=5 fails this
-            (0.0, 0.0, 5.0, 5.0, 4.0, 6.0),   # z=5 passes this -- wins
+            (0.0, 0.0, 5.0, 5.0, 0.0, 0.0, 1.0),   # z=5 fails this
+            (0.0, 0.0, 5.0, 5.0, 0.0, 4.0, 6.0),   # z=5 passes this -- wins
         ],
         cell_size=0.2, n_voxel_layers=16,
     )
     arr = np.asarray(img)
     assert arr.min() < 250   # points rendered -- the later region applied
+
+
+def test_region_mask_zero_angle_matches_naive_minmax():
+    rng = np.random.default_rng(7)
+    u = rng.uniform(-2, 12, 5000)
+    v = rng.uniform(-2, 12, 5000)
+    p1x, p1y, p2x, p2y = 3.0, -1.0, 1.0, 5.0   # NOT pre-sorted
+    naive = ((u >= min(p1x, p2x)) & (u <= max(p1x, p2x)) &
+             (v >= min(p1y, p2y)) & (v <= max(p1y, p2y)))
+    assert np.array_equal(_region_mask(u, v, p1x, p1y, p2x, p2y, 0.0), naive)
+
+
+def test_region_mask_rotated_45_degrees_diagonal_square():
+    """A unit square whose diagonal corners are p1/p2 at 45 degrees --
+    the case that degenerates to a zero-width box under naive axis
+    min/max (see _region_mask's docstring). Test points are built from the
+    rectangle's own local axes (e1, e2) so "inside"/"outside" is exact,
+    rather than guessed in world coordinates."""
+    p1 = (0.0, -np.sqrt(2))
+    p2 = (0.0, np.sqrt(2))
+    angle = 45.0
+    ca, sa = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+    e1, e2 = np.array([ca, sa]), np.array([-sa, ca])
+    c = np.array([0.0, 0.0])
+    pts = {
+        "center": c,
+        "just_inside_e1": c + 0.99 * e1,
+        "just_outside_e1": c + 1.01 * e1,
+        "just_inside_e2": c + 0.99 * e2,
+        "just_outside_e2": c + 1.01 * e2,
+        "corner_p1": np.array(p1),   # on the boundary exactly
+    }
+    u = np.array([p[0] for p in pts.values()])
+    v = np.array([p[1] for p in pts.values()])
+    mask = _region_mask(u, v, p1[0], p1[1], p2[0], p2[1], angle)
+    expected = {"center": True, "just_inside_e1": True, "just_outside_e1": False,
+                "just_inside_e2": True, "just_outside_e2": False, "corner_p1": True}
+    assert dict(zip(pts.keys(), mask.tolist())) == expected
+
+
+def test_generate_xray_plan_regions_rotated_matches_streaming():
+    """A rotated region must give byte-identical output between the
+    in-memory and streaming region-render paths -- both now share
+    `_region_mask`, but this guards against the two call sites drifting
+    apart in how they build/pass the tuple."""
+    regions = [(2.5, 5.0, 7.5, 5.0, 30.0, 3.0, 4.0)]
+    cloud = _two_room_cloud()
+    parts = np.array_split(cloud, 4)
+
+    img_mem, *bounds_mem = generate_xray_plan_regions(
+        cloud, z_bottom=0.0, z_top=3.0, regions=regions,
+        cell_size=0.1, n_voxel_layers=32, clip_percentile=0.0,
+    )
+    img_s, *bounds_s, cut_pixels = generate_xray_streaming(
+        lambda i: parts[i], list(range(4)),
+        np.zeros(3), np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]),
+        np.array([0.0, 0.0, 1.0]),
+        cell_size=0.1, w_min=0.0, w_max=3.0, n_voxel_layers=32,
+        regions=regions, clip_percentile=0.0,
+    )
+    assert cut_pixels is None
+    assert np.array_equal(np.asarray(img_mem), np.asarray(img_s))
+    assert bounds_mem == pytest.approx(bounds_s, abs=1e-6)
 
 
 # ── generate_xray_streaming ──────────────────────────────────────────────────
@@ -691,7 +754,7 @@ def test_generate_xray_streaming_matches_in_memory_plain_slab():
 
 
 def test_generate_xray_streaming_matches_in_memory_plan_regions():
-    regions = [(5.0, 0.0, 10.0, 10.0, 3.0, 4.0)]
+    regions = [(5.0, 0.0, 10.0, 10.0, 0.0, 3.0, 4.0)]
     cloud = _two_room_cloud()
     parts = np.array_split(cloud, 4)
 

@@ -1173,11 +1173,9 @@ def _process_plan(
             else:
                 regions = [
                     (
-                        min(r.points[0][0], r.points[1][0]),
-                        min(r.points[0][1], r.points[1][1]),
-                        max(r.points[0][0], r.points[1][0]),
-                        max(r.points[0][1], r.points[1][1]),
-                        r.z_bottom, r.z_top,
+                        r.points[0][0], r.points[0][1],
+                        r.points[1][0], r.points[1][1],
+                        r.angle_deg, r.z_bottom, r.z_top,
                     )
                     for r in plan.regions
                 ] if plan.regions else None
@@ -1234,11 +1232,9 @@ def _process_plan(
             z_top=plan.z_top,
             regions=[
                 (
-                    min(r.points[0][0], r.points[1][0]),
-                    min(r.points[0][1], r.points[1][1]),
-                    max(r.points[0][0], r.points[1][0]),
-                    max(r.points[0][1], r.points[1][1]),
-                    r.z_bottom, r.z_top,
+                    r.points[0][0], r.points[0][1],
+                    r.points[1][0], r.points[1][1],
+                    r.angle_deg, r.z_bottom, r.z_top,
                 )
                 for r in plan.regions
             ],

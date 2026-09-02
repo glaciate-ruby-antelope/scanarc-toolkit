@@ -169,6 +169,83 @@ class TestCanvasEdits:
         assert win._region_props.z_top.value() == pytest.approx(4.2)
 
 
+class TestRotation:
+    def test_new_region_defaults_to_angle_zero(self, win):
+        win._select_item("plan", 0)
+        win._on_region_drawn([1.0, 2.0], [5.0, 8.0])
+        assert win._state["plans"][0]["regions"][0]["angle_deg"] == 0.0
+        top_item, _band_item = win._region_canvas_items[(0, 0)]
+        assert top_item.angle_deg == 0.0
+
+    def test_rect_change_with_angle_updates_state(self, win):
+        """_canvas_region_rect_changed is called BY the top-view canvas
+        item after its own internal angle already changed (real drag) --
+        it only needs to propagate to state + the side-view band, not
+        write back into the item that originated the call."""
+        win._select_item("plan", 0)
+        win._on_region_drawn([1.0, 2.0], [5.0, 8.0])
+        win._canvas_region_rect_changed((0, 0), [2.0, 2.0], [9.0, 8.0], 30.0)
+        region = win._state["plans"][0]["regions"][0]
+        assert region["points"] == [[2.0, 2.0], [9.0, 8.0]]
+        assert region["angle_deg"] == pytest.approx(30.0)
+
+    def test_rect_change_with_angle_refreshes_props_when_selected(self, win):
+        win._select_item("plan", 0)
+        win._on_region_drawn([1.0, 2.0], [5.0, 8.0])
+        win._select_region(0, 0)
+        win._canvas_region_rect_changed((0, 0), [1.0, 2.0], [5.0, 8.0], 15.0)
+        assert win._region_props.angle_deg.value() == pytest.approx(15.0)
+
+    def test_dragging_rotate_handle_keeps_state_points_in_sync(self, win):
+        """Driving the real rotate-handle callback (not
+        _canvas_region_rect_changed directly) end-to-end: the callback
+        fires AFTER PlanRegionItem rebuilds size-preserving p1/p2, so
+        state's "points" must match exactly what the item settled on --
+        the same class of desync the props-panel path was fixed for."""
+        win._select_item("plan", 0)
+        win._on_region_drawn([1.0, 2.0], [5.0, 8.0])
+        top_item, _band_item = win._region_canvas_items[(0, 0)]
+        p = top_item._tf.world_to_scene(*top_item._rotate_handle_world())
+        top_item._move_rotate(p.x() + 15.0, p.y() + 8.0)
+
+        region = win._state["plans"][0]["regions"][0]
+        assert region["points"] == [top_item.p1, top_item.p2]
+        assert region["angle_deg"] == pytest.approx(top_item.angle_deg)
+
+    def test_editing_angle_prop_rotates_canvas_item_and_band_x_range(self, win):
+        from cloud2section.geometry import rotated_rect_center_half_extents
+
+        win._select_item("plan", 0)
+        win._on_region_drawn([1.0, 2.0], [5.0, 8.0])
+        win._select_region(0, 0)
+        top_item, band_item = win._region_canvas_items[(0, 0)]
+        _, _, hw0, hh0 = rotated_rect_center_half_extents(
+            top_item.p1, top_item.p2, top_item.angle_deg)
+
+        win._region_props.angle_deg.setValue(45.0)
+        win._on_region_props_changed()
+
+        region = win._state["plans"][0]["regions"][0]
+        assert region["angle_deg"] == pytest.approx(45.0)
+        assert top_item.angle_deg == pytest.approx(45.0)
+        # Rotating must preserve the rectangle's SIZE, not shear it -- and
+        # state's "points" must stay in sync with whatever size-preserving
+        # p1/p2 the canvas item actually settled on.
+        _, _, hw1, hh1 = rotated_rect_center_half_extents(
+            top_item.p1, top_item.p2, top_item.angle_deg)
+        assert (hw1 * hh1) == pytest.approx(hw0 * hh0, rel=1e-6)
+        assert region["points"] == [top_item.p1, top_item.p2]
+        # Rotating changes the true world-X extent -- the band must track it.
+        assert band_item._x_range == pytest.approx(top_item.world_x_range)
+
+    def test_region_props_prefilled_with_angle_on_selection(self, win):
+        win._select_item("plan", 0)
+        win._on_region_drawn([1.0, 2.0], [5.0, 8.0])
+        win._canvas_region_rect_changed((0, 0), [1.0, 2.0], [5.0, 8.0], 12.5)
+        win._select_region(0, 0)
+        assert win._region_props.angle_deg.value() == pytest.approx(12.5)
+
+
 class TestPropsEditing:
     def test_editing_props_updates_state_and_canvas(self, win):
         win._select_item("plan", 0)

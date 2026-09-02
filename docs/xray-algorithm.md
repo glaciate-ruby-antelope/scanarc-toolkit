@@ -72,7 +72,18 @@ of the general plane-projection machinery facades/sections need.
    at the plan's global range, overridden by each region whose rectangle
    the point's XY falls inside, walked in list order (**later region in
    the list wins on overlap** — regions are conceptually stacked
-   back-to-front).
+   back-to-front). Each region's rectangle can be rotated about its own
+   center (`PlanRegionDef.angle_deg`, 0.0 = axis-aligned); the "point's XY
+   falls inside" test is `_region_mask` (shared with `_stream_point_masks`,
+   so the in-memory and streaming region renders can't drift apart) —
+   `regions` tuples carry the RAW, unnormalised diagonal corners plus the
+   angle, `(p1x, p1y, p2x, p2y, angle_deg, z_bottom, z_top)`, not a
+   pre-sorted min/max box: independently normalising a rotated rectangle's
+   x/y per axis loses the corner pairing needed to derive its true extent
+   (a 45°-rotated unit square's diagonal corners can normalise to a
+   zero-width box). The `angle_deg == 0.0` branch stays the exact
+   pre-rotation min/max comparison, so every unrotated project's output is
+   bit-identical to before this was added.
 2. Keep only points passing their own effective range; retain their
    per-point `(w_min, w_max)` alongside `(u, v, w)`.
 3. Grid bounds (`_compute_grid_bounds`) computed from the retained set —

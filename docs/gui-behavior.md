@@ -156,10 +156,28 @@ its rectangle's world-X extent and read-only in X from this side — only
 its top/bottom (Z) is editable here, matching its `PlanRegionItem`'s width
 in the top view (see "Plan regions" below).
 
-**`PlanRegionItem`** (TopViewCanvas): axis-aligned rectangle, 2
-opposite-corner handles + body drag — deliberately simpler than
-`FacadeItem`'s rectangle (no rotation, no direction triangle, since a
-region isn't tied to any line). Only shown while its OWNING plan is the
+**`PlanRegionItem`** (TopViewCanvas): rectangle with 2 opposite-corner
+handles, body drag, and one circular rotate handle (above the rectangle's
+own top edge, visible only while selected) — no direction triangle, since
+a region isn't tied to any line the way a facade/section is. `p1`/`p2` are
+literally two of the rectangle's four true corners once rotated (see
+geometry.py's rotated-rectangle helpers), so the existing free corner-drag
+is already the correct "resize a rotated rectangle" gesture with no extra
+logic; only painting, `boundingRect()` (which must also enclose the rotate
+handle, or Qt clips it and it silently stops receiving clicks on a large
+region), and the rotate handle's own position go through
+`rotated_rect_corners`/`_aabb`/`_center_half_extents`. The rotate handle's
+drag callback computes the new angle entirely in WORLD space
+(`WorldTransform` Y-flips scene coordinates, so a scene-space angle would
+silently have the wrong sign) — verified against three cardinal drag
+directions. **Changing the angle alone must not resize the rectangle**:
+`hw`/`hh` are derived from the p1/p2 diagonal decomposed AT the current
+angle, so naively holding p1/p2 fixed while only changing `angle_deg`
+shears it instead of rotating it (a square can collapse to a zero-height
+sliver at 45°, a real bug caught before release) — both the rotate-handle
+drag and the props panel's numeric angle field go through
+`_resized_corners_for_angle`/`set_angle`, which rebuild p1/p2 to preserve
+the CURRENT size at the new angle. Only shown while its OWNING plan is the
 active tree selection (see "Plan regions" below).
 
 ## Clouds panel
@@ -245,10 +263,13 @@ needed a small hook (show/hide regions on plan select) instead of a
 wider retrofit.
 
 Selecting a region switches the props stack to a small
-`PlanRegionPropsWidget` (Name/Floor Z/Ceiling Z only — render mode/
+`PlanRegionPropsWidget` (Name/Floor Z/Ceiling Z/Angle only — render mode/
 clouds/point size are inherited from the parent plan, no fields for them)
 and highlights that region's own canvas items, leaving the plan's own
-band unselected.
+band unselected. The Angle field is a numeric alternative to the canvas's
+rotate handle for an exact value a drag can't easily hit; editing either
+one updates the other and the side-view band's `x_range` (which changes
+with rotation — see `PlanRegionItem`'s note above).
 
 **"+ Region" button** (next to "+ Plan", enabled only when a plan or
 region is selected) calls `_start_draw("region")` — same dispatch as

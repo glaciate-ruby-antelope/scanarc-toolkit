@@ -288,6 +288,23 @@ class TestProcessPlanRegions:
         assert meta["u_max_m"] > 9.0   # room B (only visible via its region) included
         assert (tmp_path / "EG.png").is_file()
 
+    def test_plan_with_rotated_region_extends_render_to_cover_it(self, tmp_path):
+        """Same as above but the region is rotated -- exercises cli.py's
+        actual tuple-construction call site (r.points[0]/[1] + r.angle_deg
+        passed straight through, no more min/max normalisation there)."""
+        plan = PlanDef(
+            name="EG", z_bottom=0.0, z_top=3.0,
+            regions=[PlanRegionDef(name="wing_b", points=[[5.0, 0.0], [10.0, 10.0]],
+                                    z_bottom=3.0, z_top=4.0, angle_deg=15.0)],
+        )
+        meta = _process_plan(
+            plan=plan, cloud=self._two_room_cloud(), colors=None,
+            cell_size=0.1, n_voxel_layers=32, render_mode="xray", point_size=1,
+            output_dir=tmp_path,
+        )
+        assert meta["u_max_m"] > 9.0   # room B (only visible via its region) included
+        assert (tmp_path / "EG.png").is_file()
+
     def test_plan_without_regions_excludes_the_unreachable_room(self, tmp_path):
         plan = PlanDef(name="EG", z_bottom=0.0, z_top=3.0)
         meta = _process_plan(

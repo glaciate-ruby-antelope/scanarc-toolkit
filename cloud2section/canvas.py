@@ -19,9 +19,12 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication,
-    QGraphicsItem, QGraphicsPixmapItem, QGraphicsPolygonItem, QGraphicsRectItem,
+    QGraphicsEllipseItem, QGraphicsItem, QGraphicsPixmapItem,
+    QGraphicsPolygonItem, QGraphicsRectItem,
     QGraphicsScene, QGraphicsView, QGraphicsTextItem,
 )
+
+from . import geometry
 
 
 # ── colour palette ────────────────────────────────────────────────────────────
@@ -149,6 +152,56 @@ class HandleItem(QGraphicsRectItem):
         super().mouseMoveEvent(event)
         p = self.pos()
         self._on_move(p.x(), p.y())
+
+
+# ── Rotate handle ─────────────────────────────────────────────────────────────
+
+class RotateHandleItem(QGraphicsEllipseItem):
+    """Small draggable circular handle -- visually distinct from the square
+    resize `HandleItem`s -- used by PlanRegionItem to set its rotation
+    angle. Calls on_move(scene_x, scene_y) on user drag, same shape as
+    HandleItem's callback, plus on_press()/on_release() bracketing the
+    whole drag gesture (a plain mouse click with no move still fires both,
+    with no on_move in between) -- PlanRegionItem uses these to snapshot
+    the rectangle's half-extents ONCE at drag start and hold that fixed
+    for the whole gesture, rather than re-deriving them on every
+    mouse-move event from state (p1/p2/angle_deg) the previous move just
+    wrote -- simpler to reason about, and doesn't depend on those three
+    fields staying in perfect lockstep across the whole drag."""
+
+    def __init__(
+        self, parent: QGraphicsItem, on_move: Callable[[float, float], None],
+        on_press: Callable[[], None] | None = None,
+        on_release: Callable[[], None] | None = None,
+    ):
+        s = _HANDLE_SIZE
+        super().__init__(-s / 2, -s / 2, s, s, parent)
+        self._on_move = on_move
+        self._on_press = on_press
+        self._on_release = on_release
+        self.setPen(QPen(_HANDLE_BORDER, 1.5))
+        self.setBrush(QBrush(_HANDLE_FILL))
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
+        # Same zoom-invariant-size rationale as HandleItem.
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setZValue(11)   # above the square resize handles
+        self.setVisible(False)
+
+    def mousePressEvent(self, event):
+        if self._on_press:
+            self._on_press()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        p = self.pos()
+        self._on_move(p.x(), p.y())
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if self._on_release:
+            self._on_release()
 
 
 # ── Direction triangle ────────────────────────────────────────────────────────
@@ -698,18 +751,25 @@ class PlanBandItem(QGraphicsItem):
 
 class PlanRegionItem(QGraphicsItem):
     """
-    Axis-aligned rectangle in the top-view canvas: one plan REGION's XY
-    footprint (see PlanDef.regions / PlanRegionDef). Always axis-aligned in
-    world X/Y -- unlike FacadeItem's rectangle (which follows an arbitrary
-    facade/section line's own u/n axes), a region isn't tied to any line, so
-    two opposite corners fully describe it; no rotation, no direction
-    triangle. Two corner handles resize; dragging the body moves both
-    corners together -- same interaction shape as FacadeItem's own p1/p2 +
-    body-drag, deliberately mirrored so the two drawing tools feel alike.
+    Rectangle in the top-view canvas: one plan REGION's XY footprint (see
+    PlanDef.regions / PlanRegionDef). `p1`/`p2` are two diagonally opposite
+    corners and `angle_deg` rotates the rectangle about their midpoint
+    (degrees, CCW from world +X) -- see geometry.py's rotated-rectangle
+    helpers for the math. Given the diagonal and an angle, `p1`/`p2` are
+    themselves exactly two of the rectangle's four true corners, so the
+    existing free corner-drag (`_move_p1`/`_move_p2`) is ALREADY the
+    correct "resize a rotated rectangle" interaction with no logic change
+    -- only painting/bounds/the rotate handle's position need the actual
+    4-corner reconstruction. Two corner handles resize, one circular handle
+    (above the top edge, in the rectangle's own rotated frame) sets the
+    angle, and dragging the body moves both corners together -- same
+    interaction shape as FacadeItem's own p1/p2 + body-drag, deliberately
+    mirrored so the two drawing tools feel alike.
 
     The corresponding side-view PlanBandItem (this region's Z range) reads
-    its horizontal extent from this item's world X min/max via
-    `on_geometry_changed` -- see MainWindow._canvas_region_changed.
+    its horizontal extent from this item's world-space AABB (NOT simply
+    p1/p2's X range once rotated) via `on_geometry_changed` -- see
+    MainWindow._canvas_region_changed.
     """
 
     def __init__(
@@ -720,10 +780,12 @@ class PlanRegionItem(QGraphicsItem):
         tf: WorldTransform,
         on_geometry_changed: Callable,
         on_selected: Callable,
+        angle_deg: float = 0.0,
     ):
         super().__init__()
         self._p1 = list(p1)
         self._p2 = list(p2)
+        self._angle_deg = angle_deg
         self._name = name
         self._tf = tf
         self._on_geom = on_geometry_changed
@@ -745,34 +807,55 @@ class PlanRegionItem(QGraphicsItem):
 
         self._h_p1 = HandleItem(self, self._move_p1)
         self._h_p2 = HandleItem(self, self._move_p2)
+        self._h_rotate = RotateHandleItem(
+            self, self._move_rotate,
+            on_press=self._rotate_drag_start, on_release=self._rotate_drag_end,
+        )
 
         self._drag_origin_world: tuple[float, float] | None = None
         self._drag_p1_start: list[float] | None = None
         self._drag_p2_start: list[float] | None = None
+        # Snapshot of (hw, hh) taken ONCE at rotate-drag start (see
+        # RotateHandleItem's docstring) -- None outside a drag, in which
+        # case _resized_corners_for_angle falls back to a live recompute
+        # (used by set_angle and by tests calling _move_rotate directly).
+        self._rotate_start_hw: float | None = None
+        self._rotate_start_hh: float | None = None
 
         self._rebuild()
 
     # ── geometry helpers ──────────────────────────────────────────────────────
 
-    def _world_bounds(self) -> tuple[float, float, float, float]:
-        """(x_min, y_min, x_max, y_max), normalised regardless of which
-        corner is p1 vs p2."""
-        x0, y0 = self._p1
-        x1, y1 = self._p2
-        return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+    def _corners_world(self) -> list[tuple[float, float]]:
+        return geometry.rotated_rect_corners(self._p1, self._p2, self._angle_deg)
+
+    def _world_aabb(self) -> tuple[float, float, float, float]:
+        """(x_min, y_min, x_max, y_max) of the rotated rectangle."""
+        return geometry.rotated_rect_aabb(self._p1, self._p2, self._angle_deg)
+
+    def _rotate_handle_world(self) -> tuple[float, float]:
+        """World position of the rotate handle: above the rectangle's own
+        top edge (its local +v axis), offset proportionally to its own
+        half-height so it scales with the rectangle instead of needing a
+        fixed pixel/zoom-dependent offset (there's no zoom-changed signal
+        to keep such an offset in sync)."""
+        cx, cy, _hw, hh = geometry.rotated_rect_center_half_extents(
+            self._p1, self._p2, self._angle_deg,
+        )
+        rad = math.radians(self._angle_deg)
+        e2 = (-math.sin(rad), math.cos(rad))
+        offset = max(hh, 0.2) * 1.25
+        return cx + e2[0] * offset, cy + e2[1] * offset
 
     def _corners_scene(self):
-        x_min, y_min, x_max, y_max = self._world_bounds()
         tf = self._tf
-        return [
-            tf.world_to_scene(x_min, y_min), tf.world_to_scene(x_max, y_min),
-            tf.world_to_scene(x_max, y_max), tf.world_to_scene(x_min, y_max),
-        ]
+        return [tf.world_to_scene(x, y) for x, y in self._corners_world()]
 
     def _rebuild(self):
         tf = self._tf
         self._h_p1.setPos(tf.world_to_scene(*self._p1))
         self._h_p2.setPos(tf.world_to_scene(*self._p2))
+        self._h_rotate.setPos(tf.world_to_scene(*self._rotate_handle_world()))
         corners = self._corners_scene()
         top_left = min(corners, key=lambda pt: pt.y())
         self._label.setPlainText(self._name)
@@ -782,7 +865,9 @@ class PlanRegionItem(QGraphicsItem):
 
     def boundingRect(self) -> QRectF:
         corners = self._corners_scene()
-        xs = [c.x() for c in corners]; ys = [c.y() for c in corners]
+        rot_scene = self._h_rotate.pos()
+        xs = [c.x() for c in corners] + [rot_scene.x()]
+        ys = [c.y() for c in corners] + [rot_scene.y()]
         pad = _HANDLE_SIZE + 22   # extra headroom for the label above
         return QRectF(min(xs) - pad, min(ys) - pad,
                       (max(xs) - min(xs)) + 2 * pad, (max(ys) - min(ys)) + 2 * pad)
@@ -794,18 +879,91 @@ class PlanRegionItem(QGraphicsItem):
         painter.setBrush(QBrush(fill))
         painter.setPen(QPen(_REGION_LINE, 2.5 if self._selected else 1.8))
         painter.drawPolygon(poly)
+        if self._selected:
+            # A thin line from the top edge's midpoint to the rotate handle
+            # makes the handle read as "attached to this edge", not floating.
+            cx, cy, _hw, hh = geometry.rotated_rect_center_half_extents(
+                self._p1, self._p2, self._angle_deg,
+            )
+            rad = math.radians(self._angle_deg)
+            e2 = (-math.sin(rad), math.cos(rad))
+            edge_scene = self._tf.world_to_scene(cx + e2[0] * hh, cy + e2[1] * hh)
+            painter.setPen(QPen(_REGION_LINE, 1.2, Qt.PenStyle.DashLine))
+            painter.drawLine(edge_scene, self._h_rotate.pos())
 
     # ── handle callbacks ──────────────────────────────────────────────────────
 
     def _move_p1(self, sx: float, sy: float):
         self._p1 = list(self._tf.scene_to_world(sx, sy))
         self._rebuild()
-        self._on_geom(self._p1, self._p2)
+        self._on_geom(self._p1, self._p2, self._angle_deg)
 
     def _move_p2(self, sx: float, sy: float):
         self._p2 = list(self._tf.scene_to_world(sx, sy))
         self._rebuild()
-        self._on_geom(self._p1, self._p2)
+        self._on_geom(self._p1, self._p2, self._angle_deg)
+
+    def _rotate_drag_start(self):
+        """Snapshot (hw, hh) ONCE at the start of a rotate-handle drag, so
+        _resized_corners_for_angle uses a fixed reference size for the
+        whole gesture instead of re-deriving it, on every mouse-move event,
+        from state (p1/p2/angle_deg) the previous move just wrote. Both
+        give the same result in practice (each write leaves p1/p2/angle_deg
+        mutually consistent, so re-deriving is a well-conditioned same-angle
+        round-trip, not an accumulating one) -- the snapshot is the more
+        robust design regardless, since it doesn't depend on that
+        consistency holding across the whole gesture."""
+        _cx, _cy, hw, hh = geometry.rotated_rect_center_half_extents(
+            self._p1, self._p2, self._angle_deg,
+        )
+        self._rotate_start_hw, self._rotate_start_hh = hw, hh
+
+    def _rotate_drag_end(self):
+        self._rotate_start_hw = self._rotate_start_hh = None
+
+    def _resized_corners_for_angle(
+        self, new_angle_deg: float,
+    ) -> tuple[list[float], list[float]]:
+        """p1/p2 that preserve the rectangle's CURRENT size (hw, hh) at a
+        new orientation. Needed because hw/hh are derived from the p1/p2
+        diagonal decomposed at the CURRENT angle -- naively holding p1/p2
+        fixed while changing only angle_deg doesn't rotate the rectangle,
+        it shears it (a square can collapse to a zero-height sliver at 45
+        degrees). Used by both the rotate-handle drag and the props
+        panel's numeric angle field, so they can't disagree.
+
+        Uses the drag-start (hw, hh) snapshot when one is active (see
+        _rotate_drag_start), falling back to a live recompute otherwise
+        (set_angle, or a direct call with no drag in progress)."""
+        cx = (self._p1[0] + self._p2[0]) / 2.0
+        cy = (self._p1[1] + self._p2[1]) / 2.0
+        if self._rotate_start_hw is not None:
+            hw, hh = self._rotate_start_hw, self._rotate_start_hh
+        else:
+            _cx, _cy, hw, hh = geometry.rotated_rect_center_half_extents(
+                self._p1, self._p2, self._angle_deg,
+            )
+        rad = math.radians(new_angle_deg)
+        e1 = (math.cos(rad), math.sin(rad))
+        e2 = (-math.sin(rad), math.cos(rad))
+        p1 = [cx - hw * e1[0] - hh * e2[0], cy - hw * e1[1] - hh * e2[1]]
+        p2 = [cx + hw * e1[0] + hh * e2[0], cy + hw * e1[1] + hh * e2[1]]
+        return p1, p2
+
+    def _move_rotate(self, sx: float, sy: float):
+        # World space only: WorldTransform Y-flips scene coordinates, so an
+        # angle computed from scene-space deltas would silently have the
+        # wrong sign (unlike DirectionTriangle's cosmetic setRotation call,
+        # which is scene-space but purely a display rotation with no effect
+        # on real geometry).
+        mx, my = self._tf.scene_to_world(sx, sy)
+        cx = (self._p1[0] + self._p2[0]) / 2.0
+        cy = (self._p1[1] + self._p2[1]) / 2.0
+        new_angle = math.degrees(math.atan2(my - cy, mx - cx)) - 90.0
+        self._p1, self._p2 = self._resized_corners_for_angle(new_angle)
+        self._angle_deg = new_angle
+        self._rebuild()
+        self._on_geom(self._p1, self._p2, self._angle_deg)
 
     # ── public API ────────────────────────────────────────────────────────────
 
@@ -814,11 +972,34 @@ class PlanRegionItem(QGraphicsItem):
         self.setZValue(20 if selected else 3)
         self._h_p1.setVisible(selected)
         self._h_p2.setVisible(selected)
+        self._h_rotate.setVisible(selected)
         self.update()
 
-    def set_geometry(self, p1, p2):
+    def set_geometry(self, p1, p2, angle_deg: float | None = None):
+        """Set p1/p2 (and, if given, angle_deg) directly -- for pushing an
+        already-consistent (p1, p2, angle) triple from external state (TOML
+        load, undo/redo) into the canvas. Omitting angle_deg keeps the
+        current one, rather than silently resetting it to 0. To change
+        ONLY the angle while preserving the rectangle's current size, use
+        set_angle() instead -- naively keeping p1/p2 fixed here while
+        passing a new angle_deg would shear the rectangle, not rotate it."""
         self._p1 = list(p1)
         self._p2 = list(p2)
+        if angle_deg is not None:
+            self._angle_deg = angle_deg
+        self._rebuild()
+        self.update()
+
+    def set_angle(self, angle_deg: float):
+        """Rotate to an exact angle (e.g. from the props panel's numeric
+        field), preserving the rectangle's current size -- same size-
+        preserving math as dragging the rotate handle (_move_rotate)."""
+        # Discard any drag-start snapshot first: an interrupted rotate drag
+        # (item rebuilt/hidden mid-gesture without a mouseReleaseEvent)
+        # could otherwise leave a stale (hw, hh) for this call to reuse.
+        self._rotate_start_hw = self._rotate_start_hh = None
+        self._p1, self._p2 = self._resized_corners_for_angle(angle_deg)
+        self._angle_deg = angle_deg
         self._rebuild()
         self.update()
 
@@ -837,10 +1018,12 @@ class PlanRegionItem(QGraphicsItem):
     @property
     def p2(self): return list(self._p2)
     @property
+    def angle_deg(self): return self._angle_deg
+    @property
     def name(self): return self._name
     @property
     def world_x_range(self) -> tuple[float, float]:
-        x_min, _, x_max, _ = self._world_bounds()
+        x_min, _, x_max, _ = self._world_aabb()
         return x_min, x_max
 
     def mousePressEvent(self, event):
@@ -860,7 +1043,7 @@ class PlanRegionItem(QGraphicsItem):
             self._p1 = [self._drag_p1_start[0] + du, self._drag_p1_start[1] + dv]
             self._p2 = [self._drag_p2_start[0] + du, self._drag_p2_start[1] + dv]
             self._rebuild()
-            self._on_geom(self._p1, self._p2)
+            self._on_geom(self._p1, self._p2, self._angle_deg)
         event.accept()
 
     def mouseReleaseEvent(self, event):
@@ -1109,10 +1292,11 @@ class TopViewCanvas(_CloudCanvas):
         return item
 
     def add_region_item(
-        self, p1, p2, name, on_geometry_changed, on_selected,
+        self, p1, p2, name, on_geometry_changed, on_selected, angle_deg: float = 0.0,
     ) -> PlanRegionItem:
         tf = self._tf or WorldTransform(0, 1, 0, 1, 100, 100)
-        item = PlanRegionItem(p1, p2, name, tf, on_geometry_changed, on_selected)
+        item = PlanRegionItem(p1, p2, name, tf, on_geometry_changed, on_selected,
+                               angle_deg=angle_deg)
         self.scene().addItem(item)
         self._items.append(item)
         return item

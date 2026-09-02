@@ -200,15 +200,22 @@ class PlanRegionDef:
     z_top, overriding the plan's global range just within that rectangle --
     lets one floor-plan render span mixed ceiling/floor heights (e.g. a
     split-level building, or two wings built at different storey heights)
-    as a single composed image. Always axis-aligned in world X/Y (2 opposite
-    corners, like a facade/section pick pair but interpreted as a rectangle,
-    not a line) -- see projection.generate_xray_plan_regions. A point inside
+    as a single composed image. `points` are 2 diagonally opposite corners
+    (like a facade/section pick pair but interpreted as a rectangle, not a
+    line); `angle_deg` rotates that rectangle about its own center (degrees,
+    CCW from world +X, same convention as geometry.facade_alpha_degrees).
+    Default 0.0 is axis-aligned, matching every pre-rotation project --
+    see projection.generate_xray_plan_regions/_region_mask, which derive the
+    rotated half-extents straight from `points` + `angle_deg` (NOT a
+    pre-normalised min/max box -- independently normalising per-axis only
+    gives the right corner pairing when angle_deg == 0.0). A point inside
     more than one region uses whichever region is LAST in the parent plan's
     `regions` list (regions are conceptually stacked back-to-front)."""
-    name:     str
-    points:   list[list[float]]   # [[x1, y1], [x2, y2]] -- any 2 opposite corners
-    z_bottom: float
-    z_top:    float
+    name:      str
+    points:    list[list[float]]   # [[x1, y1], [x2, y2]] -- 2 opposite corners
+    z_bottom:  float
+    z_top:     float
+    angle_deg: float = 0.0
 
 
 @dataclass
@@ -497,6 +504,7 @@ def load_project(toml_path: Path) -> Project:
             points=[list(r["points"][0]), list(r["points"][1])],
             z_bottom=float(r["z_bottom"]),
             z_top=float(r["z_top"]),
+            angle_deg=float(r.get("angle_deg", 0.0)),
         )
 
     def parse_plan(p: dict) -> PlanDef:

@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
+from .geometry import rotated_rect_aabb
 from .project import (
     BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, PAPER_SIZE_OPTIONS, PLAN_TYPES, SCALE_OPTIONS,
     compute_drawing_numbers_from_lists,
@@ -406,6 +407,8 @@ def _write_toml(state: dict, path: Path) -> None:
                           f"[{_fmt_float(p2[0], 4)}, {_fmt_float(p2[1], 4)}]]")
             lines.append(f"z_bottom = {_fmt_float(region['z_bottom'], 4)}")
             lines.append(f"z_top    = {_fmt_float(region['z_top'], 4)}")
+            if region.get("angle_deg", 0.0):
+                lines.append(f"angle_deg = {_fmt_float(region['angle_deg'], 4)}")
             lines.append("")
     path.write_text("\n".join(lines), encoding="utf-8")
 
@@ -490,10 +493,11 @@ def _load_state_from_toml(path: Path) -> dict:
     def _regions(p: dict) -> list:
         return [
             {
-                "name":     str(r["name"]),
-                "points":   [list(r["points"][0]), list(r["points"][1])],
-                "z_bottom": float(r["z_bottom"]),
-                "z_top":    float(r["z_top"]),
+                "name":      str(r["name"]),
+                "points":    [list(r["points"][0]), list(r["points"][1])],
+                "z_bottom":  float(r["z_bottom"]),
+                "z_top":     float(r["z_top"]),
+                "angle_deg": float(r.get("angle_deg", 0.0)),
             }
             for r in p.get("regions", [])
         ]
@@ -1920,12 +1924,22 @@ class PlanRegionPropsWidget(_PropsBase):
             "own Z range just within this rectangle (TOML: z_top).")
         form.addRow(self._mk_label("Floor Z:"),   self.z_bottom)
         form.addRow(self._mk_label("Ceiling Z:"), self.z_top)
+        self.angle_deg = _std_field(QDoubleSpinBox())
+        self.angle_deg.setRange(-360, 360); self.angle_deg.setDecimals(1)
+        self.angle_deg.setSuffix(" °")
+        self.angle_deg.setToolTip(
+            "Rotation of this region's rectangle about its own center,\n"
+            "degrees CCW from world +X (TOML: angle_deg). Also settable by\n"
+            "dragging the round handle on the canvas -- this field is for\n"
+            "an exact value the drag can't easily hit.")
+        form.addRow(self._mk_label("Angle:"), self.angle_deg)
         layout.addLayout(form)
         layout.addStretch(1)
 
         self.name_edit.textChanged.connect(self.changed)
         self.z_bottom.valueChanged.connect(self.changed)
         self.z_top.valueChanged.connect(self.changed)
+        self.angle_deg.valueChanged.connect(self.changed)
 
     def load(self, d: dict):
         self.name_edit.blockSignals(True)
@@ -1933,12 +1947,14 @@ class PlanRegionPropsWidget(_PropsBase):
         self.name_edit.blockSignals(False)
         self.z_bottom.setValue(d.get("z_bottom", 0.0))
         self.z_top.setValue(d.get("z_top", 1.0))
+        self.angle_deg.setValue(d.get("angle_deg", 0.0))
 
     def get_state(self) -> dict:
         return {
-            "name":     self.name_edit.text(),
-            "z_bottom": self.z_bottom.value(),
-            "z_top":    self.z_top.value(),
+            "name":      self.name_edit.text(),
+            "z_bottom":  self.z_bottom.value(),
+            "z_top":     self.z_top.value(),
+            "angle_deg": self.angle_deg.value(),
         }
 
 
@@ -3122,8 +3138,13 @@ class MainWindow(QMainWindow):
     # sections (which have no such "owner" concept) are always shown.
 
     def _region_world_x_range(self, region: dict) -> tuple[float, float]:
-        (x1, _), (x2, _) = region["points"]
-        return (x1, x2) if x1 <= x2 else (x2, x1)
+        """The region's true world-X extent -- once rotated this is NOT
+        simply p1/p2's raw X values (the rectangle's other two corners can
+        reach further out), so it goes through the same rotated-AABB
+        helper the canvas item itself uses (PlanRegionItem.world_x_range)."""
+        p1, p2 = region["points"]
+        x_min, _, x_max, _ = rotated_rect_aabb(p1, p2, region.get("angle_deg", 0.0))
+        return x_min, x_max
 
     def _show_plan_regions(self, plan_index: int):
         """(Re)materialise every region of plans[plan_index] as canvas items.
@@ -3148,8 +3169,9 @@ class MainWindow(QMainWindow):
         key = (plan_index, r_index)
         top_item = self._top_canvas.add_region_item(
             p1=region["points"][0], p2=region["points"][1], name=region["name"],
-            on_geometry_changed=lambda p1, p2, _k=key: self._canvas_region_rect_changed(_k, p1, p2),
+            on_geometry_changed=lambda p1, p2, angle, _k=key: self._canvas_region_rect_changed(_k, p1, p2, angle),
             on_selected=lambda _item, _k=key: self._select_region(_k[0], _k[1], from_canvas=True),
+            angle_deg=region.get("angle_deg", 0.0),
         )
         band_item = self._side_canvas.add_region_band_item(
             z_bottom=region["z_bottom"], z_top=region["z_top"], name=region["name"],
@@ -3159,7 +3181,8 @@ class MainWindow(QMainWindow):
         )
         self._region_canvas_items[key] = (top_item, band_item)
 
-    def _canvas_region_rect_changed(self, key: tuple[int, int], p1: list, p2: list):
+    def _canvas_region_rect_changed(self, key: tuple[int, int], p1: list, p2: list,
+                                    angle_deg: float = 0.0):
         plan_index, r_index = key
         plans = self._state.get("plans", [])
         if not (0 <= plan_index < len(plans)):
@@ -3168,6 +3191,9 @@ class MainWindow(QMainWindow):
         if not (0 <= r_index < len(regions)):
             return
         regions[r_index]["points"] = [list(p1), list(p2)]
+        regions[r_index]["angle_deg"] = angle_deg
+        if self._selected_region == key:
+            self._load_region_props(regions[r_index])
         items = self._region_canvas_items.get(key)
         if items:
             _, band_item = items
@@ -3230,8 +3256,16 @@ class MainWindow(QMainWindow):
         if items:
             top_item, band_item = items
             top_item.set_name(d["name"])
+            # set_angle preserves the rectangle's current SIZE, which means
+            # p1/p2 move to stay consistent with the new angle (see
+            # PlanRegionItem.set_angle) -- write them back so state doesn't
+            # drift from what the canvas item (and thus the actual render)
+            # now holds.
+            top_item.set_angle(d["angle_deg"])
+            regions[r_index]["points"] = [top_item.p1, top_item.p2]
             band_item.set_name(d["name"])
             band_item.set_geometry(d["z_bottom"], d["z_top"])
+            band_item.set_x_range(self._region_world_x_range(regions[r_index]))
         self._update_tree_region_label(plan_index, r_index, d["name"])
         self._mark_dirty()
         self._bg_enqueue(plans[plan_index].get("name", ""))
@@ -3629,6 +3663,7 @@ class MainWindow(QMainWindow):
             "points": [list(p1), list(p2)],
             "z_bottom": plan["z_bottom"],
             "z_top": plan["z_top"],
+            "angle_deg": 0.0,
         }
         plan.setdefault("regions", []).append(new_region)
         r_index = len(plan["regions"]) - 1

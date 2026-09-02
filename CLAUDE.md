@@ -166,10 +166,12 @@ clouds   = ["photo"]   # disable the dense lidar → sparse roof renders solid
 # plan's global range just within that rectangle — for a floor plan spanning
 # mixed ceiling/floor heights. xray-only. See "Plan regions" below.
 # [[plans.regions]]
-# name     = "wing_a"
-# points   = [[1.0, 2.0], [5.0, 8.0]]   # 2 opposite corners, world XY
-# z_bottom = 0.00
-# z_top    = 3.50
+# name      = "wing_a"
+# points    = [[1.0, 2.0], [5.0, 8.0]]   # 2 opposite corners, world XY
+# z_bottom  = 0.00
+# z_top     = 3.50
+# angle_deg = 0.0   # optional: rotate the rectangle (degrees CCW from
+                     # world +X) about its own center; omit/0.0 = axis-aligned
 ```
 
 `render_mode` ("xray" default for plans/sections, "surface" default for
@@ -185,12 +187,16 @@ A plan can carry one or more rectangular XY **regions**
 (`[[plans.regions]]`), each with its own `z_bottom`/`z_top` overriding the
 parent plan's global range just within that rectangle — one floor plan
 spanning mixed ceiling/floor heights (a split-level, or two wings at
-different storey heights) as a single image. Axis-aligned only, **xray
-only** (surface-mode plans with regions render with just the global range
-+ a `[WARNING]`). GUI: select a plan → "+ Region" → drag a rectangle in the
-top view; it nests under the plan in the tree and gets its own draggable
-Z-band in the side view. Rendering + full GUI mechanics:
-@docs/xray-algorithm.md, @docs/gui-behavior.md.
+different storey heights) as a single image. A region can be rotated to
+any angle about its own center (`angle_deg`, degrees CCW from world +X;
+0.0/omitted = axis-aligned, matching every pre-rotation project exactly).
+**xray only** (surface-mode plans with regions render with just the global
+range + a `[WARNING]`). GUI: select a plan → "+ Region" → drag a rectangle
+in the top view; it nests under the plan in the tree and gets its own
+draggable Z-band in the side view, plus (while selected) a circular handle
+above its top edge to rotate it, and a numeric angle field in its props
+panel for an exact value the drag can't easily hit. Rendering + full GUI
+mechanics: @docs/xray-algorithm.md, @docs/gui-behavior.md.
 
 ## Recommended project folder layout
 
@@ -296,7 +302,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.46.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.47.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 
