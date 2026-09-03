@@ -44,6 +44,7 @@ _HANDLE_FILL   = QColor(255, 255, 255, 230)
 _HANDLE_BORDER = QColor(50, 50, 50, 220)
 _LABEL_COLOR   = QColor(10, 10, 10)
 _ALIGN_LINE    = QColor(255, 140, 0, 240)   # "Align to Building Axes" cross/line/handle
+_ALIGN_GRID    = QColor(0, 160, 255, 90)    # fixed reference grid during alignment
 
 _HANDLE_SIZE = 10  # px
 
@@ -203,6 +204,86 @@ class RotateHandleItem(QGraphicsEllipseItem):
         super().mouseReleaseEvent(event)
         if self._on_release:
             self._on_release()
+
+
+class AlignGridItem(QGraphicsItem):
+    """Fixed reference grid shown alongside AlignHandleItem while "Align to
+    Building Axes" is active: 1 m x 1 m world-space lines covering the
+    whole VISIBLE VIEWPORT, not just the loaded preview's own extent --
+    zooming out past the preview must keep the grid filling the window
+    rather than truncating at the preview's edge (real user request).
+    Deliberately NEVER rotates -- unlike the preview pixmap, which
+    TopViewCanvas.set_preview_rotation spins live during a drag -- so it
+    stays a stable, screen-orthogonal reference the user can align the
+    visibly-rotating building against; simply never calling setRotation on
+    this item is enough; it's a plain sibling of the pixmap item, not a
+    child, so the pixmap's own rotation never propagates to it. Drawn
+    directly in world_to_scene coordinates (scales with zoom, same as the
+    preview image itself), unlike the zoom-invariant screen-pixel chrome
+    AlignHandleItem/HandleItem use -- a real 1 m spacing needs to stay a
+    real 1 m on screen at any zoom level.
+
+    boundingRect() is a huge, effectively unbounded square purely so Qt
+    never culls this item at any zoom/pan the view allows (see
+    _CloudCanvas._ZOOM_MIN_RATIO); paint() only ever draws the lines
+    actually covering `option.exposedRect` -- the real (much smaller,
+    viewport-sized) region Qt is asking to be repainted -- so cost stays
+    proportional to what's on screen, not to the nominal bounding box."""
+
+    _SPACING_M = 1.0
+    _BIG = 1_000_000.0   # px, boundingRect half-size
+
+    def __init__(self, tf: WorldTransform):
+        super().__init__()
+        self._tf = tf
+        self.setZValue(25)   # above the preview image (0), below the handle (30)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def set_transform(self, tf: WorldTransform):
+        self.prepareGeometryChange()
+        self._tf = tf
+        self.update()
+
+    def boundingRect(self) -> QRectF:
+        b = self._BIG
+        return QRectF(-b, -b, 2 * b, 2 * b)
+
+    @staticmethod
+    def visible_world_bounds(
+        tf: WorldTransform, exposed_rect: QRectF,
+    ) -> tuple[float, float, float, float]:
+        """(u_min, u_max, v_min, v_max) of the world-space area covering
+        `exposed_rect` (scene/item coordinates -- see paint()'s
+        `option.exposedRect`), regardless of whether it lies within `tf`'s
+        own image extent. Pulled out of paint() as a plain function so the
+        "cover whatever's actually visible, not just the loaded image"
+        behaviour is unit-testable without a real QPainter."""
+        corners = [
+            tf.scene_to_world(exposed_rect.left(), exposed_rect.top()),
+            tf.scene_to_world(exposed_rect.right(), exposed_rect.top()),
+            tf.scene_to_world(exposed_rect.left(), exposed_rect.bottom()),
+            tf.scene_to_world(exposed_rect.right(), exposed_rect.bottom()),
+        ]
+        u_min = min(c[0] for c in corners)
+        u_max = max(c[0] for c in corners)
+        v_min = min(c[1] for c in corners)
+        v_max = max(c[1] for c in corners)
+        return u_min, u_max, v_min, v_max
+
+    def paint(self, painter: QPainter, option, widget=None):
+        tf = self._tf
+        s = self._SPACING_M
+        u_min, u_max, v_min, v_max = self.visible_world_bounds(tf, option.exposedRect)
+
+        painter.setPen(QPen(_ALIGN_GRID, 1.0))
+        u = math.floor(u_min / s) * s
+        while u <= u_max:
+            painter.drawLine(tf.world_to_scene(u, v_min), tf.world_to_scene(u, v_max))
+            u += s
+        v = math.floor(v_min / s) * s
+        while v <= v_max:
+            painter.drawLine(tf.world_to_scene(u_min, v), tf.world_to_scene(u_max, v))
+            v += s
 
 
 class AlignHandleItem(QGraphicsItem):
@@ -1178,7 +1259,11 @@ class _CloudCanvas(QGraphicsView):
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
-        self.setBackgroundBrush(QBrush(QColor(60, 60, 60)))
+        # White, not the previous dark grey -- real user report: against the
+        # rendered PNGs' own white paper background (see xray-algorithm.md),
+        # a dark canvas backdrop made the preview look like it was floating
+        # in a letterboxed frame rather than filling the window.
+        self.setBackgroundBrush(QBrush(QColor(255, 255, 255)))
         # File drops (.toml project / point-cloud files) are handled by
         # MainWindow. QGraphicsView accepts drops by default and its scene
         # swallows the drag events, which made drops over the canvas dead
@@ -1188,6 +1273,7 @@ class _CloudCanvas(QGraphicsView):
         self._bg_item: QGraphicsPixmapItem | None = None
         self._px_scale: float = 1.0
         self._tf: WorldTransform | None = None
+        self._fit_scale: float | None = None   # view scale set by the last fit_view()
         self._items: list = []
         self._selected: object | None = None
         self._draw_mode: str | None = None
@@ -1250,6 +1336,14 @@ class _CloudCanvas(QGraphicsView):
     def fit_view(self):
         if self._bg_item:
             self.fitInView(self._bg_item, Qt.AspectRatioMode.KeepAspectRatio)
+            # Baseline for the wheelEvent zoom clamp below -- "the whole
+            # preview visible" -- re-captured on every fit_view() (a fresh
+            # load, or a project of a totally different size) rather than
+            # a fixed absolute scale, since an absolute number would be
+            # meaningless across projects ranging from a single room to an
+            # entire building.
+            m11 = self.transform().m11()
+            self._fit_scale = m11 if m11 > 1e-12 else None
 
     # ── selection ─────────────────────────────────────────────────────────────
 
@@ -1271,6 +1365,34 @@ class _CloudCanvas(QGraphicsView):
 
     # ── scroll/zoom/pan ───────────────────────────────────────────────────────
 
+    # Zoom is clamped relative to fit_view()'s own scale (_fit_scale) --
+    # "the whole preview visible" -- rather than an absolute number, since
+    # that's meaningless across wildly different project sizes. Below
+    # _ZOOM_MIN_RATIO the whole building would be smaller than this
+    # fraction of "fit to view", i.e. squeezed toward the middle of the
+    # viewport with everything effectively on top of everything else;
+    # above _ZOOM_MAX_RATIO you're only looking at the render's own flat
+    # per-cell colour blocks (cell_size resolution), not new detail (real
+    # user report on both ends).
+    _ZOOM_MIN_RATIO = 0.15
+    _ZOOM_MAX_RATIO = 40.0
+
+    def _clamp_zoom_factor(self, factor: float) -> float:
+        """Shrink `factor` (a proposed self.scale(factor, factor) step) so
+        the resulting view scale never leaves [_fit_scale * MIN_RATIO,
+        _fit_scale * MAX_RATIO]. Returns `factor` unchanged if there's no
+        baseline yet (nothing loaded) or the current scale is degenerate."""
+        if self._fit_scale is None:
+            return factor
+        current = self.transform().m11()
+        if current <= 1e-12:
+            return factor
+        target = current * factor
+        lo = self._fit_scale * self._ZOOM_MIN_RATIO
+        hi = self._fit_scale * self._ZOOM_MAX_RATIO
+        target = max(lo, min(hi, target))
+        return target / current
+
     def wheelEvent(self, event):
         # Some platforms/compositors report trackpad two-finger scroll as
         # true on-screen pixelDelta (angleDelta left at 0 there) instead of
@@ -1280,6 +1402,7 @@ class _CloudCanvas(QGraphicsView):
         pixel_dy = event.pixelDelta().y()
         if pixel_dy != 0:
             factor = 1.0 + max(-0.5, min(0.5, pixel_dy * 0.002))
+            factor = self._clamp_zoom_factor(factor)
             self.scale(factor, factor)
             return
         # Otherwise angleDelta is the only channel -- true for every mouse
@@ -1298,6 +1421,7 @@ class _CloudCanvas(QGraphicsView):
         if delta == 0:
             return
         factor = 1.15 ** (delta / 120.0)
+        factor = self._clamp_zoom_factor(factor)
         self.scale(factor, factor)
 
     def mousePressEvent(self, event):
@@ -1449,6 +1573,7 @@ class TopViewCanvas(_CloudCanvas):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._align_handle: AlignHandleItem | None = None
+        self._align_grid: AlignGridItem | None = None
 
     # ── "Align to Building Axes" handle ─────────────────────────────────────
 
@@ -1459,8 +1584,13 @@ class TopViewCanvas(_CloudCanvas):
     ):
         """Create (or re-show) the rotation handle at local zero (world
         0, 0), starting at `angle_deg` -- see AlignHandleItem's docstring
-        for the angle convention."""
+        for the angle convention. Also shows the fixed AlignGridItem
+        reference grid, if a preview is loaded."""
         self.hide_align_handle()
+        if self._tf is not None:
+            grid = AlignGridItem(self._tf)
+            self.scene().addItem(grid)
+            self._align_grid = grid
         item = AlignHandleItem(on_move, on_press, on_release)
         item.set_angle(angle_deg)
         if self._tf is not None:
@@ -1472,6 +1602,9 @@ class TopViewCanvas(_CloudCanvas):
         if self._align_handle is not None:
             self.scene().removeItem(self._align_handle)
             self._align_handle = None
+        if self._align_grid is not None:
+            self.scene().removeItem(self._align_grid)
+            self._align_grid = None
 
     def set_align_handle_angle(self, angle_deg: float):
         if self._align_handle is not None:
@@ -1481,9 +1614,12 @@ class TopViewCanvas(_CloudCanvas):
         super().set_image(img, tf)
         # A reload while align mode happens to still be active (e.g. an
         # unrelated origin edit) must not leave the handle pinned to the
-        # OLD image's local-zero scene point.
+        # OLD image's local-zero scene point, or the grid keyed to the OLD
+        # image's world<->scene mapping.
         if self._align_handle is not None:
             self._align_handle.setPos(tf.world_to_scene(0.0, 0.0))
+        if self._align_grid is not None:
+            self._align_grid.set_transform(tf)
 
     def align_handle_active(self) -> bool:
         return self._align_handle is not None

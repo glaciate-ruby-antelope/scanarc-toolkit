@@ -702,3 +702,35 @@ def test_apply_align_with_no_reload_pending_resets_the_pixmap_rotation(win):
     win._apply_align()
 
     assert win._top_canvas._bg_item.rotation() == pytest.approx(0.0)
+
+
+# ── zoom clamp (real user report: could zoom out until everything collapsed
+# on top of everything else, or in until nothing but a flat colour block was
+# visible) ─────────────────────────────────────────────────────────────────
+
+def test_zoom_clamp_is_a_noop_before_any_image_is_loaded(win):
+    # No _fit_scale baseline yet -- must not raise or silently clamp to 1.0.
+    assert win._top_canvas._clamp_zoom_factor(0.5) == pytest.approx(0.5)
+    assert win._top_canvas._clamp_zoom_factor(3.0) == pytest.approx(3.0)
+
+
+def test_zoom_clamp_floors_at_the_min_ratio_of_fit_scale(win):
+    _give_top_canvas_a_preview(win)
+    fit_scale = win._top_canvas._fit_scale
+    assert fit_scale is not None
+    for _ in range(200):   # repeated small zoom-out steps, as a real scroll would do
+        f = win._top_canvas._clamp_zoom_factor(0.9)
+        win._top_canvas.scale(f, f)
+    floor = fit_scale * win._top_canvas._ZOOM_MIN_RATIO
+    assert win._top_canvas.transform().m11() == pytest.approx(floor, rel=1e-6)
+
+
+def test_zoom_clamp_ceils_at_the_max_ratio_of_fit_scale(win):
+    _give_top_canvas_a_preview(win)
+    fit_scale = win._top_canvas._fit_scale
+    assert fit_scale is not None
+    for _ in range(200):
+        f = win._top_canvas._clamp_zoom_factor(1.15)
+        win._top_canvas.scale(f, f)
+    ceiling = fit_scale * win._top_canvas._ZOOM_MAX_RATIO
+    assert win._top_canvas.transform().m11() == pytest.approx(ceiling, rel=1e-6)

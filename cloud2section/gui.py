@@ -5513,6 +5513,17 @@ def main():
     # file chooser instead of Qt's own widget dialog.  Must be set before the
     # QApplication is created; respects an explicit user override.
     os.environ.setdefault("QT_QPA_PLATFORMTHEME", "xdgdesktopportal")
+    # Under Wayland, Qt's own default client-side decoration ("bradient") is
+    # a plain flat titlebar with no drop shadow -- real user report: on
+    # GNOME, next to other apps' shadowed windows, the main window was hard
+    # to pick out on a similarly-coloured background. GNOME/Mutter doesn't
+    # support server-side decoration, so Qt always draws its own here; the
+    # "adwaita" decoration plugin (ships in both PyQt6's bundled Qt6 and the
+    # system one) draws a native GNOME-style titlebar with a real shadow
+    # instead. Harmless everywhere else: ignored outright on X11/other
+    # platforms, and a no-op here if the plugin isn't present. Must be set
+    # before the QApplication is created; respects an explicit user override.
+    os.environ.setdefault("QT_WAYLAND_DECORATION", "adwaita")
     app = QApplication(sys.argv)
     app.setApplicationName("cloud2section")
     app.setOrganizationName("cloud2section")

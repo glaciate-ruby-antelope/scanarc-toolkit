@@ -375,7 +375,15 @@ direction the handle itself sweeps (`geometry.align_handle_angle_deg`'s
 dx sign is chosen specifically so a clockwise drag increases angle_deg,
 matching Qt's clockwise-positive `setRotation`; a real user report on the
 previous sign, which rotated the two oppositely, as if geared rather than
-attached). Two buttons appear in the status bar while the tool is active:
+attached). Alongside the handle, `canvas.AlignGridItem` overlays a fixed
+1 m × 1 m world-space reference grid over the preview, covering the whole
+visible viewport (not just the loaded preview's own extent -- it keeps
+filling the window on zoom-out too, via a deliberately huge boundingRect
++ drawing only `option.exposedRect`'s region each frame) -- unlike the
+pixmap it never rotates (it's a plain sibling item, not a child, so the
+pixmap's own `setRotation` never propagates to it), giving a stable
+orthogonal reference to judge the drag against (real user request). Two
+buttons appear in the status bar while the tool is active:
 **Align** commits the handle's angle to `north_deg` and triggers the
 actual re-render (cancelling any in-flight preview load first rather than
 silently queueing behind it); **Reset** commits `north_deg = 0` — the

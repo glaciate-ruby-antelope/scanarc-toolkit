@@ -14,11 +14,11 @@ from PyQt6.QtWidgets import (      # noqa: E402
     QApplication, QGraphicsItem, QGraphicsRectItem,
 )
 
-from PyQt6.QtCore import QPointF   # noqa: E402
+from PyQt6.QtCore import Qt, QPointF, QRectF   # noqa: E402
 
 from cloud2section.canvas import (        # noqa: E402
-    AlignHandleItem, DirectionTriangle, FacadeItem, HandleItem, PlanBandItem,
-    PlanRegionItem, WorldTransform,
+    AlignGridItem, AlignHandleItem, DirectionTriangle, FacadeItem,
+    HandleItem, PlanBandItem, PlanRegionItem, WorldTransform,
 )
 from cloud2section.geometry import (       # noqa: E402
     align_handle_offset, rotated_rect_center_half_extents,
@@ -293,3 +293,59 @@ def test_align_handle_press_off_handle_is_ignored_and_does_not_drag(app):
     assert move.accepted is False
     assert moved == []
     assert item.angle() == pytest.approx(0.0)
+
+
+# ── AlignGridItem (fixed reference grid during alignment) ─────────────────────
+
+def test_align_grid_never_rotates_and_scales_with_zoom(app):
+    """Contrasts with the zoom-invariant screen-pixel chrome (HandleItem,
+    AlignHandleItem): the grid must scale with zoom like the preview image
+    itself (a real 1m spacing has to stay a real 1m on screen), and must
+    never carry a rotation regardless of what the sibling preview pixmap
+    does (see canvas.TopViewCanvas.set_preview_rotation)."""
+    item = AlignGridItem(_tf())
+    assert not (item.flags() & IGNORES)
+    assert item.rotation() == pytest.approx(0.0)
+    item.set_transform(WorldTransform(0.0, 40.0, 0.0, 40.0, 800, 800))
+    assert item.rotation() == pytest.approx(0.0)
+
+
+def test_align_grid_bounding_rect_dwarfs_the_image_extent(app):
+    """Must never be culled by Qt at any zoom/pan the view allows -- the
+    grid has to keep covering the WHOLE VIEWPORT, well past the loaded
+    preview's own (comparatively tiny) extent, once the user zooms out
+    (real user report: it used to truncate at the preview's edge)."""
+    tf = WorldTransform(0.0, 20.0, 0.0, 20.0, 400, 400)
+    item = AlignGridItem(tf)
+    rect = item.boundingRect()
+    assert rect.width() > 400.0 * 100
+    assert rect.height() > 400.0 * 100
+    # ... and actually contains the loaded image's own extent.
+    assert rect.contains(QRectF(0, 0, 400, 400))
+
+
+def test_align_grid_is_not_interactive(app):
+    item = AlignGridItem(_tf())
+    assert item.acceptedMouseButtons() == Qt.MouseButton.NoButton
+
+
+def test_align_grid_visible_bounds_follow_the_exposed_rect_not_the_image(app):
+    """paint() must cover whatever region Qt actually asks it to redraw
+    (option.exposedRect), not just the loaded image's own u/v extent --
+    that's what lets the grid keep filling the window on zoom-out well
+    past the preview's edge."""
+    tf = WorldTransform(0.0, 20.0, 0.0, 20.0, 400, 400)
+    # A viewport rect way outside the 400x400 image's own scene bounds.
+    exposed = QRectF(-4000, -4000, 8000, 8000)
+    u_min, u_max, v_min, v_max = AlignGridItem.visible_world_bounds(tf, exposed)
+    assert u_min < -50 and u_max > 50
+    assert v_min < -50 and v_max > 50
+
+
+def test_align_grid_visible_bounds_match_a_tight_viewport(app):
+    tf = WorldTransform(0.0, 20.0, 0.0, 20.0, 400, 400)
+    # Exactly the image's own scene rect -> exactly its own world extent.
+    u_min, u_max, v_min, v_max = AlignGridItem.visible_world_bounds(
+        tf, QRectF(0, 0, 400, 400))
+    assert (u_min, u_max) == pytest.approx((0.0, 20.0))
+    assert (v_min, v_max) == pytest.approx((0.0, 20.0))

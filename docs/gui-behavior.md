@@ -112,6 +112,16 @@ swallows drag events otherwise.
 
 **Window geometry** persisted via `QSettings`; 1400×860 on first run.
 
+**Zoom is clamped** (`_CloudCanvas._clamp_zoom_factor`, applied in
+`wheelEvent`) to `[fit_view()'s own scale × 0.15, × 40]` — relative to the
+last `fit_view()` call, not an absolute number, since that's meaningless
+across wildly different project sizes. Below the floor the whole building
+would be squeezed toward the middle of the viewport with everything
+effectively on top of everything else; above the ceiling you're only
+looking at the render's own flat per-`cell_size` colour blocks, not new
+detail (real user report on both ends). `_fit_scale` (the baseline) is
+recaptured on every `fit_view()` call, i.e. every fresh preview load.
+
 ## Canvas items
 
 **Zoom-invariant handles/arrows/labels**: `HandleItem`, `DirectionTriangle`,
