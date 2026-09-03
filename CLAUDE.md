@@ -124,10 +124,11 @@ n_voxel_layers = 64
 # Optional georeference of the project origin (see @docs/print-pages.md#georeference).
 # origin_e / origin_n (CH1903+/LV95, m), origin_elevation (m ü. M.),
 # north_deg (true north, degrees CLOCKWISE from project +Y, GUI-derived only
-# via the "Align to Building Axes…" tool (Process menu) -- a drag handle on
-# the top-view preview that rotates the preview live, applied on "Align";
-# see @docs/print-pages.md#georeference -- no TOML author should normally
-# hand-type this).
+# via the "Align to Building Axes…" tool (Process menu) -- a draggable
+# two-handle line on the top-view preview (both ends free in world space,
+# so they can be dragged onto a facade edge) that rotates the preview
+# live, applied on "Align"; see @docs/print-pages.md#georeference -- no
+# TOML author should normally hand-type this).
 #
 # A cloud is auto-detected as georeferenced when its own raw XY bounding box
 # does NOT contain the origin (LV95 magnitudes are always in the millions, so
@@ -288,8 +289,8 @@ system, an unscanned exterior wall, or wrong XY picks.
 ## GUI
 
 PyQt6 (`gui.py` + `canvas.py`): left sidebar (Clouds panel / Sections tree /
-Parameters props panel), right side a tabbed Plans (side/XZ) and Facades &
-Sections (top/XY) X-ray canvas. A background render queue debounce-renders
+Parameters props panel), right side a tabbed Elevation View (side/XZ) and
+Plan View (top/XY) X-ray canvas. A background render queue debounce-renders
 dirty elements ~3s after an edit so images stay (mostly) ready at export
 time; cloud preview loading is non-modal and streams per-file to bound
 memory. Every background activity's progress (cloud loading, the render

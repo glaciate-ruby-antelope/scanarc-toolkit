@@ -205,109 +205,198 @@ class RotateHandleItem(QGraphicsEllipseItem):
             self._on_release()
 
 
-class AlignHandleItem(QGraphicsItem):
-    """"Align to Building Axes" rotation tool: a cross at local zero (world
-    0, 0), a line out to a round draggable handle -- same visual language
-    as PlanRegionItem's RotateHandleItem, but everything here (cross, line,
-    handle) is drawn directly in this ONE item's own zoom-invariant
-    screen-pixel space (ItemIgnoresTransformations on the item itself,
-    rather than nesting a second ignore-transform child inside it) so the
-    whole tool stays a constant, comfortably-draggable size at any zoom
-    level -- there's no "region size" here to scale the handle offset by
-    the way PlanRegionItem does.
+class OriginCrossItem(QGraphicsItem):
+    """Fixed marker at the project's local origin (world 0, 0) -- shown
+    only while "Align to Building Axes" mode is active. Purely a visual
+    reference for AlignAxisItem's line (which STARTS there by default but,
+    unlike this cross, can be dragged away to reach an arbitrary facade):
+    this item is never interactive and never moves under user input --
+    only an explicit georeference change (Site tab) relocates the true
+    origin, which is a separate, deliberately-manual workflow (see
+    docs/known-issues.md's "doesn't re-map existing picks" entry), not
+    anything this tool does. Zoom-invariant screen-pixel size, same as
+    every other handle/marker in this module."""
 
-    angle_deg uses the SAME degrees-CCW-from-world-+X convention as
-    facade_alpha_degrees/north_deg; the handle visually points "up" (screen
-    -y) at angle_deg == 0 -- see geometry.align_handle_angle_deg/
-    align_handle_offset for the exact conversion and its derivation.
-    Positioned via set_zero_scene_pos(...) at the top canvas's current
-    world-(0,0) scene point -- callers must keep that in sync with the
-    canvas's WorldTransform (e.g. on a fresh preview load) the same way
-    every other item here does."""
+    _R = 9   # px, cross arm half-length
 
-    _RADIUS = 280       # px, cross-to-handle distance -- longer lever arm
-                         # means more screen-pixels of drag per degree of
-                         # rotation, for finer control (real user request)
-    _HANDLE_R = 7       # px, draggable circle radius
-    _CROSS_R = 9        # px, cross arm half-length
-    _GRAB_R = 14        # px, generous hit-test radius around the handle
-
-    def __init__(
-        self, on_move: Callable[[float], None],
-        on_press: Callable[[], None] | None = None,
-        on_release: Callable[[], None] | None = None,
-    ):
+    def __init__(self):
         super().__init__()
-        self._angle_deg = 0.0
-        self._on_move = on_move
-        self._on_press = on_press
-        self._on_release = on_release
-        self._dragging = False
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
-        self.setZValue(30)   # above every other canvas item/handle
-        self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
-        self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
-
-    def set_angle(self, angle_deg: float):
-        """External update (Reset, or initial show) -- not a drag."""
-        self._angle_deg = angle_deg
-        self.prepareGeometryChange()
-        self.update()
-
-    def angle(self) -> float:
-        return self._angle_deg
-
-    def _handle_local(self) -> QPointF:
-        dx, dy = geometry.align_handle_offset(self._angle_deg, self._RADIUS)
-        return QPointF(dx, dy)
+        self.setZValue(29)   # just under the align line/handles (30+)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
 
     def boundingRect(self) -> QRectF:
-        pad = self._HANDLE_R + 4
-        r = self._RADIUS + pad
+        pad = 3
+        r = self._R + pad
         return QRectF(-r, -r, 2 * r, 2 * r)
 
     def paint(self, painter: QPainter, option, widget=None):
-        painter.setPen(QPen(_ALIGN_LINE, 2.0))
-        painter.drawLine(QPointF(-self._CROSS_R, 0), QPointF(self._CROSS_R, 0))
-        painter.drawLine(QPointF(0, -self._CROSS_R), QPointF(0, self._CROSS_R))
-        h = self._handle_local()
-        painter.drawLine(QPointF(0, 0), h)
+        painter.setPen(QPen(_ALIGN_LINE, 2.5))
+        painter.drawLine(QPointF(-self._R, 0), QPointF(self._R, 0))
+        painter.drawLine(QPointF(0, -self._R), QPointF(0, self._R))
+
+
+class TriangleHandleItem(QGraphicsItem):
+    """Small draggable triangular (arrowhead) handle -- the "up" end of
+    AlignAxisItem's alignment line, visually distinct from the round
+    handle at the other end. Same draggable contract as HandleItem (calls
+    on_move(scene_x, scene_y) on drag); unlike a plain HandleItem it can
+    also be pointed in an arbitrary direction via set_direction(), so it
+    reads as an arrowhead rather than a resize handle. Rest orientation
+    (0° rotation) points along scene +x, same convention DirectionTriangle
+    uses, so a caller can feed it the same atan2(dy, dx) screen angle."""
+
+    _SIZE = 9   # px, half-size
+
+    def __init__(self, parent: QGraphicsItem, on_move: Callable[[float, float], None]):
+        super().__init__(parent)
+        self._on_move = on_move
+        s = self._SIZE
+        self._poly = QPolygonF([
+            QPointF(s * 1.5, 0),
+            QPointF(-s * 0.8, -s),
+            QPointF(-s * 0.8, s),
+        ])
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
+        # Same zoom-invariant-size rationale as HandleItem -- ItemIgnoresTransformations
+        # ignores only the INHERITED (view zoom) transform, not this item's own
+        # setRotation() below, so the arrow keeps pointing correctly at any zoom.
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        self.setCursor(QCursor(Qt.CursorShape.SizeAllCursor))
+        self.setZValue(31)   # above the round handle (RotateHandleItem, z=11)
+        self.setVisible(False)
+
+    def set_direction(self, angle_deg: float):
+        """Point the arrow along `angle_deg` (screen atan2(dy, dx) degrees)."""
+        self.setRotation(angle_deg)
+
+    def boundingRect(self) -> QRectF:
+        s = (self._SIZE + 3) * 1.6
+        return QRectF(-s, -s, 2 * s, 2 * s)
+
+    def paint(self, painter: QPainter, option, widget=None):
         painter.setBrush(QBrush(_HANDLE_FILL))
         painter.setPen(QPen(_ALIGN_LINE, 1.5))
-        painter.drawEllipse(h, self._HANDLE_R, self._HANDLE_R)
-
-    def _hit_handle(self, pos: QPointF) -> bool:
-        h = self._handle_local()
-        return math.hypot(pos.x() - h.x(), pos.y() - h.y()) <= self._GRAB_R
-
-    def mousePressEvent(self, event):
-        if self._hit_handle(event.pos()):
-            self._dragging = True
-            if self._on_press:
-                self._on_press()
-            event.accept()
-            return
-        event.ignore()
+        painter.drawPolygon(self._poly)
 
     def mouseMoveEvent(self, event):
-        if not self._dragging:
-            event.ignore()
-            return
-        p = event.pos()
-        self._angle_deg = geometry.align_handle_angle_deg(p.x(), p.y())
-        self.prepareGeometryChange()
-        self.update()
-        self._on_move(self._angle_deg)
-        event.accept()
+        super().mouseMoveEvent(event)
+        p = self.pos()
+        self._on_move(p.x(), p.y())
 
-    def mouseReleaseEvent(self, event):
-        if not self._dragging:
-            event.ignore()
-            return
-        self._dragging = False
-        if self._on_release:
-            self._on_release()
-        event.accept()
+
+class AlignAxisItem(QGraphicsItem):
+    """"Align to Building Axes" rotation tool: a line from p1 (bottom,
+    round handle, RotateHandleItem reused for its shape) to p2 (top,
+    TriangleHandleItem arrowhead) -- BOTH ends independently draggable in
+    WORLD space (via `tf`, same world_to_scene/scene_to_world convention
+    FacadeItem/SectionItem use for their own p1/p2 handles) rather than
+    pinned to a fixed screen-pixel radius around the origin, so the user
+    can drag both ends onto an actual facade edge anywhere in the cloud --
+    however far from the project's local origin -- and that edge's
+    direction becomes the new "vertical"/north axis.
+
+    Defaults to p1 = world (0, 0), p2 = straight "up" (world +Y) from it.
+    The origin itself is marked separately and permanently by
+    OriginCrossItem; p1 merely STARTS there and, unlike the cross, can be
+    dragged away like p2.
+
+    The rotation actually applied to the project (north_deg) always
+    pivots about the true world origin regardless of where the line sits
+    -- only the line's DIRECTION (p2 - p1) matters, not its position, so
+    dragging both ends onto a distant facade still composes correctly (see
+    gui.MainWindow._on_align_axis_moved, which only ever reads .angle()).
+
+    angle() uses the SAME degrees-CCW-from-world-+X convention as
+    facade_alpha_degrees/north_deg, computed by reusing
+    geometry.align_handle_angle_deg/align_handle_offset -- that pair's
+    screen-space contract (screen y flipped from world y) is undone with
+    one extra y-negation here, rather than duplicating the same trig with
+    world-space signs, so both this item and docs/print-pages.md's
+    freecad_macro._north_symbol stay backed by the exact same,
+    already-tested conversion."""
+
+    def __init__(
+        self,
+        p1: list[float], p2: list[float],
+        tf: WorldTransform,
+        on_move: Callable[[list[float], list[float]], None],
+    ):
+        super().__init__()
+        self._p1 = list(p1)
+        self._p2 = list(p2)
+        self._tf = tf
+        self._on_move = on_move
+        self.setZValue(30)   # above every other canvas item/handle
+
+        self._h_p1 = RotateHandleItem(self, self._move_p1)
+        self._h_p2 = TriangleHandleItem(self, self._move_p2)
+        self._h_p1.setVisible(True)
+        self._h_p2.setVisible(True)
+        self._rebuild()
+
+    def _rebuild(self):
+        tf = self._tf
+        p1s = tf.world_to_scene(*self._p1)
+        p2s = tf.world_to_scene(*self._p2)
+        self._h_p1.setPos(p1s)
+        self._h_p2.setPos(p2s)
+        dx, dy = p2s.x() - p1s.x(), p2s.y() - p1s.y()
+        if math.hypot(dx, dy) > 0.01:
+            self._h_p2.set_direction(math.degrees(math.atan2(dy, dx)))
+        self.prepareGeometryChange()
+
+    def boundingRect(self) -> QRectF:
+        tf = self._tf
+        p1s = tf.world_to_scene(*self._p1)
+        p2s = tf.world_to_scene(*self._p2)
+        xs = [p1s.x(), p2s.x()]
+        ys = [p1s.y(), p2s.y()]
+        pad = TriangleHandleItem._SIZE + 12
+        return QRectF(
+            min(xs) - pad, min(ys) - pad,
+            max(xs) - min(xs) + 2 * pad, max(ys) - min(ys) + 2 * pad,
+        )
+
+    def paint(self, painter: QPainter, option, widget=None):
+        tf = self._tf
+        p1s = tf.world_to_scene(*self._p1)
+        p2s = tf.world_to_scene(*self._p2)
+        painter.setPen(QPen(_ALIGN_LINE, 2.0))
+        painter.drawLine(p1s, p2s)
+
+    def _move_p1(self, sx: float, sy: float):
+        self._p1 = list(self._tf.scene_to_world(sx, sy))
+        self._rebuild()
+        self._on_move(self._p1, self._p2)
+
+    def _move_p2(self, sx: float, sy: float):
+        self._p2 = list(self._tf.scene_to_world(sx, sy))
+        self._rebuild()
+        self._on_move(self._p1, self._p2)
+
+    def set_geometry(self, p1: list[float], p2: list[float]):
+        """External update (Reset, or initial show) -- not a drag."""
+        self._p1 = list(p1)
+        self._p2 = list(p2)
+        self._rebuild()
+        self.update()
+
+    def set_transform(self, tf: WorldTransform):
+        self._tf = tf
+        self._rebuild()
+        self.update()
+
+    def geometry(self) -> tuple[list[float], list[float]]:
+        return list(self._p1), list(self._p2)
+
+    def angle(self) -> float:
+        dx = self._p2[0] - self._p1[0]
+        dy = self._p2[1] - self._p1[1]
+        # World y isn't flipped the way scene y is -- undo that one extra
+        # flip so this can share align_handle_angle_deg's screen-space math
+        # unchanged (see the class docstring).
+        return geometry.align_handle_angle_deg(dx, -dy)
 
 
 # ── Direction triangle ────────────────────────────────────────────────────────
@@ -1216,6 +1305,16 @@ class _CloudCanvas(QGraphicsView):
     def has_image(self) -> bool:
         return self._bg_item is not None
 
+    def world_extent(self) -> tuple[float, float] | None:
+        """(u_range, v_range) in world metres of the current preview image,
+        or None with nothing loaded -- lets a caller (e.g. gui.py's default
+        "Align to Building Axes" line length) size itself off the actual
+        project instead of a fixed constant that's wrong at both extremes
+        of building size."""
+        if self._tf is None:
+            return None
+        return self._tf.u_range, self._tf.v_range
+
     def set_preview_rotation(self, delta_deg: float, pivot_world: tuple[float, float] = (0.0, 0.0)):
         """Client-side-only rotation of the background pixmap for immediate
         "Align to Building Axes" drag feedback -- no re-render, no data
@@ -1225,7 +1324,7 @@ class _CloudCanvas(QGraphicsView):
         is the OPPOSITE handedness of world (y-up) CCW, so this negates
         twice (once for the CCW->CW convention flip, once more for the
         world<->scene y-flip) and ends up applying `delta_deg` unchanged --
-        see the derivation in gui.MainWindow._on_align_handle_moved. Pivot
+        see the derivation in gui.MainWindow._on_align_axis_moved. Pivot
         is a world point (default local zero); converted to the pixmap
         item's own pre-scale local coordinates since setTransformOriginPoint
         is in the item's local, not scene, space."""
@@ -1441,48 +1540,59 @@ class TopViewCanvas(_CloudCanvas):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._align_handle: AlignHandleItem | None = None
+        self._align_axis: AlignAxisItem | None = None
+        self._origin_cross: OriginCrossItem | None = None
 
-    # ── "Align to Building Axes" handle ─────────────────────────────────────
+    # ── "Align to Building Axes" line ────────────────────────────────────────
 
-    def show_align_handle(
-        self, angle_deg: float, on_move: Callable[[float], None],
-        on_press: Callable[[], None] | None = None,
-        on_release: Callable[[], None] | None = None,
+    def show_align_axis(
+        self, p1: list[float], p2: list[float],
+        on_move: Callable[[list[float], list[float]], None],
     ):
-        """Create (or re-show) the rotation handle at local zero (world
-        0, 0), starting at `angle_deg` -- see AlignHandleItem's docstring
-        for the angle convention."""
-        self.hide_align_handle()
-        item = AlignHandleItem(on_move, on_press, on_release)
-        item.set_angle(angle_deg)
-        if self._tf is not None:
-            item.setPos(self._tf.world_to_scene(0.0, 0.0))
+        """Create (or re-show) the alignment line at world `p1`/`p2`, plus
+        the fixed OriginCrossItem marking the true world (0, 0) -- see
+        AlignAxisItem's docstring for the angle convention."""
+        self.hide_align_axis()
+        if self._tf is None:
+            return
+        cross = OriginCrossItem()
+        cross.setPos(self._tf.world_to_scene(0.0, 0.0))
+        self.scene().addItem(cross)
+        self._origin_cross = cross
+        item = AlignAxisItem(p1, p2, self._tf, on_move)
         self.scene().addItem(item)
-        self._align_handle = item
+        self._align_axis = item
 
-    def hide_align_handle(self):
-        if self._align_handle is not None:
-            self.scene().removeItem(self._align_handle)
-            self._align_handle = None
+    def hide_align_axis(self):
+        if self._align_axis is not None:
+            self.scene().removeItem(self._align_axis)
+            self._align_axis = None
+        if self._origin_cross is not None:
+            self.scene().removeItem(self._origin_cross)
+            self._origin_cross = None
 
-    def set_align_handle_angle(self, angle_deg: float):
-        if self._align_handle is not None:
-            self._align_handle.set_angle(angle_deg)
+    def set_align_axis_geometry(self, p1: list[float], p2: list[float]):
+        if self._align_axis is not None:
+            self._align_axis.set_geometry(p1, p2)
 
     def set_image(self, img: Image.Image, tf: WorldTransform):
         super().set_image(img, tf)
         # A reload while align mode happens to still be active (e.g. an
-        # unrelated origin edit) must not leave the handle pinned to the
-        # OLD image's local-zero scene point.
-        if self._align_handle is not None:
-            self._align_handle.setPos(tf.world_to_scene(0.0, 0.0))
+        # unrelated origin edit) must not leave the line/cross keyed to the
+        # OLD image's world<->scene mapping.
+        if self._align_axis is not None:
+            self._align_axis.set_transform(tf)
+        if self._origin_cross is not None:
+            self._origin_cross.setPos(tf.world_to_scene(0.0, 0.0))
 
-    def align_handle_active(self) -> bool:
-        return self._align_handle is not None
+    def align_axis_active(self) -> bool:
+        return self._align_axis is not None
 
-    def align_handle_angle(self) -> float | None:
-        return None if self._align_handle is None else self._align_handle.angle()
+    def align_axis_angle(self) -> float | None:
+        return None if self._align_axis is None else self._align_axis.angle()
+
+    def align_axis_geometry(self) -> tuple[list[float], list[float]] | None:
+        return None if self._align_axis is None else self._align_axis.geometry()
 
     def add_facade_item(
         self,

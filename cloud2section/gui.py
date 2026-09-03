@@ -2,7 +2,7 @@
 cloud2section visual GUI.
 
 Layout:
-  Left/Center : QTabWidget (Facades & Sections | Plans), tabs at bottom.
+  Left/Center : QTabWidget (Plan View | Elevation View), tabs at bottom.
   Right panel : Parameters (props form) + Sections (tree) + add/delete buttons.
   Bottom      : progress bar + log.
 
@@ -38,7 +38,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
-from .geometry import rotated_rect_aabb
+from .geometry import align_handle_offset, rotated_rect_aabb
 from .project import (
     BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, PAPER_SIZE_OPTIONS, PLAN_TYPES, SCALE_OPTIONS,
     compute_drawing_numbers_from_lists,
@@ -1513,15 +1513,18 @@ class _CloudRenderRow(QGroupBox):
     user uncheck the last remaining box.
 
     The point-size field is the per-cloud splat-size override (TOML:
-    cloud_point_sizes): a plain spin box, defaulting to
-    `_DEFAULT_SURFACE_POINT_SIZE` (2 px, the render default as of v0.16.0);
-    any value other than that default is stored as an override -- including
-    1, which now means "smaller than default" rather than "no override".
-    Point size only affects surface renders (it's the splat footprint), so
-    the owning props widget hides the size column via `set_sizes_visible`
-    while render mode is xray. With a single row (one lone cloud) the
-    checkbox is hidden too (no render-from choice to make); the whole group
-    box disappears when neither column has anything to show.
+    cloud_point_sizes): a plain spin box, labelled "Point size" so it reads
+    correctly in isolation, defaulting to `_DEFAULT_SURFACE_POINT_SIZE`
+    (2 px, the render default as of v0.16.0); any value other than that
+    default is stored as an override -- including 1, which now means
+    "smaller than default" rather than "no override". Point size only
+    affects surface renders (it's the splat footprint), so the owning props
+    widget hides the size column via `set_sizes_visible` while render mode
+    is xray. With a single row (one lone cloud) the checkbox stays visible
+    (so the cloud's name is still shown -- real user report: it used to
+    disappear, leaving a bare unlabelled spin box) but disabled, since
+    there's no real render-from choice to make with only one cloud; the
+    whole group box disappears when neither column has anything to show.
     """
     def __init__(self, on_changed, parent=None):
         super().__init__("Render from", parent)
@@ -1529,7 +1532,7 @@ class _CloudRenderRow(QGroupBox):
         self._lay = QVBoxLayout(self)
         self._lay.setContentsMargins(6, 4, 6, 4)
         self._lay.setSpacing(2)
-        self._rows: dict[str, tuple[QCheckBox, QSpinBox, list[str]]] = {}
+        self._rows: dict[str, tuple[QCheckBox, QSpinBox, QLabel, list[str]]] = {}
         self._single = False
         self._sizes_visible = True
 
@@ -1537,8 +1540,9 @@ class _CloudRenderRow(QGroupBox):
         """Rebuild the row set from (row_key, label, member_names) tuples --
         see _render_from_rows. All checked, size defaulted to
         _DEFAULT_SURFACE_POINT_SIZE."""
-        for cb, spin, _members in self._rows.values():
+        for cb, spin, size_label, _members in self._rows.values():
             cb.setParent(None); cb.deleteLater()
+            size_label.setParent(None); size_label.deleteLater()
             spin.setParent(None); spin.deleteLater()
         self._rows.clear()
         self._single = len(rows) <= 1
@@ -1550,6 +1554,7 @@ class _CloudRenderRow(QGroupBox):
             cb = QCheckBox(label)
             cb.setChecked(True)
             cb.toggled.connect(self._on_toggle)
+            size_label = QLabel("Point size:")
             spin = QSpinBox()
             spin.setRange(1, 9999)
             spin.setSuffix(" px")
@@ -1564,14 +1569,16 @@ class _CloudRenderRow(QGroupBox):
             )
             if len(members) > 1:
                 tip += f"\nApplies to all {len(members)} scans in this group at once."
+            size_label.setToolTip(tip)
             spin.setToolTip(tip)
             cb.toggled.connect(spin.setEnabled)
             spin.valueChanged.connect(lambda _v: self._on_changed())
             hl.addWidget(cb)
             hl.addStretch(1)
+            hl.addWidget(size_label)
             hl.addWidget(spin)
             self._lay.addWidget(row)
-            self._rows[key] = (cb, spin, members)
+            self._rows[key] = (cb, spin, size_label, members)
         self._apply_visibility()
 
     def set_sizes_visible(self, visible: bool):
@@ -1580,15 +1587,21 @@ class _CloudRenderRow(QGroupBox):
         self._apply_visibility()
 
     def _apply_visibility(self):
-        for cb, spin, _members in self._rows.values():
-            cb.setVisible(not self._single)   # no real choice with a single row
+        for cb, spin, size_label, _members in self._rows.values():
+            cb.setVisible(True)
+            # No real render-from choice to make with only one cloud -- but
+            # keep the checkbox visible (rather than hidden, the old
+            # behaviour) so the cloud's name still shows instead of leaving
+            # a bare, unlabelled point-size field (real user report).
+            cb.setEnabled(not self._single)
             spin.setVisible(self._sizes_visible)
+            size_label.setVisible(self._sizes_visible)
         self.setVisible(bool(self._rows)
                         and (self._sizes_visible or not self._single))
 
     def _on_toggle(self, _checked: bool):
         # Never allow zero checked — re-check the box the user just cleared.
-        if self._rows and not any(cb.isChecked() for cb, _, _ in self._rows.values()):
+        if self._rows and not any(cb.isChecked() for cb, _, _, _ in self._rows.values()):
             s = self.sender()
             if isinstance(s, QCheckBox):
                 s.blockSignals(True); s.setChecked(True); s.blockSignals(False)
@@ -1597,7 +1610,7 @@ class _CloudRenderRow(QGroupBox):
 
     def load(self, sel, sizes: dict | None = None):
         sizes = sizes or {}
-        for cb, spin, members in self._rows.values():
+        for cb, spin, _size_label, members in self._rows.values():
             checked = sel is None or all(m in sel for m in members)
             cb.blockSignals(True)
             cb.setChecked(checked)
@@ -1608,8 +1621,8 @@ class _CloudRenderRow(QGroupBox):
             spin.setEnabled(checked)
 
     def get_optional(self):
-        all_members = [m for _, _, members in self._rows.values() for m in members]
-        checked_members = [m for cb, _, members in self._rows.values()
+        all_members = [m for _, _, _, members in self._rows.values() for m in members]
+        checked_members = [m for cb, _, _, members in self._rows.values()
                             if cb.isChecked() for m in members]
         if not self._rows or len(checked_members) == len(all_members):
             return None          # all (or none defined) → omit = all clouds
@@ -1621,7 +1634,7 @@ class _CloudRenderRow(QGroupBox):
         # storing -- applied to every member of the row (all of a group's
         # scans at once, or the single cloud for an ungrouped row).
         out: dict[str, int] = {}
-        for _, spin, members in self._rows.values():
+        for _, spin, _size_label, members in self._rows.values():
             if spin.value() != _DEFAULT_SURFACE_POINT_SIZE:
                 for m in members:
                     out[m] = spin.value()
@@ -2099,12 +2112,11 @@ class MainWindow(QMainWindow):
         self._activity_cancel_btn.clicked.connect(self._on_activity_cancel_clicked)
         self._status.addPermanentWidget(self._activity_progress_bar)
         self._status.addPermanentWidget(self._activity_cancel_btn)
-        # "Align to Building Axes" mode: appears only while the rotation
-        # handle is on screen (see _toggle_align_mode). Reset reverts the
-        # in-progress drag to the orientation this align session started
-        # from (not necessarily 0 -- a second session refining an already-
-        # aligned project starts from that project's current north_deg);
-        # Align commits it and triggers the actual re-render.
+        # "Align to Building Axes" mode: appears only while the alignment
+        # line is on screen (see _toggle_align_mode). Reset commits the
+        # WHOLE PROJECT back to north_deg = 0 (its original orientation)
+        # and re-renders; Align commits the line's current angle instead.
+        # Both go through _commit_align.
         self._align_reset_btn = QPushButton("Reset")
         self._align_reset_btn.setFixedWidth(70)
         self._align_reset_btn.setVisible(False)
@@ -2200,13 +2212,17 @@ class MainWindow(QMainWindow):
 
         self._align_act = QAction("Align to Building Axes…", self)
         self._align_act.setToolTip(
-            "Drag the round handle at local zero in the top view to rotate\n"
-            "the preview so a facade lands parallel to a local axis -- for\n"
+            "Drag either end of the orange line in the top view -- the\n"
+            "orange cross marks the fixed local origin -- onto a facade\n"
+            "edge so its direction becomes the new \"up\", rotating the\n"
+            "preview so that facade lands parallel to a local axis -- for\n"
             "easier drafting only. Incoming clouds are north-aligned on\n"
             "import, so this also sets the project's true-north offset (the\n"
             "printed north arrow) automatically -- see the Site tab. The\n"
             "preview rotates live as you drag; nothing is re-rendered until\n"
-            "you click Align. Triggering this again while active cancels."
+            "you click Align. Reset returns the whole project to its\n"
+            "original north-up orientation. Triggering this again while\n"
+            "active cancels."
         )
         self._align_act.setEnabled(False)
         self._align_act.triggered.connect(self._toggle_align_mode)
@@ -2283,8 +2299,8 @@ class MainWindow(QMainWindow):
         self._top_canvas  = TopViewCanvas()
         self._side_canvas = SideViewCanvas()
         # Plans tab first (left) and the default selection.
-        self._tabs.addTab(self._side_canvas, "Plans")
-        self._tabs.addTab(self._top_canvas,  "Facades && Sections")
+        self._tabs.addTab(self._side_canvas, "Elevation View")
+        self._tabs.addTab(self._top_canvas,  "Plan View")
         self._tabs.currentChanged.connect(self._on_tab_changed)
 
         self._top_canvas.item_selected.connect(self._on_canvas_select)
@@ -2371,7 +2387,7 @@ class MainWindow(QMainWindow):
             "Add a rectangular sub-area with its own Z range to the selected\n"
             "plan (or the plan owning the selected region) -- e.g. a wing of\n"
             "the building with a different ceiling/floor height. Switches to\n"
-            "the top view (Facades & Sections tab) to draw the rectangle."
+            "the top view (Plan View tab) to draw the rectangle."
         )
         self._btn_add_region.setEnabled(False)
         self._btn_del_plan = QPushButton("-");      self._btn_del_plan.setFixedSize(28, 26)
@@ -3293,10 +3309,10 @@ class MainWindow(QMainWindow):
         # Skip the forced tab switch for a canvas-originated selection: the
         # user is already looking at whatever canvas they clicked on. This
         # matters specifically for a region click -- its rectangle lives on
-        # the top canvas (Facades & Sections tab) but sec_type is "plan"
-        # (side canvas / Plans tab) since a region has no render job of its
-        # own, so without this guard selecting a region while working in
-        # the top view yanked the tab back to Plans on every click (real
+        # the top canvas (Plan View tab) but sec_type is "plan" (side
+        # canvas / Elevation View tab) since a region has no render job of
+        # its own, so without this guard selecting a region while working in
+        # the top view yanked the tab back to Elevation View on every click (real
         # user report). A tree-originated selection still switches tabs.
         if not from_canvas:
             target_widget = self._side_canvas if sec_type == "plan" else self._top_canvas
@@ -3693,28 +3709,42 @@ class MainWindow(QMainWindow):
 
     # ── "Align to Building Axes" ─────────────────────────────────────────────
     #
-    # A drag handle at local zero (world 0, 0) in the top canvas, rather
-    # than a 2-point pick: dragging it live-rotates the DISPLAYED PREVIEW
-    # PIXMAP only (canvas.TopViewCanvas.set_preview_rotation, no re-render,
-    # no data touched) for immediate feedback, and the handle's angle
-    # (geometry.align_handle_angle_deg) is fed to north_deg only when
-    # "Align" is clicked -- see _apply_align. This also fixes a real user
-    # report: entering align mode used to depend on a facade pick machinery
-    # wired to the SAME preview-load/re-render path a big cloud was already
-    # busy (re)running, so starting to align meant waiting for an
-    # already-stale render to finish first; now nothing backend-side runs
-    # until Align is clicked, and _apply_align cancels any in-flight load
-    # first rather than silently no-op'ing behind it (see _start_cloud_load's
-    # "already loading" guard).
+    # A two-handle LINE in the top canvas -- p1 (bottom, round handle) to
+    # p2 (top, triangular/arrow handle), both independently draggable in
+    # world space, plus a fixed orange OriginCrossItem marking the true
+    # world (0, 0) it is not possible to move -- rather than a single
+    # fixed-radius drag handle: this lets the user drag both ends onto an
+    # actual facade edge anywhere in the cloud (real user request), not
+    # just set an angle from a point near the origin. Dragging either end
+    # live-rotates the DISPLAYED PREVIEW PIXMAP only
+    # (canvas.TopViewCanvas.set_preview_rotation, no re-render, no data
+    # touched) for immediate feedback, and the line's direction
+    # (canvas.AlignAxisItem.angle(), via geometry.align_handle_angle_deg)
+    # is fed to north_deg only when "Align" is clicked -- see
+    # _commit_align. This also fixes a real user report: entering align
+    # mode used to depend on a facade pick machinery wired to the SAME
+    # preview-load/re-render path a big cloud was already busy (re)running,
+    # so starting to align meant waiting for an already-stale render to
+    # finish first; now nothing backend-side runs until Align (or Reset) is
+    # clicked, and _commit_align cancels any in-flight load first rather
+    # than silently no-op'ing behind it (see _start_cloud_load's "already
+    # loading" guard).
     #
-    # The handle STARTS at the CURRENT north_deg (not 0) -- see
+    # The line STARTS at the CURRENT north_deg (not always 0) -- see
     # geometry.py's "Align to Building Axes handle" section for why this
     # alone is what makes a second/refining align session compose correctly
     # with a prior one, with no extra "undo the current transform" step
-    # needed (unlike the old 2-point-pick design this replaced).
+    # needed.
+    #
+    # Reset commits north_deg = 0 immediately -- the WHOLE PROJECT's
+    # original, north-up orientation -- exactly like Align does but with a
+    # fixed angle, rather than merely reverting the in-progress drag back
+    # to wherever this align session started from (the old, narrower
+    # behaviour: a real user found it didn't actually reset an already-
+    # rotated project at all).
 
     def _toggle_align_mode(self):
-        if self._top_canvas.align_handle_active():
+        if self._top_canvas.align_axis_active():
             self._cancel_align_mode()
             return
         if not self._top_canvas.has_image():
@@ -3723,32 +3753,38 @@ class MainWindow(QMainWindow):
             return
         self._align_start_angle = float(self._state.get("project", {}).get("north_deg", 0.0))
         self._tabs.setCurrentIndex(self._tabs.indexOf(self._top_canvas))
-        self._top_canvas.show_align_handle(
-            self._align_start_angle, self._on_align_handle_moved,
-        )
+        p1, p2 = self._default_align_axis(self._align_start_angle)
+        self._top_canvas.show_align_axis(p1, p2, self._on_align_axis_moved)
         self._align_reset_btn.setVisible(True)
         self._align_apply_btn.setVisible(True)
         self._align_act.setText("Cancel Alignment")
         self._status.showMessage(
-            "Drag the round handle to rotate the preview, then click Align "
-            "-- or Reset to undo the drag.", 6000)
+            "Drag either end of the orange line onto a facade edge to set "
+            "the new ‘up’ direction, then click Align — or "
+            "Reset to restore north-up.", 6000)
 
-    def _on_align_handle_moved(self, angle_deg: float):
+    def _default_align_axis(self, angle_deg: float) -> tuple[list[float], list[float]]:
+        """p1/p2 (world) for a fresh alignment line: p1 at the origin
+        (0, 0), p2 in the direction `angle_deg` already represents, long
+        enough to be comfortably draggable regardless of project size (a
+        fixed screen-pixel radius, the old design, made no sense once
+        both ends live in world space -- see canvas.AlignAxisItem)."""
+        extent = self._top_canvas.world_extent()
+        length = max(1.0, min(extent) * 0.3) if extent else 5.0
+        dx, dy = align_handle_offset(angle_deg, length)
+        return [0.0, 0.0], [dx, -dy]
+
+    def _on_align_axis_moved(self, _p1: list[float], _p2: list[float]):
+        angle_deg = self._top_canvas.align_axis_angle()
         delta = angle_deg - self._align_start_angle
         self._top_canvas.set_preview_rotation(delta)
-
-    def _reset_align(self):
-        if not self._top_canvas.align_handle_active():
-            return
-        self._top_canvas.set_align_handle_angle(self._align_start_angle)
-        self._top_canvas.reset_preview_rotation()
 
     def _exit_align_mode(self):
         # Deliberately does NOT touch the pixmap's live rotation -- callers
         # decide that themselves (_cancel_align_mode resets it immediately,
-        # _apply_align leaves it rotated as a stand-in until the fresh
+        # _commit_align leaves it rotated as a stand-in until the fresh
         # render lands, see its comment below).
-        self._top_canvas.hide_align_handle()
+        self._top_canvas.hide_align_axis()
         self._align_reset_btn.setVisible(False)
         self._align_apply_btn.setVisible(False)
         self._align_act.setText("Align to Building Axes…")
@@ -3759,9 +3795,17 @@ class MainWindow(QMainWindow):
         self._status.showMessage("Alignment cancelled.", 3000)
 
     def _apply_align(self):
-        angle = self._top_canvas.align_handle_angle()
+        angle = self._top_canvas.align_axis_angle()
         if angle is None:
             return
+        self._commit_align(angle)
+
+    def _reset_align(self):
+        if not self._top_canvas.align_axis_active():
+            return
+        self._commit_align(0.0, reset=True)
+
+    def _commit_align(self, angle: float, *, reset: bool = False):
         # Leave the pixmap rotated (not reset) -- it stands in for the
         # correctly-rotated render until _start_cloud_load's fresh image
         # replaces it below (a brand-new pixmap item, rotation 0 by
@@ -3774,11 +3818,13 @@ class MainWindow(QMainWindow):
         for name in self._element_names():
             self._bg_enqueue(name)
         if self._element_names():
+            verb = "Orientation reset to north-up" if reset else "Project aligned"
             self._status.showMessage(
-                "Project aligned -- existing facade/section/plan picks may "
-                "no longer be in the right place. Re-pick as needed.", 8000)
+                f"{verb} -- existing facade/section/plan picks may no "
+                "longer be in the right place. Re-pick as needed.", 8000)
         else:
-            self._status.showMessage(f"Aligned (north = {angle:.2f}°).", 5000)
+            verb = "Reset to north-up" if reset else "Aligned"
+            self._status.showMessage(f"{verb} (north = {angle:.2f}°).", 5000)
         # Cancel any in-flight preview load rather than silently no-op'ing
         # behind it (see the block-level comment above) -- start fresh
         # immediately. Skip silently (no modal) if a cloud file is missing,

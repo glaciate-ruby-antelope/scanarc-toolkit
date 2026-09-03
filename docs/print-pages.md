@@ -361,22 +361,33 @@ not-georeferenced case, independent of whether translation applies
 has no "North" widget any more — only blank-able `QLineEdit`s for
 E/N/elevation (blank = unset = key omitted; see "Smart paste" above).
 
-The tool itself: a drag handle (`canvas.AlignHandleItem`) at local zero in
-the top view — a cross, a line, and a round handle at a fixed screen-pixel
-radius (`ItemIgnoresTransformations`, same zoom-invariant sizing as every
-other canvas handle), starting at the project's CURRENT `north_deg` rather
-than 0 (see `geometry.py`'s "Align to Building Axes handle" section for
-why that alone is what makes re-entering the tool to refine an already-
-aligned project compose correctly). Dragging it only rotates the
-DISPLAYED PREVIEW PIXMAP client-side for immediate feedback
-(`canvas.TopViewCanvas.set_preview_rotation`) — no re-render, no data
-touched, no waiting on any in-flight preview load. Two buttons appear in
-the status bar while the tool is active: **Align** commits the handle's
-angle to `north_deg` and triggers the actual re-render (cancelling any
-in-flight preview load first rather than silently queueing behind it —
-see `MainWindow._apply_align`); **Reset** reverts the handle (and the live
-preview rotation) back to the angle the CURRENT session started from,
-without committing anything. Triggering the Process-menu action again
+The tool itself: an alignment LINE (`canvas.AlignAxisItem`) in the top
+view, from p1 (bottom, a round handle) to p2 (top, a triangular/arrow
+handle) — BOTH ends independently draggable in WORLD space (the same
+`world_to_scene`/`scene_to_world` convention `FacadeItem`'s own p1/p2
+handles use), not pinned to a fixed screen-pixel radius, so the user can
+drag both ends onto an actual facade edge anywhere in the cloud and that
+edge's direction becomes the new axis. A separate, permanently fixed
+orange cross (`canvas.OriginCrossItem`, zoom-invariant, non-interactive)
+marks the true local zero the line's p1 merely STARTS at by default — only
+p1 can be dragged away from it, the cross itself never moves. The line
+defaults to p1 = (0, 0), p2 straight "up" in the direction the project's
+CURRENT `north_deg` already represents rather than always 0 (see
+`geometry.py`'s "Align to Building Axes handle" section for why that alone
+is what makes re-entering the tool to refine an already-aligned project
+compose correctly) — only the line's DIRECTION feeds `north_deg`, its
+position doesn't matter, since the actual rotation always pivots about the
+true world origin regardless of where the two ends were dragged. Dragging
+either end only rotates the DISPLAYED PREVIEW PIXMAP client-side for
+immediate feedback (`canvas.TopViewCanvas.set_preview_rotation`) — no
+re-render, no data touched, no waiting on any in-flight preview load. Two
+buttons appear in the status bar while the tool is active: **Align**
+commits the line's current angle to `north_deg` and triggers the actual
+re-render (cancelling any in-flight preview load first rather than
+silently queueing behind it); **Reset** commits `north_deg = 0` — the
+WHOLE PROJECT's original, north-up orientation — the same way, rather
+than merely reverting the in-progress drag. Both go through
+`MainWindow._commit_align`. Triggering the Process-menu action again
 while the tool is active cancels the session instead of applying it.
 Changing origin_e/n/elevation, or committing an alignment, after
 facades/sections/plans already exist is **warn-only**: the local frame

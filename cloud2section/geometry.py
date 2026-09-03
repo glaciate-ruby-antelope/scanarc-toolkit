@@ -147,19 +147,26 @@ def rotated_rect_aabb(
     return min(xs), min(ys), max(xs), max(ys)
 
 
-# ── "Align to Building Axes" handle (GUI-only: AlignHandleItem in canvas.py) ──
+# ── "Align to Building Axes" handle (GUI-only: AlignAxisItem in canvas.py) ────
 #
-# The handle lives at local zero (0, 0) in the top canvas's zoom-invariant
-# screen-pixel space (+x right, +y DOWN -- Qt/scene convention, not world's
-# +y-up), a fixed `radius` px from the cross. It visually points "up"
-# (screen -y) when angle_deg == 0 -- the same "no rotation needed" default
-# a compass-style tool intuitively suggests -- while the underlying
-# angle_deg value uses the SAME degrees-CCW-from-world-+X convention as
-# facade_alpha_degrees/north_deg, so a value read off the handle can be
-# written to `north_deg` directly with no extra sign juggling: see
-# gui.MainWindow._apply_align, which starts the handle at the CURRENT
-# north_deg (not 0) precisely so the value it reads back already composes
-# correctly with any prior alignment.
+# Originally written for a handle at local zero (0, 0) in the top canvas's
+# zoom-invariant screen-pixel space (+x right, +y DOWN -- Qt/scene
+# convention, not world's +y-up), a fixed `radius` px from a cross -- these
+# two functions' screen-space contract is kept exactly as-is even though
+# AlignAxisItem itself has since moved to a two-endpoint line in WORLD
+# space (see its docstring in canvas.py): a world-space (dx, dy) shares the
+# same math with one extra y-negation up front (world y isn't flipped the
+# way scene y is), so AlignAxisItem.angle() reuses this pair unchanged
+# rather than duplicating the trig with world-space signs. It visually
+# points "up" (screen -y, or
+# world +y once that extra flip is undone) when angle_deg == 0 -- the same
+# "no rotation needed" default a compass-style tool intuitively suggests --
+# while the underlying angle_deg value uses the SAME degrees-CCW-from-
+# world-+X convention as facade_alpha_degrees/north_deg, so a value read
+# off the line can be written to `north_deg` directly with no extra sign
+# juggling: see gui.MainWindow._apply_align, which starts the line at the
+# CURRENT north_deg (not 0) precisely so the value it reads back already
+# composes correctly with any prior alignment.
 
 def align_handle_angle_deg(local_dx: float, local_dy: float) -> float:
     """The angle_deg for a drag handle at local pixel offset (dx, dy) from

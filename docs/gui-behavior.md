@@ -15,8 +15,8 @@ MainWindow:
                      Facades, Sections; a plan's own regions nest under it)
       "Parameters" — QScrollArea(_AutoStackedWidget — props forms)
     Right: QTabWidget (tabs at bottom):
-      Tab 0 "Plans":              SideViewCanvas (XZ elevation X-ray)
-      Tab 1 "Facades & Sections": TopViewCanvas (XY top-down X-ray)
+      Tab 0 "Elevation View": SideViewCanvas (XZ elevation X-ray)
+      Tab 1 "Plan View":      TopViewCanvas (XY top-down X-ray)
   StatusBar
 ```
 
