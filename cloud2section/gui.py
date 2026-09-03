@@ -38,7 +38,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
-from .geometry import align_handle_offset, rotated_rect_aabb
+from .geometry import rotated_rect_aabb
 from .project import (
     BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, PAPER_SIZE_OPTIONS, PLAN_TYPES, SCALE_OPTIONS,
     compute_drawing_numbers_from_lists,
@@ -2212,17 +2212,15 @@ class MainWindow(QMainWindow):
 
         self._align_act = QAction("Align to Building Axes…", self)
         self._align_act.setToolTip(
-            "Drag either end of the orange line in the top view -- the\n"
-            "orange cross marks the fixed local origin -- onto a facade\n"
-            "edge so its direction becomes the new \"up\", rotating the\n"
-            "preview so that facade lands parallel to a local axis -- for\n"
+            "Drag the round handle at local zero in the top view to rotate\n"
+            "the preview so a facade lands parallel to a local axis -- for\n"
             "easier drafting only. Incoming clouds are north-aligned on\n"
             "import, so this also sets the project's true-north offset (the\n"
             "printed north arrow) automatically -- see the Site tab. The\n"
-            "preview rotates live as you drag; nothing is re-rendered until\n"
-            "you click Align. Reset returns the whole project to its\n"
-            "original north-up orientation. Triggering this again while\n"
-            "active cancels."
+            "preview rotates live as you drag, in the same direction the\n"
+            "handle sweeps; nothing is re-rendered until you click Align.\n"
+            "Reset returns the whole project to its original north-up\n"
+            "orientation. Triggering this again while active cancels."
         )
         self._align_act.setEnabled(False)
         self._align_act.triggered.connect(self._toggle_align_mode)
@@ -3709,32 +3707,29 @@ class MainWindow(QMainWindow):
 
     # ── "Align to Building Axes" ─────────────────────────────────────────────
     #
-    # A two-handle LINE in the top canvas -- p1 (bottom, round handle) to
-    # p2 (top, triangular/arrow handle), both independently draggable in
-    # world space, plus a fixed orange OriginCrossItem marking the true
-    # world (0, 0) it is not possible to move -- rather than a single
-    # fixed-radius drag handle: this lets the user drag both ends onto an
-    # actual facade edge anywhere in the cloud (real user request), not
-    # just set an angle from a point near the origin. Dragging either end
-    # live-rotates the DISPLAYED PREVIEW PIXMAP only
-    # (canvas.TopViewCanvas.set_preview_rotation, no re-render, no data
-    # touched) for immediate feedback, and the line's direction
-    # (canvas.AlignAxisItem.angle(), via geometry.align_handle_angle_deg)
-    # is fed to north_deg only when "Align" is clicked -- see
-    # _commit_align. This also fixes a real user report: entering align
-    # mode used to depend on a facade pick machinery wired to the SAME
-    # preview-load/re-render path a big cloud was already busy (re)running,
-    # so starting to align meant waiting for an already-stale render to
-    # finish first; now nothing backend-side runs until Align (or Reset) is
-    # clicked, and _commit_align cancels any in-flight load first rather
-    # than silently no-op'ing behind it (see _start_cloud_load's "already
-    # loading" guard).
+    # A drag handle at local zero (world 0, 0) in the top canvas, rather
+    # than a 2-point pick: dragging it live-rotates the DISPLAYED PREVIEW
+    # PIXMAP only (canvas.TopViewCanvas.set_preview_rotation, no re-render,
+    # no data touched) for immediate feedback, and the handle's angle
+    # (geometry.align_handle_angle_deg) is fed to north_deg only when
+    # "Align" is clicked -- see _commit_align. This also fixes a real user
+    # report: entering align mode used to depend on a facade pick machinery
+    # wired to the SAME preview-load/re-render path a big cloud was already
+    # busy (re)running, so starting to align meant waiting for an
+    # already-stale render to finish first; now nothing backend-side runs
+    # until Align (or Reset) is clicked, and _commit_align cancels any
+    # in-flight load first rather than silently no-op'ing behind it (see
+    # _start_cloud_load's "already loading" guard). Dragging the handle
+    # rotates the preview in the SAME on-screen direction the handle itself
+    # sweeps (see geometry.align_handle_angle_deg's docstring) -- a real
+    # user report on the previous sign, which visibly rotated the two
+    # oppositely.
     #
-    # The line STARTS at the CURRENT north_deg (not always 0) -- see
+    # The handle STARTS at the CURRENT north_deg (not 0) -- see
     # geometry.py's "Align to Building Axes handle" section for why this
     # alone is what makes a second/refining align session compose correctly
     # with a prior one, with no extra "undo the current transform" step
-    # needed.
+    # needed (unlike the old 2-point-pick design this replaced).
     #
     # Reset commits north_deg = 0 immediately -- the WHOLE PROJECT's
     # original, north-up orientation -- exactly like Align does but with a
@@ -3744,7 +3739,7 @@ class MainWindow(QMainWindow):
     # rotated project at all).
 
     def _toggle_align_mode(self):
-        if self._top_canvas.align_axis_active():
+        if self._top_canvas.align_handle_active():
             self._cancel_align_mode()
             return
         if not self._top_canvas.has_image():
@@ -3753,29 +3748,17 @@ class MainWindow(QMainWindow):
             return
         self._align_start_angle = float(self._state.get("project", {}).get("north_deg", 0.0))
         self._tabs.setCurrentIndex(self._tabs.indexOf(self._top_canvas))
-        p1, p2 = self._default_align_axis(self._align_start_angle)
-        self._top_canvas.show_align_axis(p1, p2, self._on_align_axis_moved)
+        self._top_canvas.show_align_handle(
+            self._align_start_angle, self._on_align_handle_moved,
+        )
         self._align_reset_btn.setVisible(True)
         self._align_apply_btn.setVisible(True)
         self._align_act.setText("Cancel Alignment")
         self._status.showMessage(
-            "Drag either end of the orange line onto a facade edge to set "
-            "the new ‘up’ direction, then click Align — or "
-            "Reset to restore north-up.", 6000)
+            "Drag the round handle to rotate the preview, then click Align "
+            "-- or Reset to restore north-up.", 6000)
 
-    def _default_align_axis(self, angle_deg: float) -> tuple[list[float], list[float]]:
-        """p1/p2 (world) for a fresh alignment line: p1 at the origin
-        (0, 0), p2 in the direction `angle_deg` already represents, long
-        enough to be comfortably draggable regardless of project size (a
-        fixed screen-pixel radius, the old design, made no sense once
-        both ends live in world space -- see canvas.AlignAxisItem)."""
-        extent = self._top_canvas.world_extent()
-        length = max(1.0, min(extent) * 0.3) if extent else 5.0
-        dx, dy = align_handle_offset(angle_deg, length)
-        return [0.0, 0.0], [dx, -dy]
-
-    def _on_align_axis_moved(self, _p1: list[float], _p2: list[float]):
-        angle_deg = self._top_canvas.align_axis_angle()
+    def _on_align_handle_moved(self, angle_deg: float):
         delta = angle_deg - self._align_start_angle
         self._top_canvas.set_preview_rotation(delta)
 
@@ -3784,7 +3767,7 @@ class MainWindow(QMainWindow):
         # decide that themselves (_cancel_align_mode resets it immediately,
         # _commit_align leaves it rotated as a stand-in until the fresh
         # render lands, see its comment below).
-        self._top_canvas.hide_align_axis()
+        self._top_canvas.hide_align_handle()
         self._align_reset_btn.setVisible(False)
         self._align_apply_btn.setVisible(False)
         self._align_act.setText("Align to Building Axes…")
@@ -3795,13 +3778,13 @@ class MainWindow(QMainWindow):
         self._status.showMessage("Alignment cancelled.", 3000)
 
     def _apply_align(self):
-        angle = self._top_canvas.align_axis_angle()
+        angle = self._top_canvas.align_handle_angle()
         if angle is None:
             return
         self._commit_align(angle)
 
     def _reset_align(self):
-        if not self._top_canvas.align_axis_active():
+        if not self._top_canvas.align_handle_active():
             return
         self._commit_align(0.0, reset=True)
 

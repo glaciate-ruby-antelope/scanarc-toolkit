@@ -585,7 +585,7 @@ def test_edit_during_live_foreground_run_still_enqueues(win, monkeypatch):
 
 
 # ── "Align to Building Axes" wiring ──────────────────────────────────────────
-# Exercises the actual Qt wiring (_toggle_align_mode -> the line -> Reset/
+# Exercises the actual Qt wiring (_toggle_align_mode -> the handle -> Reset/
 # Align/_commit_align), not just the pure geometry.align_handle_angle_deg/
 # align_handle_offset math or the _apply_transform sign identity (see
 # tests/test_geometry.py and tests/test_georeference_transform.py for
@@ -601,58 +601,50 @@ def _give_top_canvas_a_preview(win):
     win._top_canvas.set_image(img, WorldTransform(-5, 5, -5, 5, 100, 100))
 
 
-def _drag_align_axis_to(win, angle_deg):
-    """Simulate dragging the alignment line's p2 (triangle) handle until
-    the line points in `angle_deg`'s direction -- both the item's own
-    state and the live-rotation callback fire together, same as a real
-    mouse drag (see canvas.TriangleHandleItem.mouseMoveEvent)."""
-    p1, p2 = win._default_align_axis(angle_deg)
-    win._top_canvas.set_align_axis_geometry(p1, p2)
-    win._on_align_axis_moved(p1, p2)
-
-
 def test_align_action_requires_a_loaded_preview(win):
     win._toggle_align_mode()
-    assert not win._top_canvas.align_axis_active()
+    assert not win._top_canvas.align_handle_active()
     assert win._align_reset_btn.isHidden()
     assert win._align_apply_btn.isHidden()
 
 
-def test_toggle_align_mode_shows_axis_and_switches_tab(win):
+def test_toggle_align_mode_shows_handle_and_switches_tab(win):
     _give_top_canvas_a_preview(win)
     win._toggle_align_mode()
-    assert win._top_canvas.align_axis_active()
+    assert win._top_canvas.align_handle_active()
     assert win._tabs.currentWidget() is win._top_canvas
     assert not win._align_reset_btn.isHidden()
     assert not win._align_apply_btn.isHidden()
 
     # Triggering the action again while active CANCELS rather than applying.
     win._toggle_align_mode()
-    assert not win._top_canvas.align_axis_active()
+    assert not win._top_canvas.align_handle_active()
     assert win._align_reset_btn.isHidden()
     assert win._align_apply_btn.isHidden()
 
 
-def test_align_axis_starts_at_the_current_north_deg(win):
+def test_align_handle_starts_at_the_current_north_deg(win):
     win._state["project"]["north_deg"] = 22.0
     _give_top_canvas_a_preview(win)
     win._toggle_align_mode()
-    assert win._top_canvas.align_axis_angle() == pytest.approx(22.0)
-    p1, _p2 = win._top_canvas.align_axis_geometry()
-    assert p1 == pytest.approx([0.0, 0.0])   # p1 starts at the world origin
+    assert win._top_canvas.align_handle_angle() == pytest.approx(22.0)
 
 
 def test_apply_align_sets_north_deg_and_enqueues_existing_elements(win):
     _give_top_canvas_a_preview(win)
     win._bg_dirty.clear()
     win._toggle_align_mode()
-    _drag_align_axis_to(win, 30.0)
+    # Simulate a drag to 30 degrees: both the handle's own state and the
+    # live-rotation callback fire together, same as a real mouse drag (see
+    # canvas.AlignHandleItem.mouseMoveEvent).
+    win._top_canvas.set_align_handle_angle(30.0)
+    win._on_align_handle_moved(30.0)
 
     win._apply_align()
 
     assert win._state["project"]["north_deg"] == pytest.approx(30.0)
     assert "nord" in win._bg_dirty   # win's fixture facade -- see module top
-    assert not win._top_canvas.align_axis_active()
+    assert not win._top_canvas.align_handle_active()
     assert win._align_reset_btn.isHidden()
 
 
@@ -666,28 +658,30 @@ def test_reset_align_commits_north_deg_zero_and_exits_mode(win):
     _give_top_canvas_a_preview(win)
     win._bg_dirty.clear()
     win._toggle_align_mode()   # session starts at 10.0
-    _drag_align_axis_to(win, 80.0)
+    win._top_canvas.set_align_handle_angle(80.0)
+    win._on_align_handle_moved(80.0)
 
     win._reset_align()
 
     assert win._state["project"]["north_deg"] == pytest.approx(0.0)
     assert "nord" in win._bg_dirty
-    assert not win._top_canvas.align_axis_active()   # commits and exits, like Align
+    assert not win._top_canvas.align_handle_active()   # commits and exits, like Align
     assert win._align_reset_btn.isHidden()
 
 
-def test_drag_rotates_the_pixmap_live_and_reset_commits_to_zero(win):
-    """The redesign's whole point: the PIXMAP (not just the line's own
-    state) must visibly rotate on drag with no re-render, and Reset must
-    leave it at the fresh (unrotated, north_deg = 0) orientation -- a bug
-    here (e.g. only updating the line's state) would leave the preview
-    frozen while the line still moved."""
+def test_drag_rotates_the_pixmap_live_in_the_same_direction_and_reset_commits_to_zero(win):
+    """The redesign's whole point: the PIXMAP (not just the handle state)
+    must visibly rotate on drag, in the SAME on-screen direction the handle
+    itself sweeps (real user report on the previous, inverted sign), with
+    no re-render -- and Reset must leave it at the fresh (unrotated,
+    north_deg = 0) orientation."""
     win._state["project"]["north_deg"] = 10.0
     _give_top_canvas_a_preview(win)
     win._toggle_align_mode()   # session starts at 10.0
     assert win._top_canvas._bg_item.rotation() == pytest.approx(0.0)
 
-    _drag_align_axis_to(win, 80.0)
+    win._top_canvas.set_align_handle_angle(80.0)
+    win._on_align_handle_moved(80.0)
     assert win._top_canvas._bg_item.rotation() == pytest.approx(70.0)   # 80 - 10
 
     win._reset_align()
@@ -701,7 +695,8 @@ def test_apply_align_with_no_reload_pending_resets_the_pixmap_rotation(win):
     "no fresh render is coming" branch)."""
     _give_top_canvas_a_preview(win)
     win._toggle_align_mode()
-    _drag_align_axis_to(win, 30.0)
+    win._top_canvas.set_align_handle_angle(30.0)
+    win._on_align_handle_moved(30.0)
     assert win._top_canvas._bg_item.rotation() == pytest.approx(30.0)
 
     win._apply_align()

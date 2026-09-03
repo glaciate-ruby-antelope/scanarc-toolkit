@@ -131,12 +131,16 @@ def test_handle_pointing_up_on_screen_is_angle_zero():
     assert align_handle_angle_deg(0.0, -50.0) == pytest.approx(0.0)
 
 
-def test_handle_pointing_right_on_screen_is_minus_90():
-    assert align_handle_angle_deg(50.0, 0.0) == pytest.approx(-90.0)
+def test_handle_pointing_right_on_screen_is_plus_90():
+    # A clockwise drag (12 o'clock -> 3 o'clock) increases angle_deg, so
+    # that the live preview's Qt setRotation(delta) (clockwise-positive)
+    # rotates the SAME on-screen direction the handle just swept -- real
+    # user report on the previous (inverted) sign.
+    assert align_handle_angle_deg(50.0, 0.0) == pytest.approx(90.0)
 
 
-def test_handle_pointing_left_on_screen_is_plus_90():
-    assert align_handle_angle_deg(-50.0, 0.0) == pytest.approx(90.0)
+def test_handle_pointing_left_on_screen_is_minus_90():
+    assert align_handle_angle_deg(-50.0, 0.0) == pytest.approx(-90.0)
 
 
 @pytest.mark.parametrize("angle_deg", [0.0, 30.0, -45.0, 90.0, 179.0, -179.0])

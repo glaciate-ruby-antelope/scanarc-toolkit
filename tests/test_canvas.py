@@ -10,18 +10,18 @@ import pytest
 pytest.importorskip("PyQt6")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import Qt        # noqa: E402
 from PyQt6.QtWidgets import (      # noqa: E402
     QApplication, QGraphicsItem, QGraphicsRectItem,
 )
 
+from PyQt6.QtCore import QPointF   # noqa: E402
+
 from cloud2section.canvas import (        # noqa: E402
-    AlignAxisItem, DirectionTriangle, FacadeItem, HandleItem,
-    OriginCrossItem, PlanBandItem, PlanRegionItem, TriangleHandleItem,
-    WorldTransform,
+    AlignHandleItem, DirectionTriangle, FacadeItem, HandleItem, PlanBandItem,
+    PlanRegionItem, WorldTransform,
 )
 from cloud2section.geometry import (       # noqa: E402
-    align_handle_angle_deg, rotated_rect_center_half_extents,
+    align_handle_offset, rotated_rect_center_half_extents,
 )
 
 
@@ -208,87 +208,88 @@ def test_plan_region_world_x_range_uses_rotated_aabb(app):
     assert x_max == pytest.approx(1.4142135, abs=1e-4)
 
 
-# ── AlignAxisItem / OriginCrossItem (Align to Building Axes line) ─────────────
+# ── AlignHandleItem (Align to Building Axes drag handle) ──────────────────────
 #
 # The GUI test suite (test_gui_window.py) exercises the state machine
-# (_toggle_align_mode/_on_align_axis_moved/_reset_align/_apply_align/
-# _commit_align) by calling set_align_axis_geometry/align_axis_angle
-# directly, bypassing real Qt mouse-event dispatch entirely -- same as
-# PlanRegionItem's rotate handle and FacadeItem's own p1/p2 handles
-# (see their _move_rotate/_move_p1 tests above), whose actual
-# QGraphicsItem.ItemIsMovable dragging is trusted rather than unit-tested
-# at the Qt-event level (a real fake QGraphicsSceneMouseEvent can't be
-# constructed from Python -- PyQt refuses to instantiate/subclass it).
-# These tests cover the callback/geometry seam instead: _move_p1/_move_p2
-# update world state and fire on_move, and angle() reads back the
-# direction correctly regardless of where the line sits.
+# (_toggle_align_mode/_on_align_handle_moved/_reset_align/_apply_align) by
+# calling set_align_handle_angle/align_handle_angle directly, bypassing this
+# item's own mouse handling entirely -- a real hit-test bug here (the handle
+# not registering clicks, or registering them somewhere other than where it's
+# drawn) would ship silently despite that suite being green. These tests
+# cover that seam instead: _hit_handle's geometry, and mousePress/Move/
+# Release wired end-to-end through a minimal fake event (no real QGraphicsScene
+# needed -- same "call the handler directly" style used for PlanRegionItem's
+# _move_rotate above).
 
-def test_origin_cross_ignores_view_transformations_and_is_not_interactive(app):
-    item = OriginCrossItem()
-    assert item.flags() & IGNORES
-    assert item.acceptedMouseButtons() == Qt.MouseButton.NoButton
-    assert not (item.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsMovable)
+class _FakeMouseEvent:
+    """Minimal stand-in for QGraphicsSceneMouseEvent -- only what
+    AlignHandleItem's handlers read (.pos()) or call (.accept()/.ignore())."""
 
+    def __init__(self, x: float, y: float):
+        self._pos = QPointF(x, y)
+        self.accepted = None
 
-def test_triangle_handle_ignores_view_transformations(app):
-    parent = QGraphicsRectItem()
-    handle = TriangleHandleItem(parent, lambda x, y: None)
-    assert handle.flags() & IGNORES
-    assert handle.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+    def pos(self) -> QPointF:
+        return self._pos
 
+    def accept(self):
+        self.accepted = True
 
-def test_align_axis_default_geometry_round_trips_through_angle(app):
-    # p1 at the origin, p2 straight "up" (world +Y) -- angle_deg == 0, the
-    # same "no rotation needed" convention align_handle_angle_deg defines.
-    item = AlignAxisItem([0.0, 0.0], [0.0, 5.0], _tf(), on_move=lambda p1, p2: None)
-    assert item.angle() == pytest.approx(0.0)
+    def ignore(self):
+        self.accepted = False
 
 
-@pytest.mark.parametrize("p2,expected_deg", [
-    ([0.0, 5.0], 0.0),      # world +Y ("up") -> angle 0
-    ([5.0, 0.0], -90.0),    # world +X ("right") -> angle -90
-    ([-5.0, 0.0], 90.0),    # world -X ("left") -> angle 90
-])
-def test_align_axis_angle_matches_world_direction_convention(app, p2, expected_deg):
-    item = AlignAxisItem([0.0, 0.0], p2, _tf(), on_move=lambda p1, p2: None)
-    assert item.angle() == pytest.approx(expected_deg)
+def test_align_handle_hit_test_covers_the_handle_not_the_cross(app):
+    item = AlignHandleItem(on_move=lambda a: None)
+    item.set_angle(0.0)   # handle points straight up, local (0, -RADIUS)
+    hx, hy = align_handle_offset(0.0, item._RADIUS)
+
+    assert item._hit_handle(QPointF(hx, hy)) is True
+    assert item._hit_handle(QPointF(0.0, 0.0)) is False          # the cross itself
+    assert item._hit_handle(QPointF(hx, hy * 0.5)) is False      # midway down the line
 
 
-def test_align_axis_angle_depends_only_on_direction_not_position(app):
-    # Both ends dragged far from the origin, same direction as the default
-    # -- the angle fed to north_deg must be unchanged (the actual rotation
-    # always pivots about the true world origin, see the class docstring).
-    item = AlignAxisItem([100.0, 40.0], [100.0, 45.0], _tf(), on_move=lambda p1, p2: None)
-    assert item.angle() == pytest.approx(0.0)
-
-
-def test_align_axis_move_p1_and_p2_update_world_points_and_call_on_move(app):
+def test_align_handle_drag_updates_angle_and_calls_on_move(app):
     moved = []
-    item = AlignAxisItem([0.0, 0.0], [0.0, 5.0], _tf(),
-                          on_move=lambda p1, p2: moved.append((list(p1), list(p2))))
+    item = AlignHandleItem(on_move=lambda a: moved.append(a))
+    item.set_angle(0.0)
+    hx, hy = align_handle_offset(0.0, item._RADIUS)
 
-    # Drag p1 (the round handle) to scene (200, 200) -- world (10, 10).
-    item._move_p1(200.0, 200.0)
-    assert item.geometry()[0] == pytest.approx([10.0, 10.0])
-    assert moved[-1][0] == pytest.approx([10.0, 10.0])
+    press = _FakeMouseEvent(hx, hy)
+    item.mousePressEvent(press)
+    assert press.accepted is True
+    assert item._dragging is True
 
-    # Drag p2 (the triangle handle) to scene (300, 100) -- world (15, 15).
-    item._move_p2(300.0, 100.0)
-    assert item.geometry()[1] == pytest.approx([15.0, 15.0])
-    assert moved[-1][1] == pytest.approx([15.0, 15.0])
+    # Drag the handle out to local (RADIUS, 0) -- due "right" on screen
+    # (a clockwise sweep from straight up), which align_handle_angle_deg
+    # now defines as +90 degrees -- so the live preview (Qt's clockwise-
+    # positive setRotation(delta)) rotates the SAME direction the handle
+    # just swept, rather than the opposite one (real user report).
+    move = _FakeMouseEvent(item._RADIUS, 0.0)
+    item.mouseMoveEvent(move)
+    assert move.accepted is True
+    assert item.angle() == pytest.approx(90.0)
+    assert moved == [pytest.approx(90.0)]
+
+    release = _FakeMouseEvent(item._RADIUS, 0.0)
+    item.mouseReleaseEvent(release)
+    assert item._dragging is False
 
 
-def test_align_axis_set_geometry_is_an_external_update_not_a_drag(app):
-    item = AlignAxisItem([0.0, 0.0], [0.0, 5.0], _tf(), on_move=lambda p1, p2: None)
-    item.set_geometry([1.0, 1.0], [5.0, 1.0])
-    assert item.geometry() == ([1.0, 1.0], [5.0, 1.0])
-    assert item.angle() == pytest.approx(-90.0)
+def test_align_handle_press_off_handle_is_ignored_and_does_not_drag(app):
+    moved = []
+    item = AlignHandleItem(on_move=lambda a: moved.append(a))
+    item.set_angle(0.0)
 
+    press = _FakeMouseEvent(0.0, 0.0)   # dead center, on the cross
+    item.mousePressEvent(press)
+    assert press.accepted is False
+    assert item._dragging is False
 
-def test_align_axis_angle_matches_align_handle_angle_deg_with_y_flip(app):
-    """Pins the exact conversion AlignAxisItem.angle() relies on (see its
-    docstring): world (dx, dy) maps to the same value
-    align_handle_angle_deg gives for screen (dx, -dy)."""
-    for dx, dy in [(3.0, 4.0), (-2.0, 5.0), (7.0, -1.0)]:
-        item = AlignAxisItem([0.0, 0.0], [dx, dy], _tf(), on_move=lambda p1, p2: None)
-        assert item.angle() == pytest.approx(align_handle_angle_deg(dx, -dy))
+    # A move with no prior successful press must be a no-op (real Qt would
+    # never deliver it either, since the press wasn't accepted).
+    move = _FakeMouseEvent(item._RADIUS, 0.0)
+    item.mouseMoveEvent(move)
+    assert move.accepted is False
+    assert moved == []
+    assert item.angle() == pytest.approx(0.0)

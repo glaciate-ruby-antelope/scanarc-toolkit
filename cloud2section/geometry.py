@@ -147,35 +147,46 @@ def rotated_rect_aabb(
     return min(xs), min(ys), max(xs), max(ys)
 
 
-# ── "Align to Building Axes" handle (GUI-only: AlignAxisItem in canvas.py) ────
+# ── "Align to Building Axes" handle (GUI-only: AlignHandleItem in canvas.py) ──
 #
-# Originally written for a handle at local zero (0, 0) in the top canvas's
-# zoom-invariant screen-pixel space (+x right, +y DOWN -- Qt/scene
-# convention, not world's +y-up), a fixed `radius` px from a cross -- these
-# two functions' screen-space contract is kept exactly as-is even though
-# AlignAxisItem itself has since moved to a two-endpoint line in WORLD
-# space (see its docstring in canvas.py): a world-space (dx, dy) shares the
-# same math with one extra y-negation up front (world y isn't flipped the
-# way scene y is), so AlignAxisItem.angle() reuses this pair unchanged
-# rather than duplicating the trig with world-space signs. It visually
-# points "up" (screen -y, or
-# world +y once that extra flip is undone) when angle_deg == 0 -- the same
-# "no rotation needed" default a compass-style tool intuitively suggests --
-# while the underlying angle_deg value uses the SAME degrees-CCW-from-
-# world-+X convention as facade_alpha_degrees/north_deg, so a value read
-# off the line can be written to `north_deg` directly with no extra sign
-# juggling: see gui.MainWindow._apply_align, which starts the line at the
-# CURRENT north_deg (not 0) precisely so the value it reads back already
-# composes correctly with any prior alignment.
+# The handle lives at local zero (0, 0) in the top canvas's zoom-invariant
+# screen-pixel space (+x right, +y DOWN -- Qt/scene convention, not world's
+# +y-up), a fixed `radius` px from the cross. It visually points "up"
+# (screen -y) when angle_deg == 0 -- the same "no rotation needed" default
+# a compass-style tool intuitively suggests -- while the underlying
+# angle_deg value uses the SAME degrees-CCW-from-world-+X convention as
+# facade_alpha_degrees/north_deg, so a value read off the handle can be
+# written to `north_deg` directly with no extra sign juggling: see
+# gui.MainWindow._apply_align, which starts the handle at the CURRENT
+# north_deg (not 0) precisely so the value it reads back already composes
+# correctly with any prior alignment.
+#
+# The dx sign here (+local_dx, not -local_dx) is deliberate: it's what
+# makes angle_deg increase for a CLOCKWISE drag of the handle around the
+# cross, which in turn makes canvas.TopViewCanvas.set_preview_rotation's
+# Qt setRotation(delta) (clockwise-positive) rotate the live preview in
+# the SAME on-screen direction the handle itself just swept -- a real user
+# report on the previous sign, where dragging the handle one way visibly
+# spun the preview the other way, as if the two were geared rather than
+# rigidly attached. This is purely about which screen direction a given
+# angle_deg DRAWS the handle at; it has no bearing on how `north_deg` is
+# consumed downstream (project.resolve_world_transform, freecad_macro,
+# ifc_export) -- those only ever see the final angle_deg NUMBER the user
+# settled on by eye, watching the live-rotating preview
+# (canvas.TopViewCanvas.set_preview_rotation is proven correct against the
+# real render pipeline independently of this sign -- see
+# tests/test_georeference_transform.py's TestAlignHandleSignIdentity,
+# which pins THAT relationship directly against cli._apply_transform and
+# never calls into align_handle_angle_deg/align_handle_offset at all).
 
 def align_handle_angle_deg(local_dx: float, local_dy: float) -> float:
     """The angle_deg for a drag handle at local pixel offset (dx, dy) from
     the cross. Inverse of align_handle_offset."""
-    return math.degrees(math.atan2(-local_dx, -local_dy))
+    return math.degrees(math.atan2(local_dx, -local_dy))
 
 
 def align_handle_offset(angle_deg: float, radius: float) -> tuple[float, float]:
     """The local pixel offset (dx, dy) for the drag handle at `angle_deg`,
     `radius` px from the cross. Inverse of align_handle_angle_deg."""
     rad = math.radians(angle_deg)
-    return (-radius * math.sin(rad), -radius * math.cos(rad))
+    return (radius * math.sin(rad), -radius * math.cos(rad))
