@@ -138,6 +138,11 @@ n_voxel_layers = 64
 # north_deg's rotation is baked into the cloud in BOTH cases, whenever set.
 # `cloud2section run`/`probe` refuse to render a georeferenced cloud with no
 # origin_e/origin_n set, rather than silently corrupt every render.
+# For a POSED e57 scan (essentially every real Cyclone Register 360 export)
+# `_cloud_bbox` runs the header's declared bounds through the scan's own
+# pose before this decision -- a posed scan's cartesianBounds is declared
+# in its LOCAL sensor frame, not the global one, and trusting it as-is used
+# to make a real LV95 "geo" export look local-scale (see @docs/print-pages.md#georeference).
 
 # One or more aligned clouds. Every render uses ALL clouds merged unless it names
 # a subset with `clouds = [...]`. Legacy single `las_file = "cloud/scan.e57"` under
@@ -316,7 +321,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.50.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.51.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

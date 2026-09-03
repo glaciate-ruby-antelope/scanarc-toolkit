@@ -162,6 +162,102 @@ class TestCloudBbox:
         assert bbox is not None
         assert is_georeferenced(bbox) is True
 
+    def test_e57_posed_scan_uses_global_not_local_cartesian_bounds(self, tmp_path):
+        """Regression test for a real reported bug (a genuine Cyclone
+        Register 360 CH1903+/LV95 "geo" export, confirmed against the actual
+        file): a POSED e57 scan's declared cartesianBounds is in the scan's
+        own LOCAL sensor frame -- BEFORE header.rotation/translation are
+        applied -- exactly like cartesianX/Y/Z themselves. A scan posed into
+        LV95 (a real ~2.68e6/1.25e6 m translation) has a pre-pose local bbox
+        of only a few dozen metres, which used to make an LV95-scale cloud
+        look local-scale and silently skip the origin translation while
+        STILL applying north_deg's rotation to the still-raw LV95-magnitude
+        points -- corrupting the float32 preview/render (see
+        _apply_transform's precision note). _cloud_bbox must run the
+        declared bounds' 8 corners through the same to_global every actual
+        point read goes through, not trust the raw header numbers.
+
+        write_scan_raw's own default behaviour already applies to_global
+        when writing cartesianBounds (unlike the real-world files that
+        exposed this bug) -- passing an explicit `scan_header` with
+        un-transformed xMinimum/etc. reproduces the LOCAL-bounds file shape
+        actually seen in practice."""
+        from types import SimpleNamespace
+        from cloud2section.cli import _cloud_bbox
+        import pye57
+
+        n = 20
+        x = np.linspace(-30.0, 30.0, n)
+        y = np.linspace(-20.0, 20.0, n)
+        z = np.zeros(n)
+        rotation = np.array([1.0, 0.0, 0.0, 0.0])   # identity quaternion
+        translation = np.array([2_683_400.0, 1_247_800.0, 450.0])
+        local_bounds = SimpleNamespace(
+            xMinimum=-30.0, xMaximum=30.0,
+            yMinimum=-20.0, yMaximum=20.0,
+            zMinimum=-2.0, zMaximum=5.0,
+        )
+        path = tmp_path / "posed_geo.e57"
+        e57 = pye57.E57(str(path), mode="w")
+        e57.write_scan_raw(
+            {"cartesianX": x, "cartesianY": y, "cartesianZ": z},
+            rotation=rotation, translation=translation, scan_header=local_bounds,
+        )
+        e57.close()
+
+        bbox = _cloud_bbox(path)
+        assert bbox is not None
+        x_min, y_min, x_max, y_max = bbox
+        # Must be the GLOBAL (post-pose) bbox, not the local -30..30/-20..20
+        # one declared in the header.
+        assert x_min == pytest.approx(2_683_370.0, abs=1.0)
+        assert x_max == pytest.approx(2_683_430.0, abs=1.0)
+        assert y_min == pytest.approx(1_247_780.0, abs=1.0)
+        assert y_max == pytest.approx(1_247_820.0, abs=1.0)
+        assert is_georeferenced(bbox) is True
+
+    def test_e57_posed_scan_with_rotation_widens_bbox_correctly(self, tmp_path):
+        """A pure translation (the test above) can't distinguish "transform
+        the 8 corners through to_global" from a broken shortcut that just
+        ADDS translation to the untouched local bbox -- both give the same
+        answer when the pose has no rotation. A 90-degree pose rotation
+        about Z swaps the local bbox's X/Y extents onto the global frame's
+        Y/X (local X width 60 -> global Y width 60, local Y width 40 ->
+        global X width 40), which only the real corner transform gets
+        right; a translate-only shortcut would keep the pre-rotation 60x40
+        shape and just be wrong. Expected numbers below are cross-checked
+        directly against pye57.E57.to_global, independent of _cloud_bbox."""
+        from types import SimpleNamespace
+        from cloud2section.cli import _cloud_bbox
+        import pye57
+        import math
+
+        n = 20
+        x = np.linspace(-30.0, 30.0, n)
+        y = np.linspace(-20.0, 20.0, n)
+        z = np.zeros(n)
+        theta = math.radians(90.0)
+        rotation = np.array([math.cos(theta / 2), 0.0, 0.0, math.sin(theta / 2)])
+        translation = np.array([1000.0, 2000.0, 0.0])
+        local_bounds = SimpleNamespace(
+            xMinimum=-30.0, xMaximum=30.0,
+            yMinimum=-20.0, yMaximum=20.0,
+            zMinimum=-2.0, zMaximum=5.0,
+        )
+        path = tmp_path / "posed_rotated.e57"
+        e57 = pye57.E57(str(path), mode="w")
+        e57.write_scan_raw(
+            {"cartesianX": x, "cartesianY": y, "cartesianZ": z},
+            rotation=rotation, translation=translation, scan_header=local_bounds,
+        )
+        e57.close()
+
+        bbox = _cloud_bbox(path)
+        assert bbox is not None
+        x_min, y_min, x_max, y_max = bbox
+        assert (x_min, x_max) == pytest.approx((980.0, 1020.0), abs=1.0)
+        assert (y_min, y_max) == pytest.approx((1970.0, 2030.0), abs=1.0)
+
 
 class TestMergeCloudBboxes:
     """Regression test for a real reported bug: a multi-cloud project where

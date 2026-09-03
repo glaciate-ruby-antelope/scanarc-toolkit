@@ -335,6 +335,20 @@ as they always were: zero effect on geometry or on `z_bottom`/`z_top`.
 georeferenced cloud with no `origin_e`/`origin_n` set, rather than silently
 render float32-corrupted garbage.
 
+**`_cloud_bbox`'s E57 path must undo the scan's pose before deciding**: a
+POSED e57 scan's declared `cartesianBounds` is in the scan's own LOCAL
+sensor frame — before `header.rotation`/`translation` are applied — exactly
+like `cartesianX`/`Y`/`Z` themselves. A real Cyclone Register 360 "geo"
+export poses each scan into LV95 via a real ~2.68e6/1.25e6 m translation,
+so its pre-pose local bbox is only a few dozen metres wide — trusting the
+raw header numbers made an LV95-scale cloud look local-scale, silently
+skipping the origin translation while `north_deg`'s rotation (see below)
+still applied to the still-raw LV95-magnitude points, corrupting the
+float32 preview/render (a real reported bug — confirmed against an actual
+Cyclone "geo unstructured" export). `_cloud_bbox` now runs the declared
+bounds' 8 corners through the same `pye57.E57.to_global` every actual point
+read already goes through, rather than trusting `cartesianBounds` as-is.
+
 **`north_deg` is GUI-derived, never hand-typed**: incoming clouds are
 north-aligned on import, so the GUI's "Align to Building Axes…" tool
 (Process menu / `MainWindow._toggle_align_mode`) both (a) rotates the raw

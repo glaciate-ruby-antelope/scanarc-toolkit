@@ -397,12 +397,50 @@ def _cloud_bbox(path: Path) -> tuple[float, float, float, float] | None:
                         b = header.cartesianBounds
                         bx0, bx1 = b["xMinimum"].value(), b["xMaximum"].value()
                         by0, by1 = b["yMinimum"].value(), b["yMaximum"].value()
+                        bz0, bz1 = b["zMinimum"].value(), b["zMaximum"].value()
+                        if header.has_pose():
+                            # cartesianBounds is declared in the scan's OWN
+                            # local sensor frame, BEFORE its pose (rotation +
+                            # translation) is applied -- exactly like
+                            # cartesianX/Y/Z themselves (see
+                            # _iter_e57_scan_chunks' to_global call, which
+                            # every actual point read goes through). A real
+                            # station scan's pose translation is usually tens
+                            # of metres, so trusting the header's bounds
+                            # as-is was accidentally close enough -- but a
+                            # scan POSED INTO CH1903+/LV95 (a real ~2.8e6/
+                            # 1.1e6 m translation, e.g. a Cyclone Register 360
+                            # "geo" export) has a pre-pose local bbox of just
+                            # a few dozen metres, making an LV95-scale cloud
+                            # look like a local-scale one and silently
+                            # skipping the origin translation entirely (real
+                            # bug: rotation-only got applied to still-raw
+                            # LV95-magnitude coordinates, corrupting the
+                            # float32 preview/render -- see
+                            # _apply_transform's precision note). Transform
+                            # the 8 bbox corners through the same to_global
+                            # every point goes through instead of trusting
+                            # the raw header numbers.
+                            corners = np.array(
+                                [[x, y, z]
+                                 for x in (bx0, bx1)
+                                 for y in (by0, by1)
+                                 for z in (bz0, bz1)],
+                                dtype=np.float64,
+                            )
+                            corners = pye57.E57.to_global(
+                                corners, header.rotation, header.translation)
+                            bx0, bx1 = float(corners[:, 0].min()), float(corners[:, 0].max())
+                            by0, by1 = float(corners[:, 1].min()), float(corners[:, 1].max())
                     except Exception:
-                        # Header doesn't declare cartesianBounds -- sample
-                        # the first chunk instead. LV95-vs-local is a
-                        # million-metre-scale distinction, so an
-                        # approximate bbox from one chunk is plenty for
-                        # this binary decision.
+                        # Header doesn't declare cartesianBounds (or a field
+                        # of it, e.g. missing Z, raised above) -- sample the
+                        # first chunk instead, which is correct by
+                        # construction (it goes through the exact same
+                        # to_global as every other point read). LV95-vs-local
+                        # is a million-metre-scale distinction, so an
+                        # approximate bbox from one chunk is plenty for this
+                        # binary decision.
                         try:
                             xyz, _rgb = next(_iter_e57_scan_chunks(
                                 e57, i, colors=False, chunk_pts=200_000,

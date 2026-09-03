@@ -225,7 +225,9 @@ class AlignHandleItem(QGraphicsItem):
     canvas's WorldTransform (e.g. on a fresh preview load) the same way
     every other item here does."""
 
-    _RADIUS = 70       # px, cross-to-handle distance
+    _RADIUS = 280       # px, cross-to-handle distance -- longer lever arm
+                         # means more screen-pixels of drag per degree of
+                         # rotation, for finer control (real user request)
     _HANDLE_R = 7       # px, draggable circle radius
     _CROSS_R = 9        # px, cross arm half-length
     _GRAB_R = 14        # px, generous hit-test radius around the handle
