@@ -1743,12 +1743,11 @@ def generate_surface_streaming(
     pass 2 flushes (dilates + merges into the final result) as soon as the
     id changes, instead of keeping every group's buffer alive until the
     end. This is load-bearing for memory, not just an implementation
-    detail: a scan-group project's "Render from" panel writes a
-    `cloud_point_sizes` override for every member of a group at once (see
-    `gui.CloudRow`'s docstring), so naively keeping one resident buffer
-    pair per distinct id could mean ~300 buffer pairs (tens of GB) for a
-    ~300-station project on one point-size nudge -- the same OOM class this
-    whole streaming effort exists to prevent. A non-contiguous id (the same
+    detail: a project with many `[[clouds]]` entries and per-cloud
+    `cloud_point_sizes` overrides (see `gui.CloudRow`'s docstring) could
+    naively keep one resident buffer pair per distinct id -- tens of GB for
+    a project with dozens of clouds -- the same OOM class this whole
+    streaming effort exists to prevent. A non-contiguous id (the same
     id reappearing after another id was seen) raises `ValueError` rather
     than silently producing wrong output.
 
@@ -1840,11 +1839,11 @@ def generate_surface_streaming(
     # can flush (dilate + merge into the final pix_depth/pix_rgb) as soon as
     # `unit_cloud_id` changes, instead of keeping every group's buffer
     # resident until the end. Getting this wrong is a real OOM regression in
-    # the feature meant to prevent one: a scan-group project's "Render from"
-    # panel writes a `cloud_point_sizes` override for every member of a
-    # group at once (see gui.py's CloudRow docstring), so a ~300-station
-    # project could otherwise hold ~300 resident buffer pairs (tens of GB)
-    # for one point-size nudge. Peak here is 2 buffer pairs (the current
+    # the feature meant to prevent one: a project with many `[[clouds]]`
+    # entries and per-cloud `cloud_point_sizes` overrides (see gui.py's
+    # CloudRow docstring) could otherwise hold one resident buffer pair per
+    # cloud (tens of GB for a project with dozens of clouds) for one
+    # point-size nudge. Peak here is 2 buffer pairs (the current
     # group's raw accumulator + the running final result), same as
     # `generate_surface`'s own per-cloud loop.
     grouped = point_size == 1 and bool(point_size_overrides)

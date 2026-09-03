@@ -153,16 +153,9 @@ override and wins uniformly, bypassing the per-cloud table. No GUI control
 for `point_size` itself; GUI's "Render from" group (`_CloudRenderRow`) has
 a spin box per row that writes `cloud_point_sizes` (only values >1 stored).
 
-**"Render from" rows are per scan GROUP, not per individual cloud**
-(`_render_from_rows`): a `[[cloud_groups]]` member collapses into ONE row
-labelled with just the group's name — its checkbox/point-size control
-applies to every member cloud in that group at once (writing the same
-`cloud_point_sizes` value for all of them), so resizing a ~300-station
-group is one click instead of one per scan. An ungrouped cloud still gets
-its own row. A group's displayed size is its first member's stored value
-(or the default); editing it overwrites every member uniformly — a
-pre-existing per-member divergence (e.g. a hand-edited TOML) collapses to
-one value the moment the control is touched, an accepted simplification.
+**"Render from" has one row per individual cloud** (`_render_from_rows`) —
+each row's checkbox/point-size control writes `cloud_point_sizes` for just
+that one cloud.
 
 ## Ink/paper: transparent + dark-background PNGs
 

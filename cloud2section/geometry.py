@@ -86,6 +86,34 @@ def facade_alpha_degrees(u_hat: np.ndarray) -> float:
     return math.degrees(math.atan2(float(u_hat[1]), float(u_hat[0])))
 
 
+def alignment_angle_deg(p1_xy: list[float], p2_xy: list[float]) -> float:
+    """The new `north_deg` value for a "Align to building axes" pick: 2 XY
+    points picked on a facade edge, taken in the RAW, untransformed (pre-
+    rotation) local frame -- i.e. the frame where a georeferenced cloud's
+    own +Y still points true north, since only translation (not rotation)
+    has been applied there so far.
+
+    Just the picked edge's angle from world +X (`facade_alpha_degrees`,
+    same convention as PlanRegionDef.angle_deg). No extra sign flip is
+    needed: rotating the whole cloud CCW by `rho = -angle` about the origin
+    makes the picked edge parallel to local +X; a vector that pointed along
+    the OLD +Y (true north, since north_deg was 0 in the raw frame) is then
+    represented in the NEW (rotated) local coordinates as
+    R(rho) @ (0, 1) = (-sin(rho), cos(rho)) = (sin(angle), cos(angle)) --
+    which is exactly `ifc_export._georeference`'s existing
+    `TrueNorth = (sin(theta), cos(theta))` with theta = angle, and matches
+    `freecad_macro._north_symbol`'s existing `-north_deg` CCW arrow
+    rotation. So the new `north_deg` is simply `angle` itself -- do not
+    negate or otherwise adjust it, and do not normalise it into [0, 90) (a
+    real building can sit anywhere in [0, 360); an "orthogonal" pick is a
+    line, not a single quadrant, but the SIGNED angle from +X, taken
+    consistently, is what keeps the printed north arrow pointing the right
+    way -- see the project.resolve_world_transform / geometry pinning test.
+    """
+    u_hat = define_vertical_plane(p1_xy, p2_xy)[1]
+    return facade_alpha_degrees(u_hat)
+
+
 # ── Rotated-rectangle helpers (GUI-only: PlanRegionItem in canvas.py) ─────────
 #
 # A plan region rectangle is stored as two diagonally opposite corners

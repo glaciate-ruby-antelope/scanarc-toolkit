@@ -85,7 +85,10 @@ into main state, Cancel (or any other close) discards. Tabs: **Project**,
 by/date/type/scale/paper size), **Settings** (Cell size, transparent/dark
 background PNG, Create tiles for PNG — see @xray-algorithm.md and
 @exports.md; `_on_save` enqueues background re-render only when
-cell_size/transparent/dark actually changed, `tile_big_png` never does).
+cell_size/transparent/dark/origin_e/origin_n/origin_elevation/north_deg
+actually changed — an origin/rotation change also re-renders the top/side
+preview and, if any facade/section/plan already exists, warns that those
+picks are now stale (see "Georeference" below) — `tile_big_png` never does).
 
 **Smart paste on Site tab**: E/N/elevation `QLineEdit`s have no Qt
 validator — `_on_origin_changed` parses via `_parse_lv95_coords`/
@@ -314,14 +317,47 @@ Four optional `[project]` fields: `origin_e`/`origin_n` (CH1903+/LV95, m),
 `origin_elevation` (m ü. M.), `north_deg` (azimuth of true north, degrees
 **CLOCKWISE from project +Y** — careful: FreeCAD rotations and IFC
 conventions are CCW; every consumer derives its own sign from this
-definition). Recommended way to obtain `north_deg`: read a facade's
-project-coordinate azimuth, compare to its true azimuth on
-map.geo.admin.ch. **Stored only, never printed as text** on the title
-block.
+definition). **Never printed as text** on the title block.
 
-GUI: `ProjectSettingsDialog`'s Site tab — E/N/elevation blank-able
-`QLineEdit`s (blank = unset = key omitted), North a 0–360° spin box (only
-written when non-zero). See "Smart paste" above.
+**Auto-detected georeferenced vs. not** (`project.is_georeferenced`,
+`cli._project_bbox`/`_cloud_bbox`): a project's raw cloud bounding box NOT
+containing the origin (LV95 magnitudes are always in the millions, so this
+is unambiguous — no manual toggle needed) means the cloud is a real
+CH1903+/LV95 export. Only then do `origin_e`/`origin_n`/`origin_elevation`
+become an actual **translation applied to the raw cloud at load time**
+(`cli._apply_transform`, in float64, before any float32 downcast — at LV95
+magnitude float32 resolution is ~0.25 m, worse than the 5 mm default
+`cell_size`, so this must happen before the point ever reaches
+`projection.py`). A door-threshold-origin cloud (bbox contains the origin —
+the classic project) keeps these three fields **pure annotation**, exactly
+as they always were: zero effect on geometry or on `z_bottom`/`z_top`.
+`cli.run()`/`probe()` refuse to render (`click.ClickException`) a
+georeferenced cloud with no `origin_e`/`origin_n` set, rather than silently
+render float32-corrupted garbage.
+
+**`north_deg` is GUI-derived, never hand-typed**: incoming clouds are
+north-aligned on import, so the GUI's "Align to Building Axes…" pick (Process
+menu / `MainWindow._on_orientation_drawn`, 2 points along a facade edge in
+the top view) both (a) rotates the raw cloud about local zero — for drafting
+convenience, so the building lands axis-parallel — and (b) sets `north_deg`
+to that same angle (`geometry.alignment_angle_deg`), since a georeferenced
+cloud's raw axes are already true-north-referenced before that rotation.
+This rotation is applied in **both** the georeferenced and not-georeferenced
+case, independent of whether translation applies (`project.
+resolve_world_transform`). The `ProjectSettingsDialog` Site tab has no
+"North" widget any more — only blank-able `QLineEdit`s for E/N/elevation
+(blank = unset = key omitted; see "Smart paste" above). Changing origin_e/n/
+elevation, or re-running the alignment pick, after facades/sections/plans
+already exist is **warn-only**: the local frame changed, those points are
+now stale, and the GUI says so — it does not re-map them; re-pick by hand.
+
+Despite no longer being hand-typed, `north_deg`'s *meaning* to every
+consumer below is unchanged (still "azimuth of true north from project
++Y") — these all describe true north relative to whatever the model's local
++Y currently is, and never transform placed geometry themselves, so none of
+them needed a logic change for this: the geometry is already rotated
+upstream, in the point cloud, and the recomputed `north_deg` still correctly
+describes true north's angle from the (now rotated) local +Y.
 
 Consumers, all reading the same four fields:
 - **Macro**: `Site.Elevation` (mm), `Site.Declination` (deg), and — when

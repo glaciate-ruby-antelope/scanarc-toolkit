@@ -232,69 +232,6 @@ path = "a.xyz"
 """))
 
 
-# ── Cloud groups ────────────────────────────────────────────────────────────
-
-def test_cloud_group_roundtrip(tmp_path):
-    proj = load_project(_write(tmp_path, """
-[project]
-name = "x"
-
-[[cloud_groups]]
-name = "scans"
-
-[[clouds]]
-name = "a"
-path = "a.laz"
-group = "scans"
-
-[[clouds]]
-name = "b"
-path = "b.laz"
-group = "scans"
-
-[[clouds]]
-name = "c"
-path = "c.laz"
-"""))
-    assert [g.name for g in proj.cloud_groups] == ["scans"]
-    by_name = {c.name: c for c in proj.clouds}
-    assert by_name["a"].group == "scans"
-    assert by_name["b"].group == "scans"
-    assert by_name["c"].group is None
-
-
-def test_cloud_group_absent_gives_empty_list(tmp_path):
-    proj = load_project(_write(tmp_path, BASIC))
-    assert proj.cloud_groups == []
-
-
-def test_duplicate_cloud_group_names_raise(tmp_path):
-    with pytest.raises(ValueError, match="Duplicate cloud group names"):
-        load_project(_write(tmp_path, """
-[project]
-name = "x"
-[[cloud_groups]]
-name = "g"
-[[cloud_groups]]
-name = "g"
-[[clouds]]
-name = "a"
-path = "a.laz"
-"""))
-
-
-def test_unknown_cloud_group_reference_raises(tmp_path):
-    with pytest.raises(ValueError, match="unknown group"):
-        load_project(_write(tmp_path, """
-[project]
-name = "x"
-[[clouds]]
-name = "a"
-path = "a.laz"
-group = "nope"
-"""))
-
-
 def test_inverted_plan_z_raises(tmp_path):
     with pytest.raises(ValueError, match="z_bottom"):
         load_project(_write(tmp_path, """

@@ -43,6 +43,20 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.49.0" date="2026-09-03">
+      <description>
+        <p>Point clouds georeferenced in CH1903+/LV95 can now be brought in
+           directly: set a local zero for the project in Project settings →
+           Site, and the point cloud is translated to it automatically.
+           A new "Align to Building Axes…" tool (Process menu) lets you pick
+           two points along a facade to rotate the whole project so the
+           building lines up with the drawing axes — the true-north arrow on
+           plan pages and in FreeCAD/IFC exports is set from that pick, so
+           it no longer needs to be typed in by hand. Also removed the
+           "scan group" batch-import feature from the Clouds panel — bring
+           scans in as a single pre-merged .e57 or .las file instead.</p>
+      </description>
+    </release>
     <release version="0.48.0" date="2026-09-02">
       <description>
         <p>Fixed a crash when clicking a plan region's rectangle to select

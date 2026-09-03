@@ -1,6 +1,5 @@
-"""_CloudRenderRow (per-cloud/per-scan-group Render-from + point-size
-override), the xray/surface size-column visibility, the blank-free
-render-mode combo, and _render_from_rows' cloud->group collapsing
+"""_CloudRenderRow (per-cloud Render-from + point-size override), the
+xray/surface size-column visibility, and the blank-free render-mode combo
 (offscreen QApplication)."""
 
 import os
@@ -25,8 +24,8 @@ def app():
 
 
 def _ungrouped(*names) -> list[tuple[str, str, list[str]]]:
-    """(row_key, label, members) rows for a set of plain, ungrouped clouds --
-    the shape _render_from_rows produces when no [[cloud_groups]] exist."""
+    """(row_key, label, members) rows for a set of clouds -- the shape
+    _render_from_rows produces for every project."""
     return [(n, n, [n]) for n in names]
 
 
@@ -123,63 +122,16 @@ class TestCloudRenderRow:
         assert all(spin.isHidden() for _, spin, _m in row._rows.values())
 
 
-class TestScanGroupCollapsesToOneRow:
-    """A scan group with several members shows as ONE row (labelled with
-    just the group name) instead of one row per scan -- so its checkbox/
-    point-size applies to every member in one click (real user request:
-    resizing a ~300-station group one scan at a time was impractical)."""
-
-    def _state(self):
-        return {
-            "clouds": [
-                {"name": "s0.e57", "group": "station"},
-                {"name": "s1.e57", "group": "station"},
-                {"name": "s2.e57", "group": "station"},
-                {"name": "photo.e57", "group": None},
-            ],
-        }
-
-    def test_render_from_rows_collapses_group_members(self, app):
-        rows = _render_from_rows(self._state())
-        assert rows == [
-            ("station", "station", ["s0.e57", "s1.e57", "s2.e57"]),
-            ("photo.e57", "photo.e57", ["photo.e57"]),
+class TestRenderFromRows:
+    def test_one_row_per_cloud_in_project_order(self, app):
+        state = {"clouds": [{"name": "lidar"}, {"name": "photo"}]}
+        assert _render_from_rows(state) == [
+            ("lidar", "lidar", ["lidar"]),
+            ("photo", "photo", ["photo"]),
         ]
 
-    def test_single_cloud_group_still_shown_as_the_group(self, app):
-        state = {"clouds": [{"name": "s0.e57", "group": "station"}]}
-        assert _render_from_rows(state) == [("station", "station", ["s0.e57"])]
-
-    def test_group_row_toggle_excludes_every_member(self, app):
-        row = _CloudRenderRow(lambda: None)
-        row.set_clouds(_render_from_rows(self._state()))
-        cb, _spin, members = row._rows["station"]
-        assert members == ["s0.e57", "s1.e57", "s2.e57"]
-        cb.setChecked(False)
-        assert row.get_optional() == ["photo.e57"]
-
-    def test_group_row_size_applies_to_every_member(self, app):
-        row = _CloudRenderRow(lambda: None)
-        row.set_clouds(_render_from_rows(self._state()))
-        _cb, spin, _members = row._rows["station"]
-        spin.setValue(5)
-        assert row.get_point_sizes() == {"s0.e57": 5, "s1.e57": 5, "s2.e57": 5}
-
-    def test_group_row_load_uses_first_members_size(self, app):
-        row = _CloudRenderRow(lambda: None)
-        row.set_clouds(_render_from_rows(self._state()))
-        row.load(None, {"s0.e57": 4})   # only one member has a stored override
-        _cb, spin, _members = row._rows["station"]
-        assert spin.value() == 4
-
-    def test_group_row_checked_only_if_every_member_selected(self, app):
-        row = _CloudRenderRow(lambda: None)
-        row.set_clouds(_render_from_rows(self._state()))
-        # A hand-edited TOML that only lists some of the group's members --
-        # the row reads as "not fully included" rather than fully checked.
-        row.load(["s0.e57", "s1.e57", "photo.e57"])
-        cb, _spin, _members = row._rows["station"]
-        assert not cb.isChecked()
+    def test_no_clouds_gives_no_rows(self, app):
+        assert _render_from_rows({"clouds": []}) == []
 
 
 class TestRenderModeCombo:

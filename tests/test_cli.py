@@ -178,7 +178,7 @@ class TestRunNoMacro:
         (tmp_path / "fake.laz").touch()
         monkeypatch.setattr(
             cli, "_load_all_clouds",
-            lambda clouds: (np.zeros((1, 3)), None,
+            lambda clouds, **kwargs: (np.zeros((1, 3)), None,
                             np.zeros(1, dtype=np.uint8), {"fake.laz": 0}))
         monkeypatch.setattr(
             cli, "_run_vertical_job",
@@ -231,7 +231,7 @@ class TestRunSurvivesOneBadJob:
         (tmp_path / "fake.laz").touch()
         monkeypatch.setattr(
             cli, "_load_all_clouds",
-            lambda clouds: (np.zeros((1, 3)), None,
+            lambda clouds, **kwargs: (np.zeros((1, 3)), None,
                             np.zeros(1, dtype=np.uint8), {"fake.laz": 0}))
 
         def _fake_job(kw):
@@ -336,7 +336,7 @@ class TestNumberedFilenames:
         (tmp_path / "fake.laz").touch()
         monkeypatch.setattr(
             cli, "_load_all_clouds",
-            lambda clouds: (np.zeros((1, 3)), None,
+            lambda clouds, **kwargs: (np.zeros((1, 3)), None,
                             np.zeros(1, dtype=np.uint8), {"fake.laz": 0}))
         seen: dict[str, dict] = {}
 
@@ -903,9 +903,9 @@ class TestRunStreamsWhenTooBigForRam:
         real_load_all_clouds = cli._load_all_clouds
         calls = []
 
-        def _spy_load_all_clouds(clouds):
+        def _spy_load_all_clouds(clouds, **kwargs):
             calls.append([cd.name for cd in clouds])
-            return real_load_all_clouds(clouds)
+            return real_load_all_clouds(clouds, **kwargs)
         monkeypatch.setattr(cli, "_load_all_clouds", _spy_load_all_clouds)
 
         res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro", "--jobs", "0"])
@@ -1031,6 +1031,93 @@ class TestRunStreamsWhenTooBigForRam:
         assert res.exit_code == 0, res.output
         assert "streaming (" in res.output
         assert (tmp_path / "sections" / "f1.png").is_file()
+
+
+class TestGeoreferencedRefusesWithoutOrigin:
+    """A project whose cloud is auto-detected as georeferenced (its bbox is
+    nowhere near the origin -- see project.is_georeferenced) but has no
+    origin_e/origin_n set must refuse to render/probe rather than silently
+    corrupt every plan/preview render with LV95-scale coordinates hitting
+    the float32 cast in projection.py (see cli._apply_transform)."""
+
+    @staticmethod
+    def _write_geo_las(path):
+        import laspy
+        las = laspy.create(point_format=0, file_version="1.2")
+        n = 50
+        rng = np.random.default_rng(0)
+        las.x = 2_683_400.0 + rng.uniform(0, 20, n)
+        las.y = 1_247_800.0 + rng.uniform(0, 20, n)
+        las.z = 450.0 + rng.uniform(0, 3, n)
+        las.write(str(path))
+
+    def test_run_fails_fast_without_origin(self, tmp_path):
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        self._write_geo_las(tmp_path / "geo.laz")
+        toml = tmp_path / "T.toml"
+        toml.write_text(
+            '[project]\nname = "T House"\noutput_dir = "sections"\n'
+            'las_file = "geo.laz"\n\n'
+            '[[facades]]\nname = "nord"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n',
+            encoding="utf-8",
+        )
+        res = CliRunner().invoke(cli_main, ["run", str(toml)])
+        assert res.exit_code != 0
+        assert "georeferenced" in res.output.lower()
+        assert not (tmp_path / "sections" / "nord.png").exists()
+
+    def test_run_succeeds_once_origin_is_set(self, tmp_path):
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        self._write_geo_las(tmp_path / "geo.laz")
+        toml = tmp_path / "T.toml"
+        toml.write_text(
+            '[project]\nname = "T House"\noutput_dir = "sections"\n'
+            'las_file = "geo.laz"\n'
+            'origin_e = 2683400.0\norigin_n = 1247800.0\norigin_elevation = 450.0\n\n'
+            '[[facades]]\nname = "nord"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n',
+            encoding="utf-8",
+        )
+        res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro"])
+        assert res.exit_code == 0, res.output
+        assert (tmp_path / "sections" / "nord.png").is_file()
+
+    def test_not_georeferenced_project_is_unaffected(self, tmp_path):
+        """A door-threshold-origin cloud (bbox contains the origin) never
+        hits the refuse-to-render check, with or without origin_e/n set --
+        the backward-compat guarantee (see project.is_georeferenced)."""
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        import laspy
+        las = laspy.create(point_format=0, file_version="1.2")
+        las.x = np.array([-5.0, 5.0]); las.y = np.array([-5.0, 5.0]); las.z = np.array([0.0, 3.0])
+        las.write(str(tmp_path / "local.laz"))
+        toml = tmp_path / "T.toml"
+        toml.write_text(
+            '[project]\nname = "T House"\noutput_dir = "sections"\n'
+            'las_file = "local.laz"\n\n'
+            '[[facades]]\nname = "nord"\npoints = [[0.0, 0.0], [1.0, 0.0]]\n',
+            encoding="utf-8",
+        )
+        res = CliRunner().invoke(cli_main, ["run", str(toml), "--no-macro"])
+        assert res.exit_code == 0, res.output
+        assert (tmp_path / "sections" / "nord.png").is_file()
+
+    def test_probe_also_fails_fast_without_origin(self, tmp_path):
+        from click.testing import CliRunner
+        from cloud2section.cli import main as cli_main
+        self._write_geo_las(tmp_path / "geo.laz")
+        toml = tmp_path / "T.toml"
+        toml.write_text(
+            '[project]\nname = "T House"\noutput_dir = "sections"\n'
+            'las_file = "geo.laz"\n\n'
+            '[[facades]]\nname = "nord"\npoints = [[0.0, 0.0], [10.0, 0.0]]\n',
+            encoding="utf-8",
+        )
+        res = CliRunner().invoke(cli_main, ["probe", str(toml), "nord"])
+        assert res.exit_code != 0
+        assert "georeferenced" in res.output.lower()
 
 
 def test_stream_progress_echo_throttles_to_percent_changes(capsys):

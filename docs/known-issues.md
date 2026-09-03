@@ -1,5 +1,18 @@
 # Known issues / future work
 
+- **Georeference origin/rotation change doesn't re-map existing picks**:
+  changing `origin_e`/`origin_n`/`origin_elevation` (Site tab) or re-running
+  "Align to Building Axes…" after facades/sections/plans already exist is
+  **warn-only** — the local frame those points are expressed in changed, but
+  the stored points themselves don't move; the GUI flags this and the user
+  re-picks by hand (deliberate scope decision, see CLAUDE.md's Georeference
+  section — the old→new frame composition is a knowable rigid transform, so
+  an "auto re-map existing picks" mode is possible as a follow-up, just not
+  built). `_cloud_bbox`'s E57 path also has a narrower gap: a header that
+  doesn't declare the optional `cartesianBounds` element falls back to
+  sampling only the FIRST streamed chunk of each scan for the
+  georeferenced/not-georeferenced bbox check — fine for the LV95-vs-local
+  (millions-of-metres) distinction this decides, but not a precise bbox.
 - **FreeCAD cursor offset**: resolved by design — all images are flat on
   the XY plane, the top working plane is always active. No per-section
   proxy, no cursor offset issue.

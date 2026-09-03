@@ -92,25 +92,6 @@ def _same_cloud_files(cached: list[str], current: list[str],
     return [_norm(r) for r in cached] == [_norm(r) for r in current]
 
 
-def _common_filename_prefix(stems: list[str]) -> str:
-    """A sensible default group name from a batch of filenames -- the
-    longest common leading run of "word" characters shared by every stem
-    (e.g. ["Scan_001", "Scan_002", "Scan_014"] -> "Scan"), stripped of any
-    trailing separator. Empty/no real common prefix -> "" (caller falls back
-    to a generic default)."""
-    if not stems:
-        return ""
-    common = os.path.commonprefix(stems).rstrip("_- .")
-    if not common:
-        return ""
-    if not common[-1].isalnum():
-        return common
-    # Don't cut a prefix mid-word (e.g. "Scan_00" shared by "Scan_001"/
-    # "Scan_002") -- trim back to the last separator instead.
-    last_sep = max(common.rfind("_"), common.rfind("-"), common.rfind(" "))
-    return common[:last_sep] if last_sep > 0 else common
-
-
 def _section_letter_name(index: int) -> str:
     """0-based position -> "A - A", "B - B", ..., "Z - Z", "AA - AA", ...
     (spreadsheet-style column letters, so the sequence never runs out).
@@ -368,16 +349,10 @@ def _write_toml(state: dict, path: Path) -> None:
     if p.get("north_deg"):
         lines.append(f"north_deg      = {_fmt_float(p['north_deg'], 2)}")
     lines.append("")
-    for grp in state.get("cloud_groups", []):
-        lines.append("[[cloud_groups]]")
-        lines.append(f'name = {repr(grp.get("name", ""))}')
-        lines.append("")
     for cloud in state.get("clouds", []):
         lines.append("[[clouds]]")
         lines.append(f'name = {repr(cloud.get("name", ""))}')
         lines.append(f'path = {repr(cloud.get("path", ""))}')
-        if cloud.get("group"):
-            lines.append(f'group = {repr(cloud["group"])}')
         lines.append("")
     for sec in state.get("facades", []):
         lines += _sec_lines(sec, "facades")
@@ -522,19 +497,14 @@ def _load_state_from_toml(path: Path) -> dict:
     raw_clouds = data.get("clouds")
     if raw_clouds:
         clouds = [
-            {
-                "name": str(c["name"]), "path": str(c["path"]),
-                "group": c.get("group"),
-            }
+            {"name": str(c["name"]), "path": str(c["path"])}
             for c in raw_clouds
         ]
     elif proj.get("las_file"):
         las = str(proj["las_file"])
-        clouds = [{"name": Path(las).name, "path": las, "group": None}]
+        clouds = [{"name": Path(las).name, "path": las}]
     else:
         clouds = []
-
-    cloud_groups = [{"name": str(g["name"])} for g in data.get("cloud_groups", [])]
 
     return {
         "project": {
@@ -572,7 +542,6 @@ def _load_state_from_toml(path: Path) -> dict:
             "north_deg":      float(proj.get("north_deg", 0.0)),
         },
         "clouds":   clouds,
-        "cloud_groups": cloud_groups,
         "facades":  [_sec(s, strip_w_back=True) for s in data.get("facades", [])],
         "sections": [_sec(s) for s in data.get("sections", [])],
         "plans":    [_plan(p) for p in data.get("plans", [])],
@@ -614,7 +583,6 @@ def _default_state() -> dict:
             "north_deg": 0.0,
         },
         "clouds": [],
-        "cloud_groups": [],
         "facades": [], "sections": [], "plans": [],
     }
 
@@ -633,10 +601,15 @@ class CloudLoader(QThread):
     ready    = pyqtSignal(object, tuple, object, tuple)
     error    = pyqtSignal(str)
 
-    def __init__(self, las_files: list[Path]):
+    def __init__(self, las_files: list[Path], transform=None):
         super().__init__()
         # Accept a single Path for back-compat, but normally a list of clouds.
         self._las_files = [las_files] if isinstance(las_files, Path) else list(las_files)
+        # project.Transform (or None) -- the world->local translate+rotate
+        # resolved by MainWindow._resolve_cloud_transform, applied to every
+        # streamed unit exactly like cli.run()'s render path (see
+        # cli.CloudUnitReader).
+        self._transform = transform
 
     def run(self):
         chunk_reader = None
@@ -644,15 +617,15 @@ class CloudLoader(QThread):
             from .cli import _stream_units, CloudUnitReader
             from .projection import render_top_and_side_streaming
 
-            chunk_reader = CloudUnitReader()
+            chunk_reader = CloudUnitReader(transform=self._transform)
 
             # Streaming render: reads each unit once per pass (2 reads/unit
             # total for BOTH views together) and never holds more than one
-            # unit's points resident at a time, so a ~300-file scan-group
-            # preview doesn't need the whole project concatenated in memory
-            # (see projection.render_top_and_side_streaming). More I/O than
-            # the old whole-cloud-resident version, but bounded memory
-            # instead of an OOM crash on a large scan group.
+            # unit's points resident at a time, so a very large project
+            # doesn't need the whole cloud concatenated in memory (see
+            # projection.render_top_and_side_streaming). More I/O than the
+            # old whole-cloud-resident version, but bounded memory instead
+            # of an OOM crash on a huge single cloud.
             #
             # A "unit" is usually one whole file, but `_stream_units`
             # splits a single huge E57 scan (a pre-merged/"unified" export --
@@ -701,11 +674,10 @@ class CloudLoader(QThread):
 
 class _PointCountWorker(QThread):
     """Background header-only point-count fetch for the Clouds panel (see
-    MainWindow._point_count_label / _maybe_start_count_fetch). A scan-group
-    import of ~300 stations used to mean ~300 synchronous file-header reads
-    (E57 header XML parsing is not free) on the GUI thread the moment the
-    freshly-added group auto-expanded -- a real reported freeze ("adding a
-    350-scan group freezes the app for a short while"). This offloads that
+    MainWindow._point_count_label / _maybe_start_count_fetch). Reading a
+    file header (E57 header XML parsing is not free) synchronously on the
+    GUI thread for every cloud in the project would otherwise freeze the
+    app for a moment each time the panel refreshes. This offloads that
     work; the panel shows '…' for a pending count until it resolves.
 
     Writes an entry (possibly None, for a header that failed to read) for
@@ -1125,12 +1097,19 @@ class ProjectSettingsDialog(QDialog):
             _text_field(owner_form, key, label)
 
         # Site: georeference of the project origin (the Z=0 door threshold)
-        # in CH1903+/LV95, plus true-north orientation. Stored only -- feeds
-        # FreeCAD Site properties, IFC georeferencing and the plan pages'
-        # north-sign rotation; never printed as text on the title block.
-        # No validator on the line edits: the commit handler parses pasted
-        # text itself ("2'759'473.91, 1'190'848.12", "593.4m"), which a
-        # digits-only validator would reject at the keystroke level.
+        # in CH1903+/LV95. Stored only -- feeds FreeCAD Site properties, IFC
+        # georeferencing and the plan pages' north-sign rotation; never
+        # printed as text on the title block. No validator on the line
+        # edits: the commit handler parses pasted text itself
+        # ("2'759'473.91, 1'190'848.12", "593.4m"), which a digits-only
+        # validator would reject at the keystroke level.
+        #
+        # No "North" field here any more: incoming clouds are north-aligned
+        # on import, so `north_deg` is fully derived from the main window's
+        # "Align to building axes" pick (see MainWindow._on_orientation_drawn)
+        # instead of hand-typed -- see project.resolve_world_transform and
+        # geometry.alignment_angle_deg for why that pick alone is enough to
+        # keep the printed north arrow correct.
         site_form = _tab("Site")
         self._origin_edits: dict[str, QLineEdit] = {}
         for key, label in (
@@ -1145,15 +1124,6 @@ class ProjectSettingsDialog(QDialog):
                 lambda k=key, e=edit: self._on_origin_changed(k, e))
             site_form.addRow(label, edit)
             self._origin_edits[key] = edit
-
-        self._north_spin = QDoubleSpinBox()
-        self._north_spin.setRange(0.0, 360.0)
-        self._north_spin.setDecimals(1)
-        self._north_spin.setSuffix("°")
-        self._north_spin.setToolTip(
-            "Azimuth of true north, degrees clockwise from project +Y")
-        self._north_spin.valueChanged.connect(self._on_north_changed)
-        site_form.addRow("North:", self._north_spin)
 
         # Drawing: everything about producing/tracking the print itself.
         drawing_form = _tab("Drawing")
@@ -1299,9 +1269,6 @@ class ProjectSettingsDialog(QDialog):
         if key == "origin_elevation" and alt is None:
             self._show_origin(key)          # paste had E/N but no altitude
 
-    def _on_north_changed(self, value: float):
-        self._pending["north_deg"] = float(value)
-
     def _on_date_changed(self, date: QDate):
         self._pending["drawn_date"] = date.toString("dd/MM/yyyy")
 
@@ -1344,6 +1311,7 @@ class ProjectSettingsDialog(QDialog):
             old_cell = float(proj.get("cell_size", 0.005))
             old_transparent = bool(proj.get("transparent_background", False))
             old_dark = bool(proj.get("dark_background", False))
+            old_origin = main._origin_key()
             # Removing the Template SVG picker (built-in template only, see
             # PAPER_SIZE_OPTIONS) took away this dialog's only control for
             # turning print pages on for a project that doesn't already have
@@ -1368,11 +1336,38 @@ class ProjectSettingsDialog(QDialog):
             new_cell = float(proj.get("cell_size", 0.005))
             new_transparent = bool(proj.get("transparent_background", False))
             new_dark = bool(proj.get("dark_background", False))
+            new_origin = main._origin_key()
+            origin_changed = new_origin != old_origin
             if (abs(new_cell - old_cell) > 1e-9
                     or new_transparent != old_transparent
-                    or new_dark != old_dark):
+                    or new_dark != old_dark
+                    or origin_changed):
                 for name in main._element_names():
                     main._bg_enqueue(name)
+            if origin_changed:
+                # The local origin/rotation IS the coordinate frame every
+                # facade/section/plan pick is expressed in (see
+                # project.resolve_world_transform) -- changing it doesn't
+                # move those stored points, so they're now stale. Warn
+                # rather than silently re-mapping them (see CLAUDE.md
+                # decision: warn-only, re-pick by hand).
+                if main._element_names():
+                    main._status.showMessage(
+                        "Local origin/orientation changed -- existing facade/"
+                        "section/plan picks may no longer be in the right "
+                        "place. Re-pick as needed.", 8000)
+                # _load_preview_cache's own origin-staleness check (see
+                # _origin_key) would refuse the now-stale on-disk cache
+                # anyway; render fresh right away instead of leaving a wrong
+                # preview on screen until the next reload. The fresh render
+                # overwrites the on-disk cache too, via _save_preview_cache.
+                # Skip silently (no modal) if a cloud file is missing --
+                # this fires from a Save click, not an explicit "load the
+                # cloud" action, so it must never pop _ensure_clouds_present's
+                # blocking dialog; the next explicit "Regenerate Preview"
+                # still offers to re-link as usual.
+                if main._state.get("clouds") and not main._missing_clouds():
+                    main._start_cloud_load(main._cloud_paths())
         self.accept()
 
     def _on_cancel(self):
@@ -1390,10 +1385,10 @@ class ProjectSettingsDialog(QDialog):
         for key, edit in self._origin_edits.items():
             edit.setText(self._fmt_origin(proj.get(key)))
             edit.setCursorPosition(0)
-        self._north_spin.blockSignals(True)
-        self._north_spin.setValue(float(proj.get("north_deg") or 0.0))
-        self._north_spin.blockSignals(False)
-        self._pending["north_deg"] = self._north_spin.value()
+        # north_deg has no widget in this dialog any more (see the Site tab
+        # comment above) -- it rides along in self._pending via the
+        # dict(proj) copy above, untouched here, and is only ever changed by
+        # MainWindow._on_orientation_drawn's "Align to building axes" pick.
 
         date_str = proj.get("drawn_date") or _today_ddmmyyyy()
         date = QDate.fromString(date_str, "dd/MM/yyyy")
@@ -1498,35 +1493,16 @@ def _make_form() -> QFormLayout:
 
 def _render_from_rows(state: dict) -> list[tuple[str, str, list[str]]]:
     """(row_key, label, member_cloud_names) for the 'Render from' panel --
-    one row per scan group, labelled with just the group's name (however
-    many members it has), and one row per ungrouped cloud, labelled with
-    its own name -- in the order each first appears in state['clouds'].
-    A group row's checkbox/point-size control applies to every one of its
-    members at once (see _CloudRenderRow), so changing the splat size for
-    a ~300-station group is one click instead of one per scan."""
-    clouds = state.get("clouds", [])
-    rows: list[tuple[str, str, list[str]]] = []
-    seen_groups: set[str] = set()
-    for c in clouds:
-        gname = c.get("group")
-        name = c.get("name", "")
-        if gname:
-            if gname in seen_groups:
-                continue
-            seen_groups.add(gname)
-            members = [m.get("name", "") for m in clouds if m.get("group") == gname]
-            rows.append((gname, gname, members))
-        else:
-            rows.append((name, name, [name]))
-    return rows
+    one row per project cloud, in state['clouds'] order. member_cloud_names
+    is always a single-element list; the list shape is kept so
+    _CloudRenderRow's row/member model doesn't need to change."""
+    return [(c.get("name", ""), c.get("name", ""), [c.get("name", "")])
+            for c in state.get("clouds", [])]
 
 
 class _CloudRenderRow(QGroupBox):
-    """'Render from' group: one [checkbox, point-size] row per project cloud
-    OR per scan group (see _render_from_rows) -- a group with several
-    members collapses to a single row showing just the group's name, so its
-    checkbox/point-size applies to every member uniformly in one click
-    instead of one row per scan.
+    """'Render from' group: one [checkbox, point-size] row per project
+    cloud (see _render_from_rows).
 
     All checked = render from every cloud (stored as None). Unchecking a row
     excludes every cloud it represents from this render (e.g. disable LiDAR
@@ -1538,20 +1514,13 @@ class _CloudRenderRow(QGroupBox):
     The point-size field is the per-cloud splat-size override (TOML:
     cloud_point_sizes): a plain spin box, defaulting to
     `_DEFAULT_SURFACE_POINT_SIZE` (2 px, the render default as of v0.16.0);
-    any value other than that default is stored as an override -- for every
-    member of a group row's underlying clouds, all at once -- including 1,
-    which now means "smaller than default" rather than "no override". A
-    group's displayed value is its first member's stored size (or the
-    default); editing it overwrites every member uniformly, so a
-    pre-existing per-member divergence (e.g. a hand-edited TOML) collapses
-    to one value the moment the control is touched -- an accepted
-    simplification for a one-click group control. Point size only affects
-    surface renders (it's the splat footprint), so the owning props widget
-    hides the size column via `set_sizes_visible` while render mode is
-    xray. With a single row (one lone cloud, or one lone group holding
-    every cloud) the checkbox is hidden too (no render-from choice to
-    make); the whole group box disappears when neither column has
-    anything to show.
+    any value other than that default is stored as an override -- including
+    1, which now means "smaller than default" rather than "no override".
+    Point size only affects surface renders (it's the splat footprint), so
+    the owning props widget hides the size column via `set_sizes_visible`
+    while render mode is xray. With a single row (one lone cloud) the
+    checkbox is hidden too (no render-from choice to make); the whole group
+    box disappears when neither column has anything to show.
     """
     def __init__(self, on_changed, parent=None):
         super().__init__("Render from", parent)
@@ -2092,7 +2061,7 @@ class MainWindow(QMainWindow):
         # Cloud-preview loading shows its progress here instead of a popup
         # dialog (real user request: a modal-ish window in front of the
         # canvas made it awkward to keep editing Project settings while a
-        # large scan group loaded) -- a thin bar + Cancel, both hidden until
+        # large cloud loaded) -- a thin bar + Cancel, both hidden until
         # a load is actually running. Right end of the
         # status bar (Qt's own convention for "permanent" widgets); the
         # message text on the left already carries the stage description.
@@ -2211,6 +2180,18 @@ class MainWindow(QMainWindow):
         self._regen_act.triggered.connect(self._regenerate_preview)
         pm.addAction(self._regen_act)
 
+        self._align_act = QAction("Align to Building Axes…", self)
+        self._align_act.setToolTip(
+            "Pick 2 points along a facade edge in the top view to rotate the\n"
+            "whole project so that edge lands parallel to a local axis --\n"
+            "for easier drafting only. Incoming clouds are north-aligned on\n"
+            "import, so this pick also sets the project's true-north offset\n"
+            "(the printed north arrow) automatically -- see the Site tab."
+        )
+        self._align_act.setEnabled(False)
+        self._align_act.triggered.connect(lambda: self._start_draw("orient"))
+        pm.addAction(self._align_act)
+
         # File → Export submenu (created above, populated here)
         xm = self._export_menu
         self._export_dxf_act = QAction("Export DXF…", self)
@@ -2291,6 +2272,7 @@ class MainWindow(QMainWindow):
         self._top_canvas.facade_draw_requested.connect(self._on_facade_drawn)
         self._side_canvas.plan_draw_requested.connect(self._on_plan_drawn)
         self._top_canvas.region_draw_requested.connect(self._on_region_drawn)
+        self._top_canvas.orientation_draw_requested.connect(self._on_orientation_drawn)
 
         # ── LEFT panel: Clouds / Sections / Parameters, each its own bordered,
         # independently resizable block (vertical splitter). Sitting on the left
@@ -2307,40 +2289,23 @@ class MainWindow(QMainWindow):
         clouds_box_lay = QVBoxLayout(clouds_box)
         clouds_box_lay.setContentsMargins(6, 10, 6, 6)
 
-        # A scan group is a collapsible top-level tree item (fold like Plans/
-        # Facades/Sections); its members are populated lazily on first expand
-        # (see _on_cloud_tree_expanded) so a ~300-station group costs nothing
-        # up front. Right-click for Re-link/Remove (single cloud, a whole
-        # group, or any multi-selection); double-click a group's name to
-        # rename it. Column 1 (point count) mirrors the old grey label.
+        # A flat top-level leaf per project cloud. Right-click for Re-link/
+        # Remove (a single cloud, or any multi-selection). Column 1 (point
+        # count) mirrors the old grey label.
         self._cloud_tree = QTreeWidget()
         self._cloud_tree.setHeaderHidden(True)
         self._cloud_tree.setColumnCount(2)
         self._cloud_tree.setIndentation(14)
         self._cloud_tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._cloud_tree.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._cloud_tree.itemExpanded.connect(self._on_cloud_tree_expanded)
-        self._cloud_tree.itemCollapsed.connect(self._on_cloud_tree_collapsed)
-        self._cloud_tree.itemDoubleClicked.connect(self._on_cloud_tree_double_click)
         self._cloud_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._cloud_tree.customContextMenuRequested.connect(self._on_cloud_tree_context_menu)
-        # Which groups are expanded (persists across _rebuild_cloud_panel
-        # rebuilds) and which have had their children actually populated.
-        self._cloud_expanded_groups: set[str] = set()
-        self._cloud_group_populated: set[str] = set()
         clouds_box_lay.addWidget(self._cloud_tree, 1)
 
         add_row = QWidget()
         add_hl = QHBoxLayout(add_row)
         add_hl.setContentsMargins(0, 0, 0, 0)
         add_hl.addStretch(1)
-        self._add_cloud_group_btn = QPushButton("Add scan group…")
-        self._add_cloud_group_btn.setToolTip(
-            "Import many terrestrial scan-position files (e.g. up to ~300 .e57\n"
-            "exports from Cyclone REGISTER 360) as one named, manageable group."
-        )
-        self._add_cloud_group_btn.clicked.connect(self._open_cloud_group_file)
-        add_hl.addWidget(self._add_cloud_group_btn)
         self._add_cloud_btn = QPushButton("+")
         self._add_cloud_btn.setFixedWidth(24)
         self._add_cloud_btn.setToolTip("Add point cloud")
@@ -3592,6 +3557,12 @@ class MainWindow(QMainWindow):
             self._tabs.setCurrentIndex(self._tabs.indexOf(self._side_canvas))
             self._side_canvas.start_draw("plan")
             self._status.showMessage("Drag in side view to define a plan band.", 4000)
+        elif mode == "orient":
+            self._tabs.setCurrentIndex(self._tabs.indexOf(self._top_canvas))
+            self._top_canvas.start_draw(mode)
+            self._status.showMessage(
+                "Drag along a facade edge in the top view to align the "
+                "project to it.", 4000)
         else:
             self._tabs.setCurrentIndex(self._tabs.indexOf(self._top_canvas))
             self._top_canvas.start_draw(mode)
@@ -3700,6 +3671,47 @@ class MainWindow(QMainWindow):
         self._bg_enqueue(plan.get("name", ""))
         self._select_region(plan_index, r_index)
 
+    def _on_orientation_drawn(self, p1: list, p2: list):
+        """"Align to Building Axes" pick: 2 points along a facade edge, in
+        the CURRENTLY DISPLAYED (already-transformed) local frame -- see
+        _btn.../_align_act / _start_draw("orient"). Rotates the whole
+        project (about local zero) so that edge becomes axis-parallel, for
+        drafting convenience only; since incoming clouds are north-aligned
+        on import, the resulting angle also IS the new `north_deg` (see
+        geometry.alignment_angle_deg's docstring for the derivation) --
+        there's no separate "true north" step.
+
+        The pick must first be converted back to the RAW (untransformed)
+        frame `alignment_angle_deg` expects, by undoing whatever
+        translate+rotate is currently in effect -- this is what lets a
+        SECOND alignment pick (refining an already-rotated project) compose
+        correctly instead of only working once from a fresh load."""
+        from .geometry import alignment_angle_deg
+        from .project import invert_transform_xy
+
+        georeferenced, transform = self._resolve_cloud_transform(self._cloud_paths())
+        angle = alignment_angle_deg(
+            invert_transform_xy(p1, transform), invert_transform_xy(p2, transform),
+        )
+
+        proj = self._state.setdefault("project", {})
+        proj["north_deg"] = angle
+        self._mark_dirty()
+        for name in self._element_names():
+            self._bg_enqueue(name)
+        if self._element_names():
+            self._status.showMessage(
+                "Project aligned -- existing facade/section/plan picks may "
+                "no longer be in the right place. Re-pick as needed.", 8000)
+        else:
+            self._status.showMessage(f"Aligned (north = {angle:.2f}°).", 5000)
+        # Re-render the preview with the new rotation baked in -- skip
+        # silently (no modal) if a cloud file is missing, same reasoning as
+        # the origin-change path in ProjectSettingsDialog._on_save: this
+        # fires from a pick, not an explicit "load the cloud" action.
+        if self._state.get("clouds") and not self._missing_clouds():
+            self._start_cloud_load(self._cloud_paths())
+
     # ── cloud loading ──────────────────────────────────────────────────────────
 
     # ── preview cache (top/side X-ray PNGs in the sections folder) ──────────────
@@ -3762,6 +3774,16 @@ class MainWindow(QMainWindow):
         """Ordered list of cloud path strings used to key the preview cache."""
         return [c.get("path", "") for c in self._state.get("clouds", [])]
 
+    def _origin_key(self) -> list:
+        """origin_e/n/elevation/north_deg, in one comparable list -- the
+        other half of the preview cache's staleness key (see _cloud_key):
+        a cloud set unchanged but a changed local origin/alignment rotation
+        still means every cached preview pixel is wrong (see
+        project.resolve_world_transform)."""
+        proj = self._state.get("project", {})
+        return [proj.get("origin_e"), proj.get("origin_n"),
+                proj.get("origin_elevation"), float(proj.get("north_deg", 0.0))]
+
     def _save_preview_cache(self, top_img, top_bounds, side_img, side_bounds):
         paths = self._preview_cache_paths()
         if paths is None:
@@ -3773,6 +3795,7 @@ class MainWindow(QMainWindow):
             side_img.save(side_p)
             meta = {
                 "clouds":      self._cloud_key(),
+                "origin":      self._origin_key(),
                 "top_bounds":  [float(b) for b in top_bounds],
                 "side_bounds": [float(b) for b in side_bounds],
             }
@@ -3802,6 +3825,12 @@ class MainWindow(QMainWindow):
                 cached = [meta["las_file"]]
             base = self._toml_path.parent if self._toml_path else None
             if cached is not None and cur and not _same_cloud_files(cached, cur, base):
+                return False
+            # "origin" is absent in a cache written before this feature --
+            # treat that as matching (no origin/rotation was ever in play),
+            # same backward-compat stance as the cloud-key check above.
+            cached_origin = meta.get("origin")
+            if cached_origin is not None and cached_origin != self._origin_key():
                 return False
             top_img = Image.open(top_p);  top_img.load()
             side_img = Image.open(side_p); side_img.load()
@@ -3886,32 +3915,21 @@ class MainWindow(QMainWindow):
     def _refresh_cloud_point_count_labels(self, keys):
         """Update column 1 (point count) text in place for tree rows whose
         resolved path is in `keys`, WITHOUT a full _rebuild_cloud_panel() --
-        a rebuild wipes the current selection, which would yank a scan or
-        group out from under a user mid right-click on it the moment a
-        background count batch happens to land."""
+        a rebuild wipes the current selection, which would yank a cloud out
+        from under a user mid right-click on it the moment a background
+        count batch happens to land."""
         keys = set(keys)
-
-        def _update(item):
+        tree = self._cloud_tree
+        for i in range(tree.topLevelItemCount()):
+            item = tree.topLevelItem(i)
             data = item.data(0, Qt.ItemDataRole.UserRole)
             if not data or data[0] != "cloud":
-                return
+                continue
             cloud = next((c for c in self._state.get("clouds", [])
                           if c.get("name") == data[1]), None)
             if cloud is not None and str(self._resolve_cloud_path(cloud)) in keys:
                 item.setText(1, self._point_count_label(cloud))
 
-        tree = self._cloud_tree
-        for i in range(tree.topLevelItemCount()):
-            top = tree.topLevelItem(i)
-            _update(top)
-            for j in range(top.childCount()):
-                _update(top.child(j))
-
-    # Point counts are only fetched for a group's members once that group is
-    # actually expanded (see _on_cloud_tree_expanded) -- a scan-group import
-    # of ~300 stations would otherwise mean 300 synchronous file-header reads
-    # (E57 header XML parsing is not free) on every rebuild, whether or not
-    # the user ever looks inside that group.
     def _make_cloud_item(self, cloud: dict) -> QTreeWidgetItem:
         missing = not self._resolve_cloud_path(cloud).exists()
         it = QTreeWidgetItem([cloud.get("name", ""), self._point_count_label(cloud)])
@@ -3924,100 +3942,13 @@ class MainWindow(QMainWindow):
             it.setToolTip(0, f"File not found:\n{self._resolve_cloud_path(cloud)}")
         return it
 
-    def _populate_group_children(self, item: QTreeWidgetItem, group_name: str):
-        item.takeChildren()
-        for cloud in self._state.get("clouds", []):
-            if cloud.get("group") == group_name:
-                item.addChild(self._make_cloud_item(cloud))
-        item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicatorWhenChildless)
-        self._cloud_group_populated.add(group_name)
-
-    def _on_cloud_tree_expanded(self, item: QTreeWidgetItem):
-        data = item.data(0, Qt.ItemDataRole.UserRole)
-        if not data or data[0] != "group":
-            return
-        group_name = data[1]
-        self._cloud_expanded_groups.add(group_name)
-        if group_name not in self._cloud_group_populated:
-            self._populate_group_children(item, group_name)
-
-    def _on_cloud_tree_collapsed(self, item: QTreeWidgetItem):
-        data = item.data(0, Qt.ItemDataRole.UserRole)
-        if data and data[0] == "group":
-            self._cloud_expanded_groups.discard(data[1])
-
-    def _on_cloud_tree_double_click(self, item: QTreeWidgetItem, _col: int):
-        """Only a group header is renamable by double-click -- individual
-        cloud names are derived from their filename (see project.py)."""
-        data = item.data(0, Qt.ItemDataRole.UserRole)
-        if not data or data[0] != "group":
-            return
-        old_name = data[1]
-        new_name, ok = QInputDialog.getText(
-            self, "Rename scan group", f"Rename '{old_name}':", text=old_name
-        )
-        if not ok or not new_name.strip() or new_name.strip() == old_name:
-            return
-        new_name = new_name.strip()
-        groups = self._state.get("cloud_groups", [])
-        if any(g.get("name") == new_name for g in groups):
-            QMessageBox.warning(self, "Name in use",
-                                 f"A group named '{new_name}' already exists.")
-            return
-        grp = next((g for g in groups if g.get("name") == old_name), None)
-        if grp is None:
-            return
-        grp["name"] = new_name
-        for c in self._state.get("clouds", []):
-            if c.get("group") == old_name:
-                c["group"] = new_name
-        if old_name in self._cloud_expanded_groups:
-            self._cloud_expanded_groups.discard(old_name)
-            self._cloud_expanded_groups.add(new_name)
-        self._rebuild_cloud_panel()
-        self._mark_dirty()
-        self._save()
-        self._status.showMessage(f"Renamed group to '{new_name}'", 3000)
-
     def _rebuild_cloud_panel(self):
-        """Repopulate the clouds tree from state: a scan group is a
-        collapsible top-level item (its members lazily populated on first
-        expand -- see _on_cloud_tree_expanded); an ungrouped cloud (every
-        existing photogrammetry-style entry, unaffected by this feature) is
-        a flat top-level leaf, exactly as before."""
+        """Repopulate the clouds tree from state: one flat top-level leaf
+        per project cloud."""
         tree = self._cloud_tree
         tree.blockSignals(True)
         tree.clear()
-        self._cloud_group_populated = set()
-        clouds = self._state.get("clouds", [])
-        grouped_names = set()
-        for grp in self._state.get("cloud_groups", []):
-            members = [c for c in clouds if c.get("group") == grp.get("name")]
-            if not members:
-                continue   # an empty group (e.g. mid-creation) has nothing to show
-            grouped_names.update(c.get("name") for c in members)
-            # Cheap even for an unpopulated (collapsed, lazily-loaded) group:
-            # a plain Path.exists() stat, unlike the point-count label's real
-            # file-header read -- so a relocated/missing scan is still
-            # visible without expanding every group first.
-            any_missing = any(not self._resolve_cloud_path(c).exists() for c in members)
-            git = QTreeWidgetItem([grp.get("name", ""), ""])
-            f = git.font(0); f.setBold(True); git.setFont(0, f)
-            git.setData(0, Qt.ItemDataRole.UserRole, ("group", grp.get("name")))
-            if any_missing:
-                git.setForeground(0, QColor("#c0392b"))
-                git.setToolTip(0, "One or more scans in this group are missing "
-                                  "their file -- expand to see which, or "
-                                  "right-click > Re-link…")
-            tree.addTopLevelItem(git)
-            if grp.get("name") in self._cloud_expanded_groups:
-                self._populate_group_children(git, grp.get("name"))
-                git.setExpanded(True)
-            else:
-                git.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
-        for cloud in clouds:
-            if cloud.get("name") in grouped_names:
-                continue
+        for cloud in self._state.get("clouds", []):
             tree.addTopLevelItem(self._make_cloud_item(cloud))
         tree.blockSignals(False)
         self._refresh_props_clouds()
@@ -4030,19 +3961,14 @@ class MainWindow(QMainWindow):
     # any multi-selection of either -- see _on_cloud_tree_context_menu.
 
     def _rows_to_clouds(self, rows: list[tuple[str, str]]) -> list[dict]:
-        """Expand a (kind, name) selection to the underlying cloud dicts, a
-        group expanding to its members, de-duplicated, in project order."""
+        """Expand a (kind, name) tree selection to the underlying cloud
+        dicts, de-duplicated, in project order."""
         out, seen = [], set()
-        for kind, name in rows:
-            if kind == "group":
-                for c in self._state.get("clouds", []):
-                    if c.get("group") == name and id(c) not in seen:
-                        seen.add(id(c)); out.append(c)
-            else:
-                c = next((c for c in self._state.get("clouds", [])
-                          if c.get("name") == name), None)
-                if c is not None and id(c) not in seen:
-                    seen.add(id(c)); out.append(c)
+        for _kind, name in rows:
+            c = next((c for c in self._state.get("clouds", [])
+                      if c.get("name") == name), None)
+            if c is not None and id(c) not in seen:
+                seen.add(id(c)); out.append(c)
         return out
 
     def _on_cloud_tree_context_menu(self, pos):
@@ -4069,22 +3995,12 @@ class MainWindow(QMainWindow):
             self._remove_selection(rows)
 
     def _remove_selection(self, rows: list[tuple[str, str]]):
-        group_names = {name for kind, name in rows if kind == "group"}
-        direct_names = {name for kind, name in rows if kind == "cloud"}
-        clouds = self._state.get("clouds", [])
-        group_member_names = {c.get("name") for c in clouds if c.get("group") in group_names}
-        affected_names = direct_names | group_member_names
-        if not affected_names and not group_names:
+        affected_names = {name for _kind, name in rows}
+        if not affected_names:
             return
-        bits = []
-        if group_names:
-            bits.append(f"{len(group_names)} group(s) ({', '.join(sorted(group_names))})")
-        lone = affected_names - group_member_names
-        if lone:
-            bits.append(f"{len(lone)} cloud(s)")
         resp = QMessageBox.question(
             self, "Remove",
-            "Remove " + " and ".join(bits) + "?\n\n"
+            f"Remove {len(affected_names)} cloud(s)?\n\n"
             "This only removes them from the project — the source files "
             "themselves are untouched.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -4093,9 +4009,7 @@ class MainWindow(QMainWindow):
         if resp != QMessageBox.StandardButton.Yes:
             return
         self._bg_cancel(requeue=True)   # in-flight renders used the old cloud set
-        self._state["cloud_groups"] = [
-            g for g in self._state.get("cloud_groups", []) if g.get("name") not in group_names
-        ]
+        clouds = self._state.get("clouds", [])
         self._state["clouds"] = [c for c in clouds if c.get("name") not in affected_names]
         for grp in ("facades", "sections", "plans"):
             for item in self._state.get(grp, []):
@@ -4103,8 +4017,6 @@ class MainWindow(QMainWindow):
                 if sel:
                     sel = [n for n in sel if n not in affected_names]
                     item["clouds"] = sel or None
-        for gname in group_names:
-            self._cloud_expanded_groups.discard(gname)
         self._rebuild_cloud_panel()
         self._mark_dirty()
         if self._state.get("clouds"):
@@ -4117,11 +4029,11 @@ class MainWindow(QMainWindow):
             self._status.showMessage("No clouds", 3000)
 
     def _relink_selection(self, rows: list[tuple[str, str]]):
-        """Re-link a single cloud (one-to-one file picker), or a group/
-        multi-selection: pick the new location of the FIRST scan, then
-        re-link every other selected scan to `<that folder>/<its own
-        filename>` where a matching file exists -- so a whole relocated scan
-        group can be re-pointed in one dialog instead of one per station."""
+        """Re-link a single cloud (one-to-one file picker), or a multi-
+        selection: pick the new location of the FIRST cloud, then re-link
+        every other selected cloud to `<that folder>/<its own filename>`
+        where a matching file exists -- so several relocated clouds can be
+        re-pointed in one dialog instead of one at a time."""
         if len(rows) == 1 and rows[0][0] == "cloud":
             self._relink_cloud_dialog(rows[0][1])
             return
@@ -4169,8 +4081,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_props_clouds(self):
         """Sync each props widget's 'Render from' rows to the cloud list --
-        one row per scan group, one row per ungrouped cloud (see
-        _render_from_rows)."""
+        one row per project cloud (see _render_from_rows)."""
         rows = _render_from_rows(self._state)
         for w in (self._facade_props, self._section_props, self._plan_props):
             w.set_clouds(rows)
@@ -4310,7 +4221,7 @@ class MainWindow(QMainWindow):
                    and c.get("path") == stored for c in clouds):
                 continue  # already present
             clouds.append({"name": self._unique_item_name("clouds", las_path.name),
-                           "path": stored, "group": None})
+                           "path": stored})
             added.append(clouds[-1]["name"])
         if not added:
             return
@@ -4322,74 +4233,6 @@ class MainWindow(QMainWindow):
         self._status.showMessage(f"Added cloud {label} — rendering preview…")
         # Adding a cloud makes the cached preview stale; there is no more manual
         # "Generate preview" button, so re-render it now.
-        self._regenerate_preview()
-
-    def _open_cloud_group_file(self):
-        """'Add scan group…' button handler: import many scan-position files
-        (e.g. up to ~300 individual .e57 exports from Cyclone REGISTER 360)
-        as one named, manageable group. Reuses the same multi-select file
-        picker as the ordinary 'Add point cloud' flow."""
-        start_dir = str(self._toml_path.parent) if self._toml_path else _last_dir()
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "Add scan group", start_dir,
-            "Point clouds (*.laz *.las *.e57);;All files (*)",
-        )
-        if not paths:
-            return
-        suggested = _common_filename_prefix([Path(p).stem for p in paths]) or "Scan group"
-        group_name, ok = QInputDialog.getText(
-            self, "Add scan group", "Group name:", text=suggested,
-        )
-        if not ok or not group_name.strip():
-            return
-        self._add_cloud_group([Path(p) for p in paths], group_name.strip())
-
-    def _add_cloud_group(self, las_paths: list[Path], group_name: str):
-        """Add every path in `las_paths` as a [[clouds]] entry tagged with
-        `group_name`. Reuses an existing group of that EXACT name (so a
-        group can be grown incrementally across several "Add scan group…"
-        imports, e.g. as more scan positions become available) rather than
-        creating a same-named duplicate; any other name creates a new group
-        (de-duplicated via _unique_item_name, same as every other named
-        collection in this app)."""
-        if not las_paths:
-            return
-        _remember_dir(las_paths[0])
-        if not self._ensure_saved_location():
-            return
-
-        groups = self._state.setdefault("cloud_groups", [])
-        existing = next((g for g in groups if g.get("name") == group_name), None)
-        created_new = existing is None
-        if existing is None:
-            name = self._unique_item_name("cloud_groups", group_name)
-            groups.append({"name": name})
-        else:
-            name = existing["name"]
-
-        clouds = self._state.setdefault("clouds", [])
-        added: list[str] = []
-        for las_path in las_paths:
-            stored = self._store_cloud_path(las_path)
-            if any(Path(c.get("path", "")).name == las_path.name
-                   and c.get("path") == stored for c in clouds):
-                continue  # already present
-            clouds.append({"name": self._unique_item_name("clouds", las_path.name),
-                           "path": stored, "group": name})
-            added.append(clouds[-1]["name"])
-        if not added:
-            if created_new:
-                groups.pop()   # nothing was actually added -- don't leave an empty group
-            return
-        self._bg_cancel(requeue=True)
-        self._cloud_expanded_groups.add(name)   # show what was just added
-        self._rebuild_cloud_panel()
-        self._mark_dirty()
-        self._save()
-        verb = "Added" if created_new else "Added to"
-        self._status.showMessage(
-            f"{verb} scan group '{name}': {len(added)} file(s) — rendering preview…"
-        )
         self._regenerate_preview()
 
     def _loader_running(self) -> bool:
@@ -4428,6 +4271,39 @@ class MainWindow(QMainWindow):
             self._count_worker = None
             return False
 
+    def _resolve_cloud_transform(self, las_paths: list[Path]):
+        """(georeferenced, transform) for the current project + cloud
+        paths -- mirrors cli.run()'s own georeference detection
+        (project.is_georeferenced/resolve_world_transform) so the live
+        preview renders in the same local frame the real render will use.
+        `transform` is still returned (as the identity/rotation-only
+        transform) even when `georeferenced` and no local zero is set yet
+        -- callers must check `georeferenced` themselves and refuse to
+        render in that case (see _start_cloud_load)."""
+        from types import SimpleNamespace
+        from .cli import _cloud_bbox
+        from .project import is_georeferenced, resolve_world_transform
+        x_min = y_min = x_max = y_max = None
+        for p in las_paths:
+            b = _cloud_bbox(p)
+            if b is None:
+                x_min = None
+                break
+            bx0, by0, bx1, by1 = b
+            x_min = bx0 if x_min is None else min(x_min, bx0)
+            x_max = bx1 if x_max is None else max(x_max, bx1)
+            y_min = by0 if y_min is None else min(y_min, by0)
+            y_max = by1 if y_max is None else max(y_max, by1)
+        bbox = (x_min, y_min, x_max, y_max) if x_min is not None else None
+        georeferenced = is_georeferenced(bbox)
+        proj = self._state.get("project", {})
+        ns = SimpleNamespace(
+            origin_e=proj.get("origin_e"), origin_n=proj.get("origin_n"),
+            origin_elevation=proj.get("origin_elevation"),
+            north_deg=float(proj.get("north_deg", 0.0)),
+        )
+        return georeferenced, resolve_world_transform(ns, georeferenced)
+
     def _start_cloud_load(self, las_paths):
         # Non-modal (unlike Process all/selected): preview generation runs in
         # the background, same as the section-render queue -- the rest of the
@@ -4449,10 +4325,22 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "File not found",
                                 "\n".join(str(p) for p in missing))
             return
+        georeferenced, transform = self._resolve_cloud_transform(las_paths)
+        proj = self._state.get("project", {})
+        if georeferenced and (proj.get("origin_e") is None or proj.get("origin_n") is None):
+            # Refuse to render rather than preview garbage: a georeferenced
+            # (CH1903+/LV95) cloud's raw coordinates are millions of metres
+            # from the origin -- see project.is_georeferenced and
+            # cli._apply_transform's float32-precision note.
+            self._status.showMessage(
+                "Georeferenced point cloud detected (CH1903+/LV95) -- enter "
+                "a local zero in Project settings → Site before this cloud "
+                "can be previewed.", 8000)
+            return
         label = (las_paths[0].name if len(las_paths) == 1
                  else f"{len(las_paths)} clouds")
         self._status.showMessage(f"Loading {label}…")
-        loader = CloudLoader(las_paths)
+        loader = CloudLoader(las_paths, transform=transform)
         self._loader = loader
         # Every slot below takes the emitting `loader` and checks it's still
         # `self._loader` before touching anything -- a cancelled/interrupted
@@ -4543,6 +4431,7 @@ class MainWindow(QMainWindow):
         self._side_canvas.set_image(side_img, side_tf)
         self._rebuild_canvas_items()
         self._regen_act.setEnabled(True)
+        self._align_act.setEnabled(True)
         self._status.showMessage(f"Preview ready: {label}", 4000)
         # Cache the rendered preview into the sections folder for fast reopen.
         self._save_preview_cache(top_img, top_bounds, side_img, side_bounds)
@@ -4580,6 +4469,7 @@ class MainWindow(QMainWindow):
         self._gen_sel_act.setEnabled(not generating and self._selected_key is not None)
         has_cloud = bool(self._state.get("clouds"))
         self._regen_act.setEnabled(not generating and has_cloud)
+        self._align_act.setEnabled(not generating and has_cloud)
         self._set_exporting(generating)
 
     def _generate_all(self):
@@ -5374,6 +5264,7 @@ class MainWindow(QMainWindow):
         clouds = state.get("clouds", [])
         if not clouds:
             self._regen_act.setEnabled(False)
+            self._align_act.setEnabled(False)
             return
 
         cloud_paths = self._cloud_paths()
@@ -5382,15 +5273,18 @@ class MainWindow(QMainWindow):
         missing = [p for p in cloud_paths if not p.exists()]
         if self._load_preview_cache():
             self._regen_act.setEnabled(True)
+            self._align_act.setEnabled(True)
             self._status.showMessage(f"Loaded cached preview for {label}", 4000)
         elif not missing:
             # No usable cache (missing or stale) but every cloud file is present:
             # render it now instead of leaving a stale/blank preview on screen.
             self._regen_act.setEnabled(True)
+            self._align_act.setEnabled(True)
             self._status.showMessage(f"No cached preview for {label} — rendering…")
             self._start_cloud_load(cloud_paths)
         else:
             self._regen_act.setEnabled(False)
+            self._align_act.setEnabled(False)
             QMessageBox.warning(
                 self, "Cloud not found",
                 "These project clouds were not found:\n  "
@@ -5408,6 +5302,7 @@ class MainWindow(QMainWindow):
         self._state = _default_state()
         self._point_count_cache.clear()
         self._regen_act.setEnabled(False)
+        self._align_act.setEnabled(False)
         self._reset_project_view(dirty=False)
         self._status.showMessage("Project closed", 3000)
 
@@ -5423,6 +5318,7 @@ class MainWindow(QMainWindow):
         self._state = _default_state()
         self._state["project"]["name"] = self._toml_path.stem
         self._regen_act.setEnabled(False)
+        self._align_act.setEnabled(False)
         self._reset_project_view(dirty=True)
 
     # ── drag-and-drop: a .toml opens the project, cloud files are added ─────────

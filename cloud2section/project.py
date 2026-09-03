@@ -55,17 +55,6 @@ path = "cloud/lidar.laz"          # relative to this TOML file
 name = "photo"
 path = "cloud/photo.e57"
 
-# Optional: a named group of scan-position clouds (e.g. up to ~300 individual
-# .e57 exports from Cyclone REGISTER 360), so they can be managed and
-# rendered-from as one unit instead of one row per scan.
-# [[cloud_groups]]
-# name  = "EG scans"
-#
-# [[clouds]]
-# name  = "Scan_001.e57"
-# path  = "cloud/EG/Scan_001.e57"
-# group = "EG scans"               # membership tag; must match a [[cloud_groups]] name
-
 [[facades]]
 name   = "nord"
 points = [[0.0, 0.0], [10.0, 0.0]]   # 2 XY picks from CloudCompare
@@ -85,6 +74,7 @@ render_mode = "surface"
 clouds   = ["photo"]   # render from only the sparse photogrammetry cloud
 """
 
+import math
 import tomllib
 from dataclasses import dataclass, field
 from importlib import resources
@@ -151,14 +141,6 @@ class CloudDef:
     """A named point cloud file (the name is the user-facing tag)."""
     name: str
     path: Path   # resolved absolute path
-    group: Optional[str] = None  # membership in a [[cloud_groups]] entry; None = standalone
-
-
-@dataclass
-class CloudGroupDef:
-    """A named batch of clouds (e.g. many individual terrestrial scan-position
-    .e57 exports) managed and rendered-from as one unit."""
-    name: str
 
 
 @dataclass
@@ -269,9 +251,6 @@ class Project:
     drawn_date:      str = ""              # "DD/MM/YYYY", freeform display string
     scale:           str = SCALE_OPTIONS[0]  # one of SCALE_OPTIONS; default "1:100"
     paper_size:      str = PAPER_SIZE_OPTIONS[0]  # one of PAPER_SIZE_OPTIONS; default "A3"
-    # Named batches of clouds (e.g. a scan-group import) -- a [[clouds]]
-    # entry opts in via its own `group` field.
-    cloud_groups:    list["CloudGroupDef"] = field(default_factory=list)
     # Georeference of the project origin (the Z=0 door threshold), CH1903+/LV95.
     # Stored only (Title block dialog + TOML) -- never printed on the page.
     origin_e:         Optional[float] = None  # LV95 East (m), e.g. 2600000.0
@@ -360,6 +339,88 @@ def compute_drawing_numbers_from_lists(
                     numbers[kind][name] = shelf
                     shelf += 1
     return numbers
+
+
+@dataclass
+class Transform:
+    """World -> local coordinate transform applied to raw cloud points at
+    load time (see cli._apply_transform), resolved from the project's
+    origin_e/n/elevation/north_deg by resolve_world_transform. `translate`
+    is applied first, in the untranslated raw frame (still north-aligned
+    for a georeferenced cloud, since translation doesn't rotate); then
+    `rotate_ccw_deg` about the translated origin (0, 0)."""
+    translate: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    rotate_ccw_deg: float = 0.0
+
+    @property
+    def is_identity(self) -> bool:
+        return self.translate == (0.0, 0.0, 0.0) and self.rotate_ccw_deg == 0.0
+
+
+def is_georeferenced(
+    bbox_xy: Optional[tuple[float, float, float, float]], tol_m: float = 1000.0
+) -> bool:
+    """True when a cloud's raw XY bounding box (x_min, y_min, x_max, y_max)
+    does NOT contain the origin within `tol_m` -- i.e. its coordinates are
+    LV95-scale (millions of metres), not already centred on a sensible
+    local zero (e.g. a door-threshold-origin project). LV95 magnitudes are
+    always in the millions, so this heuristic is unambiguous. `bbox_xy is
+    None` (no header bounds available at all) is treated as NOT
+    georeferenced -- today's behaviour, and the safe default (never
+    silently mis-translate a cloud we couldn't inspect)."""
+    if bbox_xy is None:
+        return False
+    x_min, y_min, x_max, y_max = bbox_xy
+    return not (x_min - tol_m <= 0.0 <= x_max + tol_m
+                and y_min - tol_m <= 0.0 <= y_max + tol_m)
+
+
+def resolve_world_transform(proj: "Project", georeferenced: bool) -> Transform:
+    """The actual translate+rotate to apply to raw cloud points -- from the
+    same four fields origin_text_lines/_north_symbol/_georeference already
+    read as annotation. Translation only applies when `georeferenced` (see
+    is_georeferenced): a non-georeferenced project (the door-threshold
+    case) keeps origin_e/n/elevation purely annotation-only, exactly as
+    before this feature existed -- zero effect on geometry, zero effect on
+    z_bottom/z_top.
+
+    Rotation applies in BOTH cases, whenever north_deg is set: incoming
+    clouds are north-aligned on import, so rotating by -north_deg CCW here
+    is what keeps `freecad_macro._north_symbol`'s existing `-north_deg` CCW
+    arrow rotation and `ifc_export._georeference`'s existing
+    `TrueNorth=(sin θ, cos θ)` correct for the now-rotated geometry, with no
+    changes needed in either consumer -- see geometry.alignment_angle_deg's
+    docstring for the sign derivation this relies on."""
+    if georeferenced:
+        translate = (
+            -(proj.origin_e or 0.0),
+            -(proj.origin_n or 0.0),
+            -(proj.origin_elevation or 0.0),
+        )
+    else:
+        translate = (0.0, 0.0, 0.0)
+    return Transform(translate=translate, rotate_ccw_deg=-proj.north_deg)
+
+
+def invert_transform_xy(p_local: list[float], transform: Transform) -> list[float]:
+    """Inverse of the XY part of cli._apply_transform: given a point already
+    in the LOCAL (transformed) frame, return its RAW (untransformed) XY.
+
+    _apply_transform does `local = R(rotate_ccw_deg) @ (raw + translate)`
+    (translate first, then rotate -- see Transform's docstring), so undoing
+    it means un-rotate first, then un-translate:
+    `raw = R(-rotate_ccw_deg) @ local - translate`.
+
+    Used by the GUI's "Align to Building Axes" pick to convert a pick made
+    on the currently-displayed (already-transformed) preview back to the
+    raw frame `geometry.alignment_angle_deg` expects -- this is what lets a
+    SECOND alignment pick, refining an already-rotated project, compose
+    correctly instead of only working once from a fresh load."""
+    rad = math.radians(-transform.rotate_ccw_deg)
+    c, s = math.cos(rad), math.sin(rad)
+    x_local, y_local = float(p_local[0]), float(p_local[1])
+    tx, ty, _tz = transform.translate
+    return [c * x_local - s * y_local - tx, s * x_local + c * y_local - ty]
 
 
 def lv95_to_wgs84(e: float, n: float) -> tuple[float, float]:
@@ -528,14 +589,6 @@ def load_project(toml_path: Path) -> Project:
             regions=[parse_plan_region(r, p["name"]) for r in p.get("regions", [])],
         )
 
-    # ── Cloud groups: named batches of clouds ──────────────────────────────────
-    raw_groups = data.get("cloud_groups", [])
-    cloud_groups = [CloudGroupDef(name=str(g["name"])) for g in raw_groups]
-    group_names = [g.name for g in cloud_groups]
-    if len(set(group_names)) != len(group_names):
-        raise ValueError(f"Duplicate cloud group names: {group_names}. Group names must be unique.")
-    known_groups = set(group_names)
-
     # ── Clouds: new [[clouds]] list, or legacy single las_file ────────────────
     raw_clouds = data.get("clouds")
     if raw_clouds:
@@ -543,7 +596,6 @@ def load_project(toml_path: Path) -> Project:
             CloudDef(
                 name=str(c["name"]),
                 path=_resolve_cloud(c["path"], f"Cloud '{c.get('name')}'"),
-                group=c.get("group"),
             )
             for c in raw_clouds
         ]
@@ -559,13 +611,6 @@ def load_project(toml_path: Path) -> Project:
     names = [c.name for c in clouds]
     if len(set(names)) != len(names):
         raise ValueError(f"Duplicate cloud names: {names}. Cloud names must be unique.")
-
-    unknown_groups = [c.name for c in clouds if c.group and c.group not in known_groups]
-    if unknown_groups:
-        raise ValueError(
-            f"Cloud(s) {unknown_groups} reference unknown group(s). "
-            f"Known groups: {sorted(known_groups)}"
-        )
 
     facades = [parse_section(s) for s in data.get("facades", [])]
     sections = [parse_section(s) for s in data.get("sections", [])]
@@ -626,7 +671,6 @@ def load_project(toml_path: Path) -> Project:
         drawn_date=proj.get("drawn_date", ""),
         scale=proj.get("scale", SCALE_OPTIONS[0]),
         paper_size=proj.get("paper_size", PAPER_SIZE_OPTIONS[0]),
-        cloud_groups=cloud_groups,
         origin_e=float(proj["origin_e"]) if proj.get("origin_e") is not None else None,
         origin_n=float(proj["origin_n"]) if proj.get("origin_n") is not None else None,
         origin_elevation=(

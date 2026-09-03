@@ -73,6 +73,13 @@ cloud2section/          ← repo root (also used as a project here for testing)
 - **LAS**: works, large files
 - **E57**: supported; `pye57.read_scan(i)` already applies the scan pose; do not re-apply rotation/translation manually
 
+Workflow: scans are always pre-merged into a single .e57 or .las before
+being brought into a project — cloud2section does not manage a batch of
+individual per-scan-position files as one unit. A single merged file can
+still be very large (hundreds of millions of points); that case is handled
+by the streaming/chunked-read path (see @docs/concurrency-memory.md), not
+by any per-file grouping feature.
+
 ## Coordinate system
 
 - Origin (0, 0, 0): main door threshold (set in Cyclone Register 360)
@@ -114,9 +121,20 @@ n_voxel_layers = 64
 # page_template   = "<built-in>"   # any truthy value = pages on; always the bundled
                                     # ScanArc template for `paper_size` -- no custom path
 
-# Optional georeference of the project origin (see @docs/print-pages.md#georeference)
+# Optional georeference of the project origin (see @docs/print-pages.md#georeference).
 # origin_e / origin_n (CH1903+/LV95, m), origin_elevation (m ü. M.),
-# north_deg (true north, degrees CLOCKWISE from project +Y)
+# north_deg (true north, degrees CLOCKWISE from project +Y, GUI-derived only --
+# see below, no TOML author should normally hand-type this).
+#
+# A cloud is auto-detected as georeferenced when its own raw XY bounding box
+# does NOT contain the origin (LV95 magnitudes are always in the millions, so
+# this is unambiguous) -- ONLY then do origin_e/n/elevation become an actual
+# translation applied to the raw cloud at load time (in float64, before any
+# float32 cast); a door-threshold-origin cloud (bbox contains the origin)
+# keeps these three fields pure annotation, exactly as before this existed.
+# north_deg's rotation is baked into the cloud in BOTH cases, whenever set.
+# `cloud2section run`/`probe` refuse to render a georeferenced cloud with no
+# origin_e/origin_n set, rather than silently corrupt every render.
 
 # One or more aligned clouds. Every render uses ALL clouds merged unless it names
 # a subset with `clouds = [...]`. Legacy single `las_file = "cloud/scan.e57"` under
@@ -130,13 +148,6 @@ path = "cloud/scan.laz"
 [[clouds]]
 name = "photo"
 path = "cloud/photogrammetry.e57"
-
-# Optional scan-group batch import (e.g. ~300 Cyclone REGISTER 360 .e57
-# exports) — manages many clouds as one named unit in the GUI (Clouds panel
-# tree, "Render from" one-row-per-group control); no rendering effect on
-# its own, see @docs/gui-behavior.md.
-# [[cloud_groups]]
-# name = "station_scans"
 
 [[facades]]
 name   = "nord"
@@ -302,7 +313,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.48.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.49.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

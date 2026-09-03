@@ -165,7 +165,7 @@ def test_project_info_refreshes_on_reopen(win):
 
 def test_preview_load_progress_shows_in_status_bar_not_a_dialog(win, monkeypatch):
     """A preview load must never show a popup dialog (real user report: it
-    got in the way of editing Project settings while a scan group was
+    got in the way of editing Project settings while a large cloud was
     loading) -- progress is the status bar's own thin bar + Cancel button
     instead. Also confirms a preview load leaves the OTHER background
     activities' status-bar pair (`_activity_progress_bar`/
@@ -174,7 +174,7 @@ def test_preview_load_progress_shows_in_status_bar_not_a_dialog(win, monkeypatch
     started = {}
 
     class FakeLoader:
-        def __init__(self, paths):
+        def __init__(self, paths, transform=None):
             started["paths"] = paths
         def isRunning(self):
             return False
@@ -582,3 +582,36 @@ def test_edit_during_live_foreground_run_still_enqueues(win, monkeypatch):
     finally:
         win._proc = None
         win._set_generating(False)
+
+
+# ── "Align to Building Axes" wiring ──────────────────────────────────────────
+# Exercises the actual Qt signal/slot chain (start_draw -> orientation_draw_
+# requested -> _on_orientation_drawn), not just the pure geometry.
+# alignment_angle_deg/project.invert_transform_xy math (see
+# tests/test_georeference_transform.py for that) -- a mis-wired connection
+# here would otherwise be silent: the feature would simply do nothing.
+
+def test_align_action_switches_to_top_view_in_orient_mode(win):
+    win._start_draw("orient")
+    assert win._top_canvas._draw_mode == "orient"
+    assert win._tabs.currentWidget() is win._top_canvas
+
+
+def test_orientation_draw_requested_sets_north_deg(win):
+    from cloud2section.geometry import alignment_angle_deg
+
+    assert win._state["project"].get("north_deg", 0.0) == 0.0
+    # win's cloud path doesn't exist on disk, so _resolve_cloud_transform's
+    # bbox lookup returns None -> not georeferenced -> identity transform;
+    # invert_transform_xy is then a no-op, same as a fresh (untransformed)
+    # load -- alignment_angle_deg([0,0],[10,3]) is the expected result.
+    win._top_canvas.orientation_draw_requested.emit([0.0, 0.0], [10.0, 3.0])
+
+    expected = alignment_angle_deg([0.0, 0.0], [10.0, 3.0])
+    assert win._state["project"]["north_deg"] == pytest.approx(expected)
+
+
+def test_orientation_draw_requested_enqueues_existing_elements(win):
+    win._bg_dirty.clear()
+    win._top_canvas.orientation_draw_requested.emit([0.0, 0.0], [10.0, 3.0])
+    assert "nord" in win._bg_dirty   # win's fixture facade -- see module top

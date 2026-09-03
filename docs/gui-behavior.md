@@ -8,8 +8,8 @@ MainWindow:
   QSplitter(Horizontal):
     Left: sidebar `side_split` — QSplitter(Vertical, min 320px, not collapsible),
     three independently resizable bordered QGroupBox blocks:
-      "Clouds"     — QTreeWidget (ungrouped clouds + collapsible scan groups;
-                     see "Clouds panel" below) + [Add point cloud] + [Add scan group…]
+      "Clouds"     — QTreeWidget (one flat leaf per project cloud;
+                     see "Clouds panel" below) + [Add point cloud]
       "Sections"   — context buttons above tree ([+Plan][+Region][-] or
                      [+Facade][+Section][-]), QTreeWidget (roots Plans,
                      Facades, Sections; a plan's own regions nest under it)
@@ -182,57 +182,35 @@ active tree selection (see "Plan regions" below).
 
 ## Clouds panel
 
-QTreeWidget: ungrouped clouds as flat top-level leaves; a
-`[[cloud_groups]]` member collapses into one collapsible top-level group
-item (folds/expands like the Sections tree's category roots).
-"Add scan group…" button beside the ordinary "+" reuses the multi-select
-file dialog, then prompts for a group name (suggested from common
-filename prefix). **Typing an EXISTING group's exact name grows that
-group instead of creating a duplicate** (`_add_cloud_group`) — lets a
-group build up incrementally across imports. A cloud whose `group`
-dangles (references a group that no longer exists) degrades to flat
-treatment rather than crashing.
-
-Double-click a group renames it. Members populate **lazily on first
-expand** (`_on_cloud_tree_expanded`/`_cloud_group_populated`) —
-`_cloud_expanded_groups` remembers which groups were open across a
-rebuild, so toggling something elsewhere doesn't re-collapse a group the
-user had open; a freshly created/grown group is auto-added to it.
+QTreeWidget: one flat top-level leaf per project cloud (name + point-count
+column). Scans are always pre-merged into a single .e57/.las before being
+brought into a project (see CLAUDE.md's "Point cloud formats") — there is
+no batch-import-as-one-named-unit feature; each `[[clouds]]` entry is its
+own independent row, added via the ordinary "+" button (multi-select file
+dialog).
 
 **Point counts are fetched by a background `_PointCountWorker`, never
 synchronously on the GUI thread.** A cache miss shows "…" and queues the
 path; the worker resolves a whole batch of pending paths off-thread, then
 `_refresh_cloud_point_count_labels()` updates just the affected tree rows'
 text **in place** (not a full `_rebuild_cloud_panel()`) so a background
-resolve can never yank a selection out from under a user mid-action. This
-replaced a synchronous per-file-header-read design that froze the app for
-several seconds the moment a freshly-created ~300-station group
-auto-expanded (the auto-expand defeated the lazy-population guard that
-was supposed to prevent exactly this) — a real reported bug. The worker
-writes a cache entry (possibly `None`, for a header read that failed) for
-EVERY path it's given, so a failed path is never silently re-queried
-forever. Cooperative-cancel on shutdown, same reasoning as `CloudLoader`
-(see "Preview cache" below).
+resolve can never yank a selection out from under a user mid-action. The
+worker writes a cache entry (possibly `None`, for a header read that
+failed) for EVERY path it's given, so a failed path is never silently
+re-queried forever. Cooperative-cancel on shutdown, same reasoning as
+`CloudLoader` (see "Preview cache" below).
 
-**Right-click ANY selection** (single cloud, single group — applies to
-every member, or a Ctrl/Shift multi-select) → `QMenu`: **Re-link…**,
-**Remove**. Right-clicking outside the current selection selects that row
-first (`_on_cloud_tree_context_menu`).
-- **Remove**: one confirmation covering the whole selection (groups
-  removed with members; a lone cloud selected inside a group removes just
-  that cloud).
+**Right-click ANY selection** (single cloud, or a Ctrl/Shift multi-select)
+→ `QMenu`: **Re-link…**, **Remove**. Right-clicking outside the current
+selection selects that row first (`_on_cloud_tree_context_menu`).
+- **Remove**: one confirmation covering the whole selection.
 - **Re-link…**: a lone cloud gets the original one-to-one file picker. A
-  group/multi-selection expands to member cloud dicts and asks for the
-  new location of the FIRST one only; that file's parent folder is then
-  applied to every other selected scan by matching **its own existing
-  filename** — one dialog re-points an entire relocated scan-group
-  folder. A scan with no match in the new folder is left at its old path
-  and reported in a summary warning, never silently dropped.
-
-A group header's missing-file red highlight is a cheap `Path.exists()`
-stat over every member, computed **independent of whether the group has
-been expanded/populated** (existence checks are cheap even at ~300 files,
-unlike the point-count-worker's real file-header read).
+  multi-selection asks for the new location of the FIRST one only; that
+  file's parent folder is then applied to every other selected cloud by
+  matching **its own existing filename** — one dialog re-points several
+  relocated clouds at once. A cloud with no match in the new folder is
+  left at its old path and reported in a summary warning, never silently
+  dropped.
 
 `_ensure_clouds_present`'s existing batch-confirm-then-relink flow (before
 any cloud read) is unaffected by any of this — it drives `_relink_cloud`
@@ -471,7 +449,7 @@ churn (the old churn freed items still referenced by a pending
 `*_draw_requested` signal.
 
 **Preview pixmap hardening (`canvas.pil_to_pixmap`)**: two defensive fixes
-from a crash report on a large scan-group project, neither fully confirmed
+from a crash report on a large-cloud project, neither fully confirmed
 as root cause (Qt/PyQt6 ship no debug symbols for the crashing frames) but
 both cheap and well-justified regardless:
 - `QImage(data, w, h, stride, fmt)` is immediately `.copy()`'d — the

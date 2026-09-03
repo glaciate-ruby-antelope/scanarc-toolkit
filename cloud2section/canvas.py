@@ -1303,6 +1303,8 @@ class TopViewCanvas(_CloudCanvas):
 
     facade_draw_requested = pyqtSignal(str, list, list)   # mode, p1_world, p2_world
     region_draw_requested = pyqtSignal(list, list)         # p1_world, p2_world
+    orientation_draw_requested = pyqtSignal(list, list)    # p1_world, p2_world --
+                                                            # "Align to building axes" pick
 
     def add_facade_item(
         self,
@@ -1337,6 +1339,18 @@ class TopViewCanvas(_CloudCanvas):
             if abs(p2[0] - p1[0]) < 0.1 or abs(p2[1] - p1[1]) < 0.1:
                 return   # degenerate (near-zero width or height) -- ignore
             self.region_draw_requested.emit(p1, p2)
+            return
+        if self._draw_mode == "orient":
+            # No Shift-axis-snap: the whole point of this pick is an
+            # arbitrary (usually non-axis-aligned) facade bearing, in the
+            # RAW/pre-alignment frame -- see
+            # MainWindow._on_orientation_drawn / geometry.alignment_angle_deg.
+            p1 = list(self._tf.scene_to_world(start.x(), start.y()))
+            p2 = list(self._tf.scene_to_world(end.x(), end.y()))
+            dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+            if math.sqrt(dx * dx + dy * dy) < 0.1:
+                return
+            self.orientation_draw_requested.emit(p1, p2)
             return
         end = _snap_end(start, end)
         p1 = list(self._tf.scene_to_world(start.x(), start.y()))

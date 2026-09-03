@@ -9,6 +9,7 @@ Commands
 """
 
 import json
+import math
 import multiprocessing as mp
 import os
 import shutil
@@ -23,7 +24,8 @@ import numpy as np
 from .freecad_macro import generate_macro
 from .geometry import define_vertical_plane, facade_alpha_degrees
 from .project import (
-    CloudDef, Project, SectionDef, PlanDef, compute_drawing_numbers, load_project,
+    CloudDef, Project, SectionDef, PlanDef, Transform, compute_drawing_numbers,
+    is_georeferenced, load_project, resolve_world_transform,
 )
 from .projection import (
     generate_xray, generate_surface, generate_xray_plan_regions, overlay_section_cut,
@@ -343,7 +345,112 @@ def _reconcile_numbered_filenames(images: list[dict], proj) -> None:
         img["filepath"] = str(new_path)
 
 
-def _load_points(las_file: Path, quiet: bool = False) -> tuple[np.ndarray, np.ndarray | None]:
+def _apply_transform(xyz: np.ndarray, transform: Transform | None) -> np.ndarray:
+    """Apply a project.Transform to a raw (N,3) float64 xyz array, in
+    place: translate first, then rotate about +Z (CCW, degrees) -- see
+    project.resolve_world_transform for how the two are derived, and
+    geometry.alignment_angle_deg for the rotation's sign convention. Must
+    run on a float64 array, before any float32 downcast downstream -- at
+    LV95 magnitude (~2.68e6) float32 resolution is ~0.25 m, worse than the
+    5 mm default cell_size (see projection.py's plan/preview rasterizer).
+    No-op for transform=None or an identity transform, so every existing
+    call site that doesn't pass one behaves exactly as before this
+    feature."""
+    if transform is None or transform.is_identity:
+        return xyz
+    tx, ty, tz = transform.translate
+    if tx or ty or tz:
+        xyz[:, 0] += tx
+        xyz[:, 1] += ty
+        xyz[:, 2] += tz
+    rot = transform.rotate_ccw_deg
+    if rot:
+        rad = math.radians(rot)
+        c, s = math.cos(rad), math.sin(rad)
+        x = xyz[:, 0].copy()
+        y = xyz[:, 1].copy()
+        xyz[:, 0] = c * x - s * y
+        xyz[:, 1] = s * x + c * y
+    return xyz
+
+
+def _cloud_bbox(path: Path) -> tuple[float, float, float, float] | None:
+    """Best-effort raw XY bounding box (x_min, y_min, x_max, y_max) from the
+    file header alone (no point data read) -- feeds project.is_georeferenced
+    to decide whether this cloud's coordinates are LV95-scale (millions of
+    metres) or already local-scale. Mirrors _cloud_point_count's
+    header-only, best-effort style: returns None (treated as "not
+    georeferenced", the safe default) rather than raising, on any failure
+    or when a header doesn't declare bounds."""
+    try:
+        if path.suffix.lower() == ".e57":
+            import pye57
+            e57 = pye57.E57(str(path))
+            try:
+                x_min = y_min = x_max = y_max = None
+                for i in range(e57.scan_count):
+                    header = e57.get_header(i)
+                    if not header.point_count:
+                        continue
+                    try:
+                        b = header.cartesianBounds
+                        bx0, bx1 = b["xMinimum"].value(), b["xMaximum"].value()
+                        by0, by1 = b["yMinimum"].value(), b["yMaximum"].value()
+                    except Exception:
+                        # Header doesn't declare cartesianBounds -- sample
+                        # the first chunk instead. LV95-vs-local is a
+                        # million-metre-scale distinction, so an
+                        # approximate bbox from one chunk is plenty for
+                        # this binary decision.
+                        try:
+                            xyz, _rgb = next(_iter_e57_scan_chunks(
+                                e57, i, colors=False, chunk_pts=200_000,
+                            ))
+                        except StopIteration:
+                            continue
+                        if len(xyz) == 0:
+                            continue
+                        bx0, bx1 = float(xyz[:, 0].min()), float(xyz[:, 0].max())
+                        by0, by1 = float(xyz[:, 1].min()), float(xyz[:, 1].max())
+                    x_min = bx0 if x_min is None else min(x_min, bx0)
+                    x_max = bx1 if x_max is None else max(x_max, bx1)
+                    y_min = by0 if y_min is None else min(y_min, by0)
+                    y_max = by1 if y_max is None else max(y_max, by1)
+                if x_min is None:
+                    return None
+                return (x_min, y_min, x_max, y_max)
+            finally:
+                e57.close()
+        with laspy.open(path) as f:
+            h = f.header
+            return (float(h.mins[0]), float(h.mins[1]), float(h.maxs[0]), float(h.maxs[1]))
+    except Exception:
+        return None
+
+
+def _project_bbox(proj: "Project") -> tuple[float, float, float, float] | None:
+    """Merged raw XY bbox across every project cloud (see _cloud_bbox) --
+    None if ANY cloud's bbox couldn't be determined (safe default: treated
+    as not-georeferenced by is_georeferenced, never silently mis-translate
+    a cloud we couldn't inspect)."""
+    x_min = y_min = x_max = y_max = None
+    for cd in proj.clouds:
+        b = _cloud_bbox(cd.path)
+        if b is None:
+            return None
+        bx0, by0, bx1, by1 = b
+        x_min = bx0 if x_min is None else min(x_min, bx0)
+        x_max = bx1 if x_max is None else max(x_max, bx1)
+        y_min = by0 if y_min is None else min(y_min, by0)
+        y_max = by1 if y_max is None else max(y_max, by1)
+    if x_min is None:
+        return None
+    return (x_min, y_min, x_max, y_max)
+
+
+def _load_points(
+    las_file: Path, quiet: bool = False, transform: Transform | None = None,
+) -> tuple[np.ndarray, np.ndarray | None]:
     """Load XYZ (and RGB if available) from a LAS/LAZ or E57 file.
 
     `quiet=True` suppresses the two progress lines below -- used by
@@ -351,6 +458,11 @@ def _load_points(las_file: Path, quiet: bool = False) -> tuple[np.ndarray, np.nd
     streaming render loads that same unit TWICE (once per pass); without
     this a scan-group project's `run()` output would otherwise double up
     "Loading .../points loaded" noise relative to a non-streaming run.
+
+    `transform`, when given, is applied once here (in float64, right after
+    the raw read) via _apply_transform -- the single choke point every
+    non-streaming load and every "whole"-unit streaming load passes
+    through.
 
     Returns:
         (xyz, rgb) where xyz is (N,3) float64 and rgb is (N,3) uint8 or None.
@@ -362,6 +474,7 @@ def _load_points(las_file: Path, quiet: bool = False) -> tuple[np.ndarray, np.nd
         xyz, rgb = _load_e57(las_file)
     else:
         xyz, rgb = _load_las(las_file)
+    xyz = _apply_transform(xyz, transform)
     if not quiet:
         click.echo(f"  {len(xyz):,} points loaded" +
                    ("  (RGB)" if rgb is not None else "  (no RGB)"))
@@ -425,14 +538,22 @@ def _e57_scan_fields(header, colors: bool):
     return coordinate_system, fields, valid_field
 
 
-def _iter_e57_scan_chunks(e57, scan_index: int, colors: bool, chunk_pts: int = _E57_READ_CHUNK_PTS):
+def _iter_e57_scan_chunks(
+    e57, scan_index: int, colors: bool, chunk_pts: int = _E57_READ_CHUNK_PTS,
+    transform: Transform | None = None,
+):
     """Yield (xyz_chunk, rgb_chunk_or_None) for one scan in bounded-size
     pieces, applying the same per-scan pose transform and invalid-point
     filtering `pye57.E57.read_scan` does -- just per chunk instead of once
     over a whole-scan buffer. `transform=True` is pye57's default and the
     behaviour CLAUDE.md warns not to redo manually for `read_scan`; this
     bypasses `read_scan` entirely, so it must (and does, below) apply the
-    pose itself via the same `E57.to_global`."""
+    pose itself via the same `E57.to_global`.
+
+    `transform` (project.Transform), when given, is applied per chunk right
+    after that pose transform -- the world->local translate+rotate (see
+    project.resolve_world_transform), in float64, before any float32
+    downcast downstream."""
     import pye57
     from pye57.e57 import COORDINATE_SYSTEMS
     from pye57.utils import convert_spherical_to_cartesian
@@ -470,6 +591,7 @@ def _iter_e57_scan_chunks(e57, scan_index: int, colors: bool, chunk_pts: int = _
                 xyz = xyz[valid]
             if has_pose:
                 xyz = pye57.E57.to_global(xyz, rotation, translation)
+            xyz = _apply_transform(xyz, transform)
             rgb = None
             if colors and "colorRed" in data:
                 cr = np.asarray(data["colorRed"][:n],   dtype=np.float32)
@@ -754,9 +876,13 @@ class CloudUnitReader:
     exactly twice in total (per loader used), matching the non-chunked
     per-file design's I/O cost."""
 
-    def __init__(self, chunk_pts: int = _STREAM_E57_CHUNK_PTS, quiet: bool = False):
+    def __init__(
+        self, chunk_pts: int = _STREAM_E57_CHUNK_PTS, quiet: bool = False,
+        transform: Transform | None = None,
+    ):
         self._chunk_pts = chunk_pts
         self._quiet = quiet
+        self._transform = transform
         self._state: dict[tuple, list] = {}       # (path, scan_idx) -> [e57, gen, chunks_left]
         self._state_rgb: dict[tuple, list] = {}    # same, for the colour reader
 
@@ -764,7 +890,7 @@ class CloudUnitReader:
         """Resolve one `_stream_units` unit to its `(N,3)` float64 xyz array
         -- the shared `load_fn` xray streaming and the preview expect."""
         if unit[0] == "whole":
-            xyz, _rgb = _load_points(unit[1], quiet=self._quiet)
+            xyz, _rgb = _load_points(unit[1], quiet=self._quiet, transform=self._transform)
             return xyz
         _, p, scan_idx, n_chunks = unit
         return self.read_chunk(p, scan_idx, n_chunks)
@@ -773,7 +899,7 @@ class CloudUnitReader:
         """Resolve one unit to its `(xyz, rgb|None)` pair -- surface
         streaming's `load_xyzrgb_fn`."""
         if unit[0] == "whole":
-            return _load_points(unit[1], quiet=self._quiet)
+            return _load_points(unit[1], quiet=self._quiet, transform=self._transform)
         _, p, scan_idx, n_chunks = unit
         return self.read_chunk_rgb(p, scan_idx, n_chunks)
 
@@ -795,7 +921,10 @@ class CloudUnitReader:
         if st is None:
             import pye57
             e57 = pye57.E57(str(path))
-            gen = _iter_e57_scan_chunks(e57, scan_idx, colors=colors, chunk_pts=self._chunk_pts)
+            gen = _iter_e57_scan_chunks(
+                e57, scan_idx, colors=colors, chunk_pts=self._chunk_pts,
+                transform=self._transform,
+            )
             st = [e57, gen, n_chunks]
         e57, gen, chunks_left = st
         try:
@@ -823,7 +952,7 @@ class CloudUnitReader:
 
 
 def _load_all_clouds(
-    clouds: list[CloudDef],
+    clouds: list[CloudDef], transform: Transform | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, dict[str, int]]:
     """Load and concatenate all project clouds into one resident array set.
 
@@ -842,13 +971,13 @@ def _load_all_clouds(
     if len(clouds) == 1:
         # Single cloud (the common case): use the loaded arrays directly —
         # no concatenation buffer, no full-size copy.
-        xyz, rgb = _load_points(clouds[0].path)
+        xyz, rgb = _load_points(clouds[0].path, transform=transform)
         return xyz, rgb, np.zeros(len(xyz), dtype=np.uint16), name_to_idx
 
     counts = [_cloud_point_count(c.path) for c in clouds]
     if any(c is None for c in counts):
         # Header counts unavailable for some cloud — fall back to load-then-concat.
-        return _load_all_clouds_fallback(clouds, name_to_idx)
+        return _load_all_clouds_fallback(clouds, name_to_idx, transform=transform)
 
     n_total = sum(counts)
     points = np.empty((n_total, 3), dtype=np.float64)
@@ -857,11 +986,11 @@ def _load_all_clouds(
 
     off = 0
     for i, cd in enumerate(clouds):
-        xyz, rgb = _load_points(cd.path)
+        xyz, rgb = _load_points(cd.path, transform=transform)
         n = len(xyz)
         if off + n > n_total:
             # Header undercounted — bail to the safe path with what we know.
-            return _load_all_clouds_fallback(clouds, name_to_idx)
+            return _load_all_clouds_fallback(clouds, name_to_idx, transform=transform)
         points[off:off + n] = xyz
         source[off:off + n] = i
         if rgb is not None and colors is None:
@@ -881,6 +1010,7 @@ def _load_all_clouds(
 
 def _load_all_clouds_fallback(
     clouds: list[CloudDef], name_to_idx: dict[str, int],
+    transform: Transform | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, dict[str, int]]:
     """Concatenation path when header point counts are unavailable."""
     xyz_parts: list[np.ndarray] = []
@@ -888,7 +1018,7 @@ def _load_all_clouds_fallback(
     src_parts: list[np.ndarray] = []
     any_rgb = False
     for i, cd in enumerate(clouds):
-        xyz, rgb = _load_points(cd.path)
+        xyz, rgb = _load_points(cd.path, transform=transform)
         xyz_parts.append(xyz)
         rgb_parts.append(rgb)
         src_parts.append(np.full(len(xyz), i, dtype=np.uint16))
@@ -928,6 +1058,7 @@ def _process_vertical(
     transparent: bool = False,
     dark_background: bool = False,
     stream_clouds: list[CloudDef] | None = None,
+    transform: Transform | None = None,
 ) -> dict:
     """
     Generate section image for a vertical section (facade or cut).
@@ -960,7 +1091,7 @@ def _process_vertical(
         if render_mode == "surface" and not any(_e57_has_rgb(cd.path) for cd in stream_clouds):
             click.echo(f"    {name}: no RGB data — using xray")
             render_mode = "xray"
-        reader = CloudUnitReader()
+        reader = CloudUnitReader(transform=transform)
         try:
             if render_mode == "surface":
                 units, unit_cloud_id, local_idx = _stream_units_by_cloud(stream_clouds)
@@ -1109,6 +1240,7 @@ def _process_plan(
     transparent: bool = False,
     dark_background: bool = False,
     stream_clouds: list[CloudDef] | None = None,
+    transform: Transform | None = None,
 ) -> dict:
     """
     Generate section image for a horizontal plan section.
@@ -1145,7 +1277,7 @@ def _process_plan(
             if not any(_e57_has_rgb(cd.path) for cd in stream_clouds):
                 click.echo(f"    {plan.name}: no RGB data — using xray")
                 render_mode = "xray"
-        reader = CloudUnitReader()
+        reader = CloudUnitReader(transform=transform)
         try:
             if render_mode == "surface":
                 units, unit_cloud_id, local_idx = _stream_units_by_cloud(stream_clouds)
@@ -1347,6 +1479,25 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
     proj = load_project(project_file)
     proj.output_dir.mkdir(parents=True, exist_ok=True)
 
+    # Georeference detection + the resulting world->local transform (see
+    # project.is_georeferenced/resolve_world_transform): a project whose
+    # clouds' raw bbox doesn't contain the origin is treated as a real
+    # CH1903+/LV95 export and its origin_e/n/elevation become an actual
+    # translation, not just annotation -- refuse to render rather than
+    # silently corrupt every plan/preview with LV95-scale coordinates (see
+    # _apply_transform's float32 precision note) if the local zero hasn't
+    # been set yet.
+    project_bbox = _project_bbox(proj)
+    georeferenced = is_georeferenced(project_bbox)
+    if georeferenced and (proj.origin_e is None or proj.origin_n is None):
+        raise click.ClickException(
+            "This project's point cloud(s) look georeferenced (CH1903+/LV95 "
+            "-- their bounding box is nowhere near the origin), but no local "
+            "zero is set. Set origin_e/origin_n (and usually origin_elevation) "
+            "under [project] before rendering."
+        )
+    transform = resolve_world_transform(proj, georeferenced)
+
     # Filter by --only if given
     filter_names = set(only) if only else None
 
@@ -1399,6 +1550,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
                 file_stem      = _numbered_stem(sec_type, sec.name),
                 transparent    = proj.transparent_background,
                 dark_background = proj.dark_background,
+                transform      = transform,
             )
             if sec_type == "section":
                 kw["apply_cut_overlay"] = True
@@ -1424,6 +1576,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
             file_stem      = _numbered_stem("plan", plan.name),
             transparent    = proj.transparent_background,
             dark_background = proj.dark_background,
+            transform      = transform,
         ), plan.name))
 
     # ── Per-job streaming decision ──────────────────────────────────────────
@@ -1476,7 +1629,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
         else:
             wanted = {n for kw in non_streaming_kws for n in kw["clouds"]}
             resident_clouds = [cd for cd in proj.clouds if cd.name in wanted]
-        points, colors, source, name_to_idx = _load_all_clouds(resident_clouds)
+        points, colors, source, name_to_idx = _load_all_clouds(resident_clouds, transform=transform)
         _WORKER_POINTS, _WORKER_COLORS = points, colors
         _WORKER_SOURCE, _WORKER_NAME_TO_IDX = source, name_to_idx
         for cd in resident_clouds:
@@ -1933,7 +2086,27 @@ def probe(project_file: Path, section_name: str):
         )
     sec, sec_type = match
 
-    points, _colors, source, name_to_idx = _load_all_clouds(proj.clouds)
+    # Same georeference detection/transform as `run()` -- the printed bbox/
+    # histogram below must be in the same (local) frame the picks are made
+    # in, or the diagnostic becomes misleading.
+    project_bbox = _project_bbox(proj)
+    georeferenced = is_georeferenced(project_bbox)
+    if georeferenced and (proj.origin_e is None or proj.origin_n is None):
+        raise click.ClickException(
+            "This project's point cloud(s) look georeferenced (CH1903+/LV95 "
+            "-- their bounding box is nowhere near the origin), but no local "
+            "zero is set. Set origin_e/origin_n (and usually origin_elevation) "
+            "under [project] before probing."
+        )
+    transform = resolve_world_transform(proj, georeferenced)
+    if not transform.is_identity:
+        click.echo(
+            "  [NOTE] project origin/rotation set -- coordinates below are "
+            "in the LOCAL frame (post-transform), not raw LV95/scanner "
+            "coordinates (see CLAUDE.md's Georeference section)."
+        )
+
+    points, _colors, source, name_to_idx = _load_all_clouds(proj.clouds, transform=transform)
     cloud, _, _ = _select_subset(points, None, source, name_to_idx, sec.clouds)
     if sec.clouds:
         click.echo(f"  (clouds: {', '.join(sec.clouds)})")
