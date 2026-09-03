@@ -1,18 +1,19 @@
 """Georeferenced-cloud auto-detection + the world->local transform baked
 into raw cloud coordinates at load time (project.is_georeferenced /
 resolve_world_transform, cli._apply_transform/_cloud_bbox), and the sign
-identity tying geometry.alignment_angle_deg's "Align to building axes"
-pick to freecad_macro._north_symbol's `-north_deg` arrow rotation and
-ifc_export._georeference's `TrueNorth = (sin theta, cos theta)` formula --
-see CLAUDE.md's Georeference section and geometry.alignment_angle_deg's
-docstring for the derivation this test suite pins."""
+identity tying the "Align to Building Axes" drag handle
+(geometry.align_handle_angle_deg) to freecad_macro._north_symbol's
+`-north_deg` arrow rotation and ifc_export._georeference's
+`TrueNorth = (sin theta, cos theta)` formula -- see CLAUDE.md's
+Georeference section and geometry.py's "Align to Building Axes handle"
+section for the derivation this test suite pins."""
 
 import math
 
 import numpy as np
 import pytest
 
-from cloud2section.geometry import alignment_angle_deg, define_vertical_plane
+from cloud2section.geometry import align_handle_angle_deg, align_handle_offset
 from cloud2section.project import Transform, is_georeferenced, resolve_world_transform
 
 
@@ -162,165 +163,127 @@ class TestCloudBbox:
         assert is_georeferenced(bbox) is True
 
 
-# ── geometry.alignment_angle_deg + the north_deg sign identity ──────────────
+class TestMergeCloudBboxes:
+    """Regression test for a real reported bug: a multi-cloud project where
+    ONE cloud's bbox couldn't be read used to silently void detection for
+    the WHOLE project (falls back to "not georeferenced" -> no translation
+    applied -> raw LV95-magnitude coordinates hit projection.py's float32
+    cast -> vertical banding ("barcode") artifacts in the preview, with no
+    error shown). A cloud whose bbox can't be read must be excluded from
+    the merge, not treated as voiding it -- one confidently-read
+    LV95-scale cloud is enough to detect the whole (aligned) project as
+    georeferenced."""
 
-class TestAlignmentAngleSignIdentity:
-    """Pins the identity documented in geometry.alignment_angle_deg's
-    docstring: the SAME angle that (a) alignment_angle_deg returns from a
-    raw-frame facade pick, and that (b) becomes north_deg, and that (c) is
-    the rotation cli._apply_transform actually applies to the cloud (as
-    -north_deg, via project.resolve_world_transform) -- must simultaneously
-    make the picked edge axis-parallel AND keep the true-north arrow
-    formulas (freecad_macro._north_symbol's `-north_deg` CCW rotation,
-    ifc_export._georeference's `TrueNorth = (sin theta, cos theta)`)
-    pointing at the same real-world direction as before the rotation.
+    def test_one_unreadable_cloud_does_not_void_detection(self, tmp_path):
+        from cloud2section.cli import _merge_cloud_bboxes
+        import laspy
+        las = laspy.create(point_format=0, file_version="1.2")
+        las.x = np.array([2_683_400.0, 2_683_460.0])
+        las.y = np.array([1_247_800.0, 1_247_850.0])
+        las.z = np.array([450.0, 460.0])
+        geo_path = tmp_path / "geo.laz"
+        las.write(str(geo_path))
 
-    A future edit that flips a sign in alignment_angle_deg or
-    resolve_world_transform breaks this test even though the picked edge
-    might still LOOK axis-aligned on screen -- see the "off-by-sign... would
-    still look orthogonal" warning in CLAUDE.md/the design plan.
+        missing_path = tmp_path / "does_not_exist.laz"   # _cloud_bbox -> None
 
-    Each test below cross-checks alignment_angle_deg's output against a
-    value derived a DIFFERENT way (independent trigonometry, or the
-    production cli._apply_transform applied to real coordinates) -- never
-    against a hand-rolled reimplementation of the same rotation formula the
-    function under test already uses, which would pass even if BOTH sides
-    were wrong the same way (e.g. `alignment_angle_deg` returning the
-    negated angle)."""
+        bbox = _merge_cloud_bboxes([geo_path, missing_path])
+        assert bbox is not None
+        assert is_georeferenced(bbox) is True
 
-    @pytest.mark.parametrize("bearing_deg", [0.0, 30.0, 60.0, 120.0, -40.0, 179.0])
-    def test_known_bearing_produces_the_expected_angle(self, bearing_deg):
-        """Independent derivation, no cli/geometry rotation code involved:
-        in the raw frame, +Y is true north, so a wall at compass bearing
-        `bearing_deg` (clockwise from north) points along
-        (sin(bearing), cos(bearing)) by the textbook bearing formula.
-        `facade_alpha_degrees`'s CCW-from-+X convention gives
-        atan2(cos(bearing), sin(bearing)) == 90 - bearing for that same
-        vector (a fixed trig identity, not something either function
-        computes) -- so alignment_angle_deg must return exactly that,
-        independent of how it's implemented internally."""
-        rad = math.radians(bearing_deg)
-        p1 = [0.0, 0.0]
-        p2 = [10.0 * math.sin(rad), 10.0 * math.cos(rad)]
-        angle = alignment_angle_deg(p1, p2)
-        expected = 90.0 - bearing_deg
-        # Compare via sin/cos, not the raw degree value, so the line's
-        # direction-independent +/-180 ambiguity (p1->p2 vs p2->p1, which
-        # alignment_angle_deg does NOT resolve on its own) doesn't fail an
-        # otherwise-correct result.
-        assert math.cos(math.radians(angle - expected)) == pytest.approx(1.0, abs=1e-9)
+    def test_every_cloud_unreadable_returns_none(self, tmp_path):
+        from cloud2section.cli import _merge_cloud_bboxes
+        bbox = _merge_cloud_bboxes([
+            tmp_path / "a.laz", tmp_path / "b.laz",
+        ])
+        assert bbox is None
+        assert is_georeferenced(bbox) is False
+
+# ── "Align to Building Axes" handle: the north_deg sign identity ────────────
+
+class TestAlignHandleSignIdentity:
+    """Pins the identity documented in geometry.py's "Align to Building
+    Axes handle" section: the drag handle's angle_deg (as read directly off
+    a mouse drag via align_handle_angle_deg) can be written to `north_deg`
+    with NO extra conversion, because the handle starts each align session
+    at the CURRENT north_deg rather than 0 (see gui.MainWindow._apply_align
+    -- `_align_start_angle`).
+
+    The cross-check below never re-derives the claim by hand-rolling the
+    same rotation formula the code under test already uses -- that would
+    pass even if BOTH sides were wrong the same way. Instead it calls
+    project.resolve_world_transform + cli._apply_transform TWICE, once for
+    the align session's starting north_deg and once for the candidate
+    handle_angle, and checks the two results agree with what
+    canvas.TopViewCanvas.set_preview_rotation's live feedback claims will
+    happen -- see its docstring for the same derivation, duplicated there
+    only as a comment, never as a second implementation."""
+
+    @pytest.mark.parametrize("start_deg,handle_deg", [
+        (0.0, 0.0), (0.0, 30.0), (0.0, -40.0),
+        (12.5, 12.5), (12.5, 47.0), (-60.0, 10.0), (170.0, -170.0),
+    ])
+    def test_rotating_the_old_local_content_by_delta_reproduces_the_new_transform(
+        self, start_deg, handle_deg,
+    ):
+        from cloud2section.cli import _apply_transform
+
+        raw = np.array([[3.0, -2.0, 0.0], [1.0, 5.0, 0.0]])   # 2 arbitrary points
+
+        old_local = _apply_transform(
+            raw.copy(),
+            resolve_world_transform(_FakeProj(north_deg=start_deg), georeferenced=False),
+        )
+        new_local_actual = _apply_transform(
+            raw.copy(),
+            resolve_world_transform(_FakeProj(north_deg=handle_deg), georeferenced=False),
+        )
+
+        # canvas.TopViewCanvas.set_preview_rotation's claim: Qt
+        # setRotation(delta) on the OLD pixmap, delta = handle_deg -
+        # start_deg, visually reproduces the NEW local frame. That Qt
+        # rotation corresponds to a WORLD CCW rotation of -delta applied to
+        # the old local content (see its docstring) -- reproduce that here
+        # with a plain rotation matrix, independent of both
+        # _apply_transform and canvas.py.
+        delta = handle_deg - start_deg
+        rad = math.radians(-delta)
+        c, s = math.cos(rad), math.sin(rad)
+        rot = np.array([[c, -s], [s, c]])
+        new_local_predicted = old_local.copy()
+        new_local_predicted[:, :2] = old_local[:, :2] @ rot.T
+
+        assert np.allclose(new_local_actual, new_local_predicted, atol=1e-9)
 
     @pytest.mark.parametrize("angle_deg", [0.0, 12.5, 37.0, -25.0, 90.0, 179.9])
-    def test_true_north_vector_survives_apply_transform_matching_ifc_formula(self, angle_deg):
+    def test_handle_angle_matches_ifc_true_north_formula(self, angle_deg):
         """Different code path than the arrow/IFC formula: run the ACTUAL
         production cli._apply_transform on the real raw true-north vector
-        (0, 1) with the transform resolve_world_transform derives from this
-        north_deg, and check the result against ifc_export._georeference's
-        independently-defined TrueNorth = (sin(theta), cos(theta)) formula.
-        A sign error in resolve_world_transform's `-proj.north_deg` (not
-        alignment_angle_deg -- that's not involved here at all) would show
-        up here even though it's invisible to a test that only checks "some
-        axis got aligned"."""
+        (0, 1) with the transform resolve_world_transform derives from
+        north_deg == angle_deg (i.e. a handle dragged straight to that
+        angle_deg and applied), and check the result against
+        ifc_export._georeference's independently-defined
+        TrueNorth = (sin(theta), cos(theta)) formula."""
         from cloud2section.cli import _apply_transform
         t = resolve_world_transform(_FakeProj(north_deg=angle_deg), georeferenced=False)
-        true_north_local = _apply_transform(
-            np.array([[0.0, 1.0, 0.0]]), t,
-        )[0, :2]
+        true_north_local = _apply_transform(np.array([[0.0, 1.0, 0.0]]), t)[0, :2]
 
         theta = math.radians(angle_deg)
         expected = (math.sin(theta), math.cos(theta))   # ifc_export._georeference's formula
         assert tuple(true_north_local) == pytest.approx(expected, abs=1e-9)
 
-    @pytest.mark.parametrize("bearing_deg", [10.0, 55.0, -70.0, 150.0])
-    def test_end_to_end_wall_lands_on_the_correct_signed_axis(self, bearing_deg):
-        """The full chain, using only production functions: a wall at a
-        known compass bearing -> alignment_angle_deg -> resolve_world_transform
-        -> cli._apply_transform on the wall's own raw endpoints. Must land
-        with p2 in the SAME signed direction as p1->p2 originally pointed
-        (a specific axis+sign, not just "some axis" -- a mirrored/negated
-        rotation would also produce an axis-parallel result and pass a
-        weaker check)."""
-        from cloud2section.cli import _apply_transform
-        rad = math.radians(bearing_deg)
-        p1_raw = np.array([0.0, 0.0, 0.0])
-        p2_raw = np.array([10.0 * math.sin(rad), 10.0 * math.cos(rad), 0.0])
 
-        angle = alignment_angle_deg(list(p1_raw[:2]), list(p2_raw[:2]))
-        t = resolve_world_transform(_FakeProj(north_deg=angle), georeferenced=False)
-        pts_local = _apply_transform(np.stack([p1_raw, p2_raw]), t)
-        direction = pts_local[1] - pts_local[0]
+class TestSecondAlignSessionIsIdempotent:
+    """Re-entering align mode after a committed alignment, and applying
+    with NO drag (handle stays at the session's starting angle -- see
+    gui.MainWindow._toggle_align_mode's `_align_start_angle`), must leave
+    north_deg unchanged. Trivial by construction (the handle starts AT
+    north_deg and align_handle_angle_deg/align_handle_offset are exact
+    inverses -- see test_geometry.py), but worth pinning explicitly since
+    this exact property is what replaced the old 2-point-pick design's
+    "convert back to the raw frame" step."""
 
-        # The pre-transform bearing vector (sin, cos, 0) rotated by
-        # t.rotate_ccw_deg CCW about +Z lands on the SAME signed local axis
-        # every time (never the mirror image) -- assert against that
-        # directly computed expectation, independent of alignment_angle_deg.
-        rho = math.radians(t.rotate_ccw_deg)
-        c, s = math.cos(rho), math.sin(rho)
-        expected_dir = np.array([
-            c * p2_raw[0] - s * p2_raw[1], s * p2_raw[0] + c * p2_raw[1], 0.0,
-        ])
-        assert np.allclose(direction, expected_dir, atol=1e-9)
-        assert min(abs(direction[0]), abs(direction[1])) == pytest.approx(0.0, abs=1e-7)
-
-
-class TestInvertTransformXY:
-    """project.invert_transform_xy is the one piece of new math with no
-    coverage anywhere else -- gui.MainWindow._on_orientation_drawn uses it
-    to convert an "Align to Building Axes" pick (made on the currently
-    displayed, already-transformed preview) back to the raw frame
-    alignment_angle_deg expects, and a bug here breaks re-alignment
-    silently (the picked edge would still look fine on screen)."""
-
-    def test_round_trip_with_nonzero_translate_and_rotation(self):
-        from cloud2section.cli import _apply_transform
-        from cloud2section.project import invert_transform_xy
-        t = Transform(translate=(-2_683_400.0, -1_247_800.0, -450.0), rotate_ccw_deg=37.0)
-        raw = np.array([[2_683_410.0, 1_247_815.0, 452.0]])
-        local = _apply_transform(raw.copy(), t)
-
-        back = invert_transform_xy(list(local[0, :2]), t)
-        assert back == pytest.approx([raw[0, 0], raw[0, 1]], abs=1e-6)
-
-    def test_identity_transform_is_a_noop(self):
-        from cloud2section.project import invert_transform_xy
-        t = Transform()
-        assert invert_transform_xy([3.0, -4.0], t) == pytest.approx([3.0, -4.0])
-
-
-class TestRealignmentIsIdempotent:
-    """Picking the SAME (now axis-aligned) wall a second time, after a first
-    "Align to Building Axes" pass, must reproduce the same north_deg -- this
-    is what the compose-through-invert_transform_xy design (rather than
-    "only works once from a fresh load") is FOR. Exercises the exact chain
-    gui.MainWindow._on_orientation_drawn runs, without Qt: invert_transform_xy
-    then alignment_angle_deg, against a transform built from the previous
-    pick's own output."""
-
-    @pytest.mark.parametrize("bearing_deg", [15.0, 48.0, -62.0])
-    def test_second_pick_on_the_aligned_wall_reproduces_north_deg(self, bearing_deg):
-        from cloud2section.cli import _apply_transform
-        from cloud2section.project import invert_transform_xy
-
-        rad = math.radians(bearing_deg)
-        p1_raw = [0.0, 0.0]
-        p2_raw = [10.0 * math.sin(rad), 10.0 * math.cos(rad)]
-
-        # First pick: current transform is identity (fresh load).
-        angle_1 = alignment_angle_deg(
-            invert_transform_xy(p1_raw, Transform()),
-            invert_transform_xy(p2_raw, Transform()),
-        )
-        t1 = resolve_world_transform(_FakeProj(north_deg=angle_1), georeferenced=False)
-
-        # The same wall, as it now appears in the rotated local frame.
-        pts_local = _apply_transform(
-            np.array([[p1_raw[0], p1_raw[1], 0.0], [p2_raw[0], p2_raw[1], 0.0]]), t1,
-        )
-
-        # Second pick, on that local-frame wall, composed through t1.
-        angle_2 = alignment_angle_deg(
-            invert_transform_xy(list(pts_local[0, :2]), t1),
-            invert_transform_xy(list(pts_local[1, :2]), t1),
-        )
-
-        assert angle_2 == pytest.approx(angle_1, abs=1e-7)
+    @pytest.mark.parametrize("north_deg", [0.0, 15.0, -85.0, 179.0])
+    def test_no_drag_reproduces_the_same_angle(self, north_deg):
+        dx, dy = align_handle_offset(north_deg, radius=70.0)
+        angle_read_back = align_handle_angle_deg(dx, dy)
+        assert angle_read_back == pytest.approx(north_deg)

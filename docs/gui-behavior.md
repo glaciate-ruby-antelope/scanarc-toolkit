@@ -187,7 +187,10 @@ column). Scans are always pre-merged into a single .e57/.las before being
 brought into a project (see CLAUDE.md's "Point cloud formats") — there is
 no batch-import-as-one-named-unit feature; each `[[clouds]]` entry is its
 own independent row, added via the ordinary "+" button (multi-select file
-dialog).
+dialog). Column 0 (name) is `QHeaderView.ResizeMode.Stretch`, column 1
+(point count) `ResizeToContents` — with no explicit resize mode Qt splits
+the two evenly by default, which cut long cloud filenames off after a few
+characters.
 
 **Point counts are fetched by a background `_PointCountWorker`, never
 synchronously on the GUI thread.** A cache miss shows "…" and queues the
@@ -360,13 +363,19 @@ a multi-GB cloud read. Guards against a second overlapping load.
 **Preview-load progress shows ONLY in the status bar, not a popup dialog.**
 `_load_progress_bar`/`_load_cancel_btn` are permanent status-bar widgets,
 shown by `_start_cloud_load`, hidden by every completion path.
-`_on_load_progress` folds the percentage into the status message text.
-`_load_cancel_btn` reuses the confirm-then-cancel UX
+`_on_load_progress` sets ONLY the stage description as the status message
+(`self._status.showMessage(msg)`) — the percentage is NOT also appended to
+that text, since the progress bar itself already shows it (Qt's default
+"%p%" overlay); duplicating it in both places was a real reported
+complaint. `_load_cancel_btn` reuses the confirm-then-cancel UX
 (`_on_load_cancel_clicked` → `QMessageBox.question` → `_cancel_load`). This
 is its own dedicated pair, separate from `_activity_progress_bar`/
 `_activity_cancel_btn` (see "Progress indicator" above) — the other three
 background activities' shared pair is never touched anywhere in the
-cloud-loading flow.
+cloud-loading flow. A third permanent pair, `_align_reset_btn`/
+`_align_apply_btn`, appears only while "Align to Building Axes" is active
+(see CLAUDE.md/print-pages.md's Georeference section) — plain buttons, not
+a progress indicator.
 
 **`CloudLoader` streams per-file, never resident-loads the whole project**
 — reads each file only ONCE per pass (2 reads/file for both views

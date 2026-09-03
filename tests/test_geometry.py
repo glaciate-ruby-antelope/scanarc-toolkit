@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from cloud2section.geometry import (
+    align_handle_angle_deg, align_handle_offset,
     define_vertical_plane, facade_alpha_degrees, project_to_plane,
     rotated_rect_aabb, rotated_rect_center_half_extents, rotated_rect_corners,
 )
@@ -120,3 +121,31 @@ def test_rotated_rect_aabb_encloses_corners():
     for cx, cy in rotated_rect_corners(p1, p2, angle):
         assert x_min - 1e-9 <= cx <= x_max + 1e-9
         assert y_min - 1e-9 <= cy <= y_max + 1e-9
+
+
+# ── align_handle_angle_deg / align_handle_offset ─────────────────────────────
+
+def test_handle_pointing_up_on_screen_is_angle_zero():
+    # Screen -y is "up" (Qt/scene y-down convention) -- the handle's default,
+    # no-rotation-needed position.
+    assert align_handle_angle_deg(0.0, -50.0) == pytest.approx(0.0)
+
+
+def test_handle_pointing_right_on_screen_is_minus_90():
+    assert align_handle_angle_deg(50.0, 0.0) == pytest.approx(-90.0)
+
+
+def test_handle_pointing_left_on_screen_is_plus_90():
+    assert align_handle_angle_deg(-50.0, 0.0) == pytest.approx(90.0)
+
+
+@pytest.mark.parametrize("angle_deg", [0.0, 30.0, -45.0, 90.0, 179.0, -179.0])
+def test_offset_and_angle_are_inverses(angle_deg):
+    dx, dy = align_handle_offset(angle_deg, 70.0)
+    assert align_handle_angle_deg(dx, dy) == pytest.approx(angle_deg)
+
+
+def test_offset_has_fixed_radius():
+    for angle_deg in (0.0, 37.0, -80.0, 150.0):
+        dx, dy = align_handle_offset(angle_deg, 42.0)
+        assert math.hypot(dx, dy) == pytest.approx(42.0)

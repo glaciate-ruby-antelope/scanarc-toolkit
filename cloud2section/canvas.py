@@ -43,6 +43,7 @@ _REGION_LINE   = QColor(190, 70, 220, 230)
 _HANDLE_FILL   = QColor(255, 255, 255, 230)
 _HANDLE_BORDER = QColor(50, 50, 50, 220)
 _LABEL_COLOR   = QColor(10, 10, 10)
+_ALIGN_LINE    = QColor(255, 140, 0, 240)   # "Align to Building Axes" cross/line/handle
 
 _HANDLE_SIZE = 10  # px
 
@@ -202,6 +203,109 @@ class RotateHandleItem(QGraphicsEllipseItem):
         super().mouseReleaseEvent(event)
         if self._on_release:
             self._on_release()
+
+
+class AlignHandleItem(QGraphicsItem):
+    """"Align to Building Axes" rotation tool: a cross at local zero (world
+    0, 0), a line out to a round draggable handle -- same visual language
+    as PlanRegionItem's RotateHandleItem, but everything here (cross, line,
+    handle) is drawn directly in this ONE item's own zoom-invariant
+    screen-pixel space (ItemIgnoresTransformations on the item itself,
+    rather than nesting a second ignore-transform child inside it) so the
+    whole tool stays a constant, comfortably-draggable size at any zoom
+    level -- there's no "region size" here to scale the handle offset by
+    the way PlanRegionItem does.
+
+    angle_deg uses the SAME degrees-CCW-from-world-+X convention as
+    facade_alpha_degrees/north_deg; the handle visually points "up" (screen
+    -y) at angle_deg == 0 -- see geometry.align_handle_angle_deg/
+    align_handle_offset for the exact conversion and its derivation.
+    Positioned via set_zero_scene_pos(...) at the top canvas's current
+    world-(0,0) scene point -- callers must keep that in sync with the
+    canvas's WorldTransform (e.g. on a fresh preview load) the same way
+    every other item here does."""
+
+    _RADIUS = 70       # px, cross-to-handle distance
+    _HANDLE_R = 7       # px, draggable circle radius
+    _CROSS_R = 9        # px, cross arm half-length
+    _GRAB_R = 14        # px, generous hit-test radius around the handle
+
+    def __init__(
+        self, on_move: Callable[[float], None],
+        on_press: Callable[[], None] | None = None,
+        on_release: Callable[[], None] | None = None,
+    ):
+        super().__init__()
+        self._angle_deg = 0.0
+        self._on_move = on_move
+        self._on_press = on_press
+        self._on_release = on_release
+        self._dragging = False
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        self.setZValue(30)   # above every other canvas item/handle
+        self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+        self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
+
+    def set_angle(self, angle_deg: float):
+        """External update (Reset, or initial show) -- not a drag."""
+        self._angle_deg = angle_deg
+        self.prepareGeometryChange()
+        self.update()
+
+    def angle(self) -> float:
+        return self._angle_deg
+
+    def _handle_local(self) -> QPointF:
+        dx, dy = geometry.align_handle_offset(self._angle_deg, self._RADIUS)
+        return QPointF(dx, dy)
+
+    def boundingRect(self) -> QRectF:
+        pad = self._HANDLE_R + 4
+        r = self._RADIUS + pad
+        return QRectF(-r, -r, 2 * r, 2 * r)
+
+    def paint(self, painter: QPainter, option, widget=None):
+        painter.setPen(QPen(_ALIGN_LINE, 2.0))
+        painter.drawLine(QPointF(-self._CROSS_R, 0), QPointF(self._CROSS_R, 0))
+        painter.drawLine(QPointF(0, -self._CROSS_R), QPointF(0, self._CROSS_R))
+        h = self._handle_local()
+        painter.drawLine(QPointF(0, 0), h)
+        painter.setBrush(QBrush(_HANDLE_FILL))
+        painter.setPen(QPen(_ALIGN_LINE, 1.5))
+        painter.drawEllipse(h, self._HANDLE_R, self._HANDLE_R)
+
+    def _hit_handle(self, pos: QPointF) -> bool:
+        h = self._handle_local()
+        return math.hypot(pos.x() - h.x(), pos.y() - h.y()) <= self._GRAB_R
+
+    def mousePressEvent(self, event):
+        if self._hit_handle(event.pos()):
+            self._dragging = True
+            if self._on_press:
+                self._on_press()
+            event.accept()
+            return
+        event.ignore()
+
+    def mouseMoveEvent(self, event):
+        if not self._dragging:
+            event.ignore()
+            return
+        p = event.pos()
+        self._angle_deg = geometry.align_handle_angle_deg(p.x(), p.y())
+        self.prepareGeometryChange()
+        self.update()
+        self._on_move(self._angle_deg)
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if not self._dragging:
+            event.ignore()
+            return
+        self._dragging = False
+        if self._on_release:
+            self._on_release()
+        event.accept()
 
 
 # ── Direction triangle ────────────────────────────────────────────────────────
@@ -1073,6 +1177,7 @@ class _CloudCanvas(QGraphicsView):
         self.setAcceptDrops(False)
         self.viewport().setAcceptDrops(False)
         self._bg_item: QGraphicsPixmapItem | None = None
+        self._px_scale: float = 1.0
         self._tf: WorldTransform | None = None
         self._items: list = []
         self._selected: object | None = None
@@ -1089,6 +1194,7 @@ class _CloudCanvas(QGraphicsView):
             scene.removeItem(self._bg_item)
         self._tf = tf
         px, px_scale = pil_to_pixmap(img)
+        self._px_scale = px_scale
         self._bg_item = scene.addPixmap(px)
         self._bg_item.setScale(px_scale)
         self._bg_item.setZValue(0)
@@ -1104,6 +1210,33 @@ class _CloudCanvas(QGraphicsView):
             self._bg_item = None
         self._tf = None
         self.scene().setSceneRect(0, 0, 100, 100)
+
+    def has_image(self) -> bool:
+        return self._bg_item is not None
+
+    def set_preview_rotation(self, delta_deg: float, pivot_world: tuple[float, float] = (0.0, 0.0)):
+        """Client-side-only rotation of the background pixmap for immediate
+        "Align to Building Axes" drag feedback -- no re-render, no data
+        touched. `delta_deg` is in the same degrees-CCW-from-world-+X
+        convention as north_deg/facade_alpha_degrees; QGraphicsItem's own
+        setRotation() is clockwise-positive in scene (y-down) space, which
+        is the OPPOSITE handedness of world (y-up) CCW, so this negates
+        twice (once for the CCW->CW convention flip, once more for the
+        world<->scene y-flip) and ends up applying `delta_deg` unchanged --
+        see the derivation in gui.MainWindow._on_align_handle_moved. Pivot
+        is a world point (default local zero); converted to the pixmap
+        item's own pre-scale local coordinates since setTransformOriginPoint
+        is in the item's local, not scene, space."""
+        if self._bg_item is None or self._tf is None:
+            return
+        origin_scene = self._tf.world_to_scene(*pivot_world)
+        scale = self._px_scale or 1.0
+        self._bg_item.setTransformOriginPoint(origin_scene.x() / scale, origin_scene.y() / scale)
+        self._bg_item.setRotation(delta_deg)
+
+    def reset_preview_rotation(self):
+        if self._bg_item is not None:
+            self._bg_item.setRotation(0.0)
 
     def fit_view(self):
         if self._bg_item:
@@ -1303,8 +1436,51 @@ class TopViewCanvas(_CloudCanvas):
 
     facade_draw_requested = pyqtSignal(str, list, list)   # mode, p1_world, p2_world
     region_draw_requested = pyqtSignal(list, list)         # p1_world, p2_world
-    orientation_draw_requested = pyqtSignal(list, list)    # p1_world, p2_world --
-                                                            # "Align to building axes" pick
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._align_handle: AlignHandleItem | None = None
+
+    # ── "Align to Building Axes" handle ─────────────────────────────────────
+
+    def show_align_handle(
+        self, angle_deg: float, on_move: Callable[[float], None],
+        on_press: Callable[[], None] | None = None,
+        on_release: Callable[[], None] | None = None,
+    ):
+        """Create (or re-show) the rotation handle at local zero (world
+        0, 0), starting at `angle_deg` -- see AlignHandleItem's docstring
+        for the angle convention."""
+        self.hide_align_handle()
+        item = AlignHandleItem(on_move, on_press, on_release)
+        item.set_angle(angle_deg)
+        if self._tf is not None:
+            item.setPos(self._tf.world_to_scene(0.0, 0.0))
+        self.scene().addItem(item)
+        self._align_handle = item
+
+    def hide_align_handle(self):
+        if self._align_handle is not None:
+            self.scene().removeItem(self._align_handle)
+            self._align_handle = None
+
+    def set_align_handle_angle(self, angle_deg: float):
+        if self._align_handle is not None:
+            self._align_handle.set_angle(angle_deg)
+
+    def set_image(self, img: Image.Image, tf: WorldTransform):
+        super().set_image(img, tf)
+        # A reload while align mode happens to still be active (e.g. an
+        # unrelated origin edit) must not leave the handle pinned to the
+        # OLD image's local-zero scene point.
+        if self._align_handle is not None:
+            self._align_handle.setPos(tf.world_to_scene(0.0, 0.0))
+
+    def align_handle_active(self) -> bool:
+        return self._align_handle is not None
+
+    def align_handle_angle(self) -> float | None:
+        return None if self._align_handle is None else self._align_handle.angle()
 
     def add_facade_item(
         self,
@@ -1339,18 +1515,6 @@ class TopViewCanvas(_CloudCanvas):
             if abs(p2[0] - p1[0]) < 0.1 or abs(p2[1] - p1[1]) < 0.1:
                 return   # degenerate (near-zero width or height) -- ignore
             self.region_draw_requested.emit(p1, p2)
-            return
-        if self._draw_mode == "orient":
-            # No Shift-axis-snap: the whole point of this pick is an
-            # arbitrary (usually non-axis-aligned) facade bearing, in the
-            # RAW/pre-alignment frame -- see
-            # MainWindow._on_orientation_drawn / geometry.alignment_angle_deg.
-            p1 = list(self._tf.scene_to_world(start.x(), start.y()))
-            p2 = list(self._tf.scene_to_world(end.x(), end.y()))
-            dx, dy = p2[0] - p1[0], p2[1] - p1[1]
-            if math.sqrt(dx * dx + dy * dy) < 0.1:
-                return
-            self.orientation_draw_requested.emit(p1, p2)
             return
         end = _snap_end(start, end)
         p1 = list(self._tf.scene_to_world(start.x(), start.y()))

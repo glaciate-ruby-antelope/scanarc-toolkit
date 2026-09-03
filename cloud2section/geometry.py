@@ -86,34 +86,6 @@ def facade_alpha_degrees(u_hat: np.ndarray) -> float:
     return math.degrees(math.atan2(float(u_hat[1]), float(u_hat[0])))
 
 
-def alignment_angle_deg(p1_xy: list[float], p2_xy: list[float]) -> float:
-    """The new `north_deg` value for a "Align to building axes" pick: 2 XY
-    points picked on a facade edge, taken in the RAW, untransformed (pre-
-    rotation) local frame -- i.e. the frame where a georeferenced cloud's
-    own +Y still points true north, since only translation (not rotation)
-    has been applied there so far.
-
-    Just the picked edge's angle from world +X (`facade_alpha_degrees`,
-    same convention as PlanRegionDef.angle_deg). No extra sign flip is
-    needed: rotating the whole cloud CCW by `rho = -angle` about the origin
-    makes the picked edge parallel to local +X; a vector that pointed along
-    the OLD +Y (true north, since north_deg was 0 in the raw frame) is then
-    represented in the NEW (rotated) local coordinates as
-    R(rho) @ (0, 1) = (-sin(rho), cos(rho)) = (sin(angle), cos(angle)) --
-    which is exactly `ifc_export._georeference`'s existing
-    `TrueNorth = (sin(theta), cos(theta))` with theta = angle, and matches
-    `freecad_macro._north_symbol`'s existing `-north_deg` CCW arrow
-    rotation. So the new `north_deg` is simply `angle` itself -- do not
-    negate or otherwise adjust it, and do not normalise it into [0, 90) (a
-    real building can sit anywhere in [0, 360); an "orthogonal" pick is a
-    line, not a single quadrant, but the SIGNED angle from +X, taken
-    consistently, is what keeps the printed north arrow pointing the right
-    way -- see the project.resolve_world_transform / geometry pinning test.
-    """
-    u_hat = define_vertical_plane(p1_xy, p2_xy)[1]
-    return facade_alpha_degrees(u_hat)
-
-
 # ── Rotated-rectangle helpers (GUI-only: PlanRegionItem in canvas.py) ─────────
 #
 # A plan region rectangle is stored as two diagonally opposite corners
@@ -173,3 +145,30 @@ def rotated_rect_aabb(
     xs = [c[0] for c in corners]
     ys = [c[1] for c in corners]
     return min(xs), min(ys), max(xs), max(ys)
+
+
+# ── "Align to Building Axes" handle (GUI-only: AlignHandleItem in canvas.py) ──
+#
+# The handle lives at local zero (0, 0) in the top canvas's zoom-invariant
+# screen-pixel space (+x right, +y DOWN -- Qt/scene convention, not world's
+# +y-up), a fixed `radius` px from the cross. It visually points "up"
+# (screen -y) when angle_deg == 0 -- the same "no rotation needed" default
+# a compass-style tool intuitively suggests -- while the underlying
+# angle_deg value uses the SAME degrees-CCW-from-world-+X convention as
+# facade_alpha_degrees/north_deg, so a value read off the handle can be
+# written to `north_deg` directly with no extra sign juggling: see
+# gui.MainWindow._apply_align, which starts the handle at the CURRENT
+# north_deg (not 0) precisely so the value it reads back already composes
+# correctly with any prior alignment.
+
+def align_handle_angle_deg(local_dx: float, local_dy: float) -> float:
+    """The angle_deg for a drag handle at local pixel offset (dx, dy) from
+    the cross. Inverse of align_handle_offset."""
+    return math.degrees(math.atan2(-local_dx, -local_dy))
+
+
+def align_handle_offset(angle_deg: float, radius: float) -> tuple[float, float]:
+    """The local pixel offset (dx, dy) for the drag handle at `angle_deg`,
+    `radius` px from the cross. Inverse of align_handle_angle_deg."""
+    rad = math.radians(angle_deg)
+    return (-radius * math.sin(rad), -radius * math.cos(rad))

@@ -30,7 +30,8 @@ from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog, QFormLayout,
-    QAbstractSpinBox, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+    QAbstractSpinBox, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
+    QMainWindow,
     QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSpinBox, QSplitter, QStackedWidget, QStatusBar, QStyle, QTabWidget,
     QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -1106,10 +1107,10 @@ class ProjectSettingsDialog(QDialog):
         #
         # No "North" field here any more: incoming clouds are north-aligned
         # on import, so `north_deg` is fully derived from the main window's
-        # "Align to building axes" pick (see MainWindow._on_orientation_drawn)
+        # "Align to Building Axes" drag handle (see MainWindow._apply_align)
         # instead of hand-typed -- see project.resolve_world_transform and
-        # geometry.alignment_angle_deg for why that pick alone is enough to
-        # keep the printed north arrow correct.
+        # geometry.py's "Align to Building Axes handle" section for why
+        # that alone is enough to keep the printed north arrow correct.
         site_form = _tab("Site")
         self._origin_edits: dict[str, QLineEdit] = {}
         for key, label in (
@@ -1388,7 +1389,7 @@ class ProjectSettingsDialog(QDialog):
         # north_deg has no widget in this dialog any more (see the Site tab
         # comment above) -- it rides along in self._pending via the
         # dict(proj) copy above, untouched here, and is only ever changed by
-        # MainWindow._on_orientation_drawn's "Align to building axes" pick.
+        # MainWindow._apply_align's "Align to Building Axes" drag handle.
 
         date_str = proj.get("drawn_date") or _today_ddmmyyyy()
         date = QDate.fromString(date_str, "dd/MM/yyyy")
@@ -2019,6 +2020,7 @@ class MainWindow(QMainWindow):
         self._state: dict = _default_state()
         self._dirty = False
         self._loader: Optional[CloudLoader] = None
+        self._align_start_angle = 0.0   # north_deg when the current align session began
         self._canvas_items: dict[tuple, object] = {}
         self._point_count_cache: dict[str, Optional[int]] = {}
         self._point_count_pending: set[str] = set()
@@ -2097,6 +2099,22 @@ class MainWindow(QMainWindow):
         self._activity_cancel_btn.clicked.connect(self._on_activity_cancel_clicked)
         self._status.addPermanentWidget(self._activity_progress_bar)
         self._status.addPermanentWidget(self._activity_cancel_btn)
+        # "Align to Building Axes" mode: appears only while the rotation
+        # handle is on screen (see _toggle_align_mode). Reset reverts the
+        # in-progress drag to the orientation this align session started
+        # from (not necessarily 0 -- a second session refining an already-
+        # aligned project starts from that project's current north_deg);
+        # Align commits it and triggers the actual re-render.
+        self._align_reset_btn = QPushButton("Reset")
+        self._align_reset_btn.setFixedWidth(70)
+        self._align_reset_btn.setVisible(False)
+        self._align_reset_btn.clicked.connect(self._reset_align)
+        self._align_apply_btn = QPushButton("Align")
+        self._align_apply_btn.setFixedWidth(70)
+        self._align_apply_btn.setVisible(False)
+        self._align_apply_btn.clicked.connect(self._apply_align)
+        self._status.addPermanentWidget(self._align_reset_btn)
+        self._status.addPermanentWidget(self._align_apply_btn)
         # Restore the last window size/position (falls back to the resize above).
         geo = _settings().value("window_geometry")
         if geo is not None:
@@ -2182,14 +2200,16 @@ class MainWindow(QMainWindow):
 
         self._align_act = QAction("Align to Building Axes…", self)
         self._align_act.setToolTip(
-            "Pick 2 points along a facade edge in the top view to rotate the\n"
-            "whole project so that edge lands parallel to a local axis --\n"
-            "for easier drafting only. Incoming clouds are north-aligned on\n"
-            "import, so this pick also sets the project's true-north offset\n"
-            "(the printed north arrow) automatically -- see the Site tab."
+            "Drag the round handle at local zero in the top view to rotate\n"
+            "the preview so a facade lands parallel to a local axis -- for\n"
+            "easier drafting only. Incoming clouds are north-aligned on\n"
+            "import, so this also sets the project's true-north offset (the\n"
+            "printed north arrow) automatically -- see the Site tab. The\n"
+            "preview rotates live as you drag; nothing is re-rendered until\n"
+            "you click Align. Triggering this again while active cancels."
         )
         self._align_act.setEnabled(False)
-        self._align_act.triggered.connect(lambda: self._start_draw("orient"))
+        self._align_act.triggered.connect(self._toggle_align_mode)
         pm.addAction(self._align_act)
 
         # File → Export submenu (created above, populated here)
@@ -2272,7 +2292,6 @@ class MainWindow(QMainWindow):
         self._top_canvas.facade_draw_requested.connect(self._on_facade_drawn)
         self._side_canvas.plan_draw_requested.connect(self._on_plan_drawn)
         self._top_canvas.region_draw_requested.connect(self._on_region_drawn)
-        self._top_canvas.orientation_draw_requested.connect(self._on_orientation_drawn)
 
         # ── LEFT panel: Clouds / Sections / Parameters, each its own bordered,
         # independently resizable block (vertical splitter). Sitting on the left
@@ -2295,6 +2314,13 @@ class MainWindow(QMainWindow):
         self._cloud_tree = QTreeWidget()
         self._cloud_tree.setHeaderHidden(True)
         self._cloud_tree.setColumnCount(2)
+        # Without an explicit resize mode Qt splits the two columns evenly
+        # by default, cutting the name off after a few characters -- give
+        # column 0 (name) the space, column 1 (point count) only what its
+        # own short text needs.
+        self._cloud_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self._cloud_tree.header().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents)
         self._cloud_tree.setIndentation(14)
         self._cloud_tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._cloud_tree.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -3557,12 +3583,6 @@ class MainWindow(QMainWindow):
             self._tabs.setCurrentIndex(self._tabs.indexOf(self._side_canvas))
             self._side_canvas.start_draw("plan")
             self._status.showMessage("Drag in side view to define a plan band.", 4000)
-        elif mode == "orient":
-            self._tabs.setCurrentIndex(self._tabs.indexOf(self._top_canvas))
-            self._top_canvas.start_draw(mode)
-            self._status.showMessage(
-                "Drag along a facade edge in the top view to align the "
-                "project to it.", 4000)
         else:
             self._tabs.setCurrentIndex(self._tabs.indexOf(self._top_canvas))
             self._top_canvas.start_draw(mode)
@@ -3671,28 +3691,82 @@ class MainWindow(QMainWindow):
         self._bg_enqueue(plan.get("name", ""))
         self._select_region(plan_index, r_index)
 
-    def _on_orientation_drawn(self, p1: list, p2: list):
-        """"Align to Building Axes" pick: 2 points along a facade edge, in
-        the CURRENTLY DISPLAYED (already-transformed) local frame -- see
-        _btn.../_align_act / _start_draw("orient"). Rotates the whole
-        project (about local zero) so that edge becomes axis-parallel, for
-        drafting convenience only; since incoming clouds are north-aligned
-        on import, the resulting angle also IS the new `north_deg` (see
-        geometry.alignment_angle_deg's docstring for the derivation) --
-        there's no separate "true north" step.
+    # ── "Align to Building Axes" ─────────────────────────────────────────────
+    #
+    # A drag handle at local zero (world 0, 0) in the top canvas, rather
+    # than a 2-point pick: dragging it live-rotates the DISPLAYED PREVIEW
+    # PIXMAP only (canvas.TopViewCanvas.set_preview_rotation, no re-render,
+    # no data touched) for immediate feedback, and the handle's angle
+    # (geometry.align_handle_angle_deg) is fed to north_deg only when
+    # "Align" is clicked -- see _apply_align. This also fixes a real user
+    # report: entering align mode used to depend on a facade pick machinery
+    # wired to the SAME preview-load/re-render path a big cloud was already
+    # busy (re)running, so starting to align meant waiting for an
+    # already-stale render to finish first; now nothing backend-side runs
+    # until Align is clicked, and _apply_align cancels any in-flight load
+    # first rather than silently no-op'ing behind it (see _start_cloud_load's
+    # "already loading" guard).
+    #
+    # The handle STARTS at the CURRENT north_deg (not 0) -- see
+    # geometry.py's "Align to Building Axes handle" section for why this
+    # alone is what makes a second/refining align session compose correctly
+    # with a prior one, with no extra "undo the current transform" step
+    # needed (unlike the old 2-point-pick design this replaced).
 
-        The pick must first be converted back to the RAW (untransformed)
-        frame `alignment_angle_deg` expects, by undoing whatever
-        translate+rotate is currently in effect -- this is what lets a
-        SECOND alignment pick (refining an already-rotated project) compose
-        correctly instead of only working once from a fresh load."""
-        from .geometry import alignment_angle_deg
-        from .project import invert_transform_xy
-
-        georeferenced, transform = self._resolve_cloud_transform(self._cloud_paths())
-        angle = alignment_angle_deg(
-            invert_transform_xy(p1, transform), invert_transform_xy(p2, transform),
+    def _toggle_align_mode(self):
+        if self._top_canvas.align_handle_active():
+            self._cancel_align_mode()
+            return
+        if not self._top_canvas.has_image():
+            self._status.showMessage(
+                "Load a point cloud preview first (Add point cloud).", 4000)
+            return
+        self._align_start_angle = float(self._state.get("project", {}).get("north_deg", 0.0))
+        self._tabs.setCurrentIndex(self._tabs.indexOf(self._top_canvas))
+        self._top_canvas.show_align_handle(
+            self._align_start_angle, self._on_align_handle_moved,
         )
+        self._align_reset_btn.setVisible(True)
+        self._align_apply_btn.setVisible(True)
+        self._align_act.setText("Cancel Alignment")
+        self._status.showMessage(
+            "Drag the round handle to rotate the preview, then click Align "
+            "-- or Reset to undo the drag.", 6000)
+
+    def _on_align_handle_moved(self, angle_deg: float):
+        delta = angle_deg - self._align_start_angle
+        self._top_canvas.set_preview_rotation(delta)
+
+    def _reset_align(self):
+        if not self._top_canvas.align_handle_active():
+            return
+        self._top_canvas.set_align_handle_angle(self._align_start_angle)
+        self._top_canvas.reset_preview_rotation()
+
+    def _exit_align_mode(self):
+        # Deliberately does NOT touch the pixmap's live rotation -- callers
+        # decide that themselves (_cancel_align_mode resets it immediately,
+        # _apply_align leaves it rotated as a stand-in until the fresh
+        # render lands, see its comment below).
+        self._top_canvas.hide_align_handle()
+        self._align_reset_btn.setVisible(False)
+        self._align_apply_btn.setVisible(False)
+        self._align_act.setText("Align to Building Axes…")
+
+    def _cancel_align_mode(self):
+        self._top_canvas.reset_preview_rotation()
+        self._exit_align_mode()
+        self._status.showMessage("Alignment cancelled.", 3000)
+
+    def _apply_align(self):
+        angle = self._top_canvas.align_handle_angle()
+        if angle is None:
+            return
+        # Leave the pixmap rotated (not reset) -- it stands in for the
+        # correctly-rotated render until _start_cloud_load's fresh image
+        # replaces it below (a brand-new pixmap item, rotation 0 by
+        # construction), instead of flashing back to unrotated first.
+        self._exit_align_mode()
 
         proj = self._state.setdefault("project", {})
         proj["north_deg"] = angle
@@ -3705,12 +3779,20 @@ class MainWindow(QMainWindow):
                 "no longer be in the right place. Re-pick as needed.", 8000)
         else:
             self._status.showMessage(f"Aligned (north = {angle:.2f}°).", 5000)
-        # Re-render the preview with the new rotation baked in -- skip
-        # silently (no modal) if a cloud file is missing, same reasoning as
-        # the origin-change path in ProjectSettingsDialog._on_save: this
-        # fires from a pick, not an explicit "load the cloud" action.
+        # Cancel any in-flight preview load rather than silently no-op'ing
+        # behind it (see the block-level comment above) -- start fresh
+        # immediately. Skip silently (no modal) if a cloud file is missing,
+        # same reasoning as ProjectSettingsDialog._on_save's origin-change
+        # path: this fires from a button click, not an explicit "load the
+        # cloud" action.
+        self._cancel_load()
         if self._state.get("clouds") and not self._missing_clouds():
             self._start_cloud_load(self._cloud_paths())
+        else:
+            # No fresh render is coming to replace the rotated stand-in --
+            # drop it now rather than leave a rotated preview stuck on
+            # screen indefinitely.
+            self._top_canvas.reset_preview_rotation()
 
     # ── cloud loading ──────────────────────────────────────────────────────────
 
@@ -4281,20 +4363,9 @@ class MainWindow(QMainWindow):
         -- callers must check `georeferenced` themselves and refuse to
         render in that case (see _start_cloud_load)."""
         from types import SimpleNamespace
-        from .cli import _cloud_bbox
+        from .cli import _merge_cloud_bboxes
         from .project import is_georeferenced, resolve_world_transform
-        x_min = y_min = x_max = y_max = None
-        for p in las_paths:
-            b = _cloud_bbox(p)
-            if b is None:
-                x_min = None
-                break
-            bx0, by0, bx1, by1 = b
-            x_min = bx0 if x_min is None else min(x_min, bx0)
-            x_max = bx1 if x_max is None else max(x_max, bx1)
-            y_min = by0 if y_min is None else min(y_min, by0)
-            y_max = by1 if y_max is None else max(y_max, by1)
-        bbox = (x_min, y_min, x_max, y_max) if x_min is not None else None
+        bbox = _merge_cloud_bboxes(las_paths)
         georeferenced = is_georeferenced(bbox)
         proj = self._state.get("project", {})
         ns = SimpleNamespace(
@@ -4402,7 +4473,10 @@ class MainWindow(QMainWindow):
         if loader is not None and loader is not self._loader:
             return   # stale tick from a cancelled/replaced loader
         self._load_progress_bar.setValue(pct)
-        self._status.showMessage(f"{msg} {pct}%")
+        # The bar itself already shows the percentage (Qt's default "%p%"
+        # overlay) -- the status text only needs the stage description, or
+        # the two ends of the bar were showing the same number twice.
+        self._status.showMessage(msg)
 
     def _on_load_ready(self, top_img, top_bounds, side_img, side_bounds,
                         label: str, loader: "CloudLoader" = None):

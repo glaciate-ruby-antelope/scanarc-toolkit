@@ -389,8 +389,8 @@ def resolve_world_transform(proj: "Project", georeferenced: bool) -> Transform:
     is what keeps `freecad_macro._north_symbol`'s existing `-north_deg` CCW
     arrow rotation and `ifc_export._georeference`'s existing
     `TrueNorth=(sin θ, cos θ)` correct for the now-rotated geometry, with no
-    changes needed in either consumer -- see geometry.alignment_angle_deg's
-    docstring for the sign derivation this relies on."""
+    changes needed in either consumer -- see geometry.py's "Align to
+    Building Axes handle" section for the sign derivation this relies on."""
     if georeferenced:
         translate = (
             -(proj.origin_e or 0.0),
@@ -400,27 +400,6 @@ def resolve_world_transform(proj: "Project", georeferenced: bool) -> Transform:
     else:
         translate = (0.0, 0.0, 0.0)
     return Transform(translate=translate, rotate_ccw_deg=-proj.north_deg)
-
-
-def invert_transform_xy(p_local: list[float], transform: Transform) -> list[float]:
-    """Inverse of the XY part of cli._apply_transform: given a point already
-    in the LOCAL (transformed) frame, return its RAW (untransformed) XY.
-
-    _apply_transform does `local = R(rotate_ccw_deg) @ (raw + translate)`
-    (translate first, then rotate -- see Transform's docstring), so undoing
-    it means un-rotate first, then un-translate:
-    `raw = R(-rotate_ccw_deg) @ local - translate`.
-
-    Used by the GUI's "Align to Building Axes" pick to convert a pick made
-    on the currently-displayed (already-transformed) preview back to the
-    raw frame `geometry.alignment_angle_deg` expects -- this is what lets a
-    SECOND alignment pick, refining an already-rotated project, compose
-    correctly instead of only working once from a fresh load."""
-    rad = math.radians(-transform.rotate_ccw_deg)
-    c, s = math.cos(rad), math.sin(rad)
-    x_local, y_local = float(p_local[0]), float(p_local[1])
-    tx, ty, _tz = transform.translate
-    return [c * x_local - s * y_local - tx, s * x_local + c * y_local - ty]
 
 
 def lv95_to_wgs84(e: float, n: float) -> tuple[float, float]:

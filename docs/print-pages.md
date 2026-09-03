@@ -336,20 +336,38 @@ georeferenced cloud with no `origin_e`/`origin_n` set, rather than silently
 render float32-corrupted garbage.
 
 **`north_deg` is GUI-derived, never hand-typed**: incoming clouds are
-north-aligned on import, so the GUI's "Align to Building Axes…" pick (Process
-menu / `MainWindow._on_orientation_drawn`, 2 points along a facade edge in
-the top view) both (a) rotates the raw cloud about local zero — for drafting
-convenience, so the building lands axis-parallel — and (b) sets `north_deg`
-to that same angle (`geometry.alignment_angle_deg`), since a georeferenced
-cloud's raw axes are already true-north-referenced before that rotation.
-This rotation is applied in **both** the georeferenced and not-georeferenced
-case, independent of whether translation applies (`project.
-resolve_world_transform`). The `ProjectSettingsDialog` Site tab has no
-"North" widget any more — only blank-able `QLineEdit`s for E/N/elevation
-(blank = unset = key omitted; see "Smart paste" above). Changing origin_e/n/
-elevation, or re-running the alignment pick, after facades/sections/plans
-already exist is **warn-only**: the local frame changed, those points are
-now stale, and the GUI says so — it does not re-map them; re-pick by hand.
+north-aligned on import, so the GUI's "Align to Building Axes…" tool
+(Process menu / `MainWindow._toggle_align_mode`) both (a) rotates the raw
+cloud about local zero — for drafting convenience, so the building lands
+axis-parallel — and (b) sets `north_deg` to that same angle, since a
+georeferenced cloud's raw axes are already true-north-referenced before
+that rotation. This rotation is applied in **both** the georeferenced and
+not-georeferenced case, independent of whether translation applies
+(`project.resolve_world_transform`). The `ProjectSettingsDialog` Site tab
+has no "North" widget any more — only blank-able `QLineEdit`s for
+E/N/elevation (blank = unset = key omitted; see "Smart paste" above).
+
+The tool itself: a drag handle (`canvas.AlignHandleItem`) at local zero in
+the top view — a cross, a line, and a round handle at a fixed screen-pixel
+radius (`ItemIgnoresTransformations`, same zoom-invariant sizing as every
+other canvas handle), starting at the project's CURRENT `north_deg` rather
+than 0 (see `geometry.py`'s "Align to Building Axes handle" section for
+why that alone is what makes re-entering the tool to refine an already-
+aligned project compose correctly). Dragging it only rotates the
+DISPLAYED PREVIEW PIXMAP client-side for immediate feedback
+(`canvas.TopViewCanvas.set_preview_rotation`) — no re-render, no data
+touched, no waiting on any in-flight preview load. Two buttons appear in
+the status bar while the tool is active: **Align** commits the handle's
+angle to `north_deg` and triggers the actual re-render (cancelling any
+in-flight preview load first rather than silently queueing behind it —
+see `MainWindow._apply_align`); **Reset** reverts the handle (and the live
+preview rotation) back to the angle the CURRENT session started from,
+without committing anything. Triggering the Process-menu action again
+while the tool is active cancels the session instead of applying it.
+Changing origin_e/n/elevation, or committing an alignment, after
+facades/sections/plans already exist is **warn-only**: the local frame
+changed, those points are now stale, and the GUI says so — it does not
+re-map them; re-pick by hand.
 
 Despite no longer being hand-typed, `north_deg`'s *meaning* to every
 consumer below is unchanged (still "azimuth of true north from project

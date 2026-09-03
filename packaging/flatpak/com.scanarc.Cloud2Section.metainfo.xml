@@ -43,6 +43,19 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.50.0" date="2026-09-03">
+      <description>
+        <p>Fixed a bug where one unreadable cloud in a project could silently
+           disable CH1903+/LV95 georeference detection for every other cloud,
+           producing a corrupted, banded preview. The "Align to Building
+           Axes…" tool is redesigned: drag a round handle at local zero to
+           rotate the preview live (no re-render), then click Align to
+           commit or Reset to undo — replacing the old two-point facade pick.
+           Also fixed a duplicated percentage in the status bar during
+           preview loading, and a Clouds panel column-width bug that cut
+           long cloud filenames off after a few characters.</p>
+      </description>
+    </release>
     <release version="0.49.0" date="2026-09-03">
       <description>
         <p>Point clouds georeferenced in CH1903+/LV95 can now be brought in

@@ -349,9 +349,10 @@ def _apply_transform(xyz: np.ndarray, transform: Transform | None) -> np.ndarray
     """Apply a project.Transform to a raw (N,3) float64 xyz array, in
     place: translate first, then rotate about +Z (CCW, degrees) -- see
     project.resolve_world_transform for how the two are derived, and
-    geometry.alignment_angle_deg for the rotation's sign convention. Must
-    run on a float64 array, before any float32 downcast downstream -- at
-    LV95 magnitude (~2.68e6) float32 resolution is ~0.25 m, worse than the
+    geometry.py's "Align to Building Axes handle" section for the
+    rotation's sign convention. Must run on a float64 array, before any
+    float32 downcast downstream -- at LV95 magnitude (~2.68e6) float32
+    resolution is ~0.25 m, worse than the
     5 mm default cell_size (see projection.py's plan/preview rasterizer).
     No-op for transform=None or an identity transform, so every existing
     call site that doesn't pass one behaves exactly as before this
@@ -428,16 +429,27 @@ def _cloud_bbox(path: Path) -> tuple[float, float, float, float] | None:
         return None
 
 
-def _project_bbox(proj: "Project") -> tuple[float, float, float, float] | None:
-    """Merged raw XY bbox across every project cloud (see _cloud_bbox) --
-    None if ANY cloud's bbox couldn't be determined (safe default: treated
-    as not-georeferenced by is_georeferenced, never silently mis-translate
-    a cloud we couldn't inspect)."""
+def _merge_cloud_bboxes(paths: list[Path]) -> tuple[float, float, float, float] | None:
+    """Merged raw XY bbox across a set of cloud files (see _cloud_bbox) --
+    a path whose bbox couldn't be read is simply excluded from the merge,
+    NOT treated as voiding the whole result. Aligned project clouds share
+    one coordinate system (see CLAUDE.md), so one confidently-read cloud is
+    enough to decide is_georeferenced for the whole set -- letting one
+    flaky/unreadable cloud silently fall back to "not georeferenced" would
+    skip translation for EVERY cloud, including ones that are obviously
+    LV95-scale, with no error shown (this was a real bug: raw
+    million-magnitude coordinates then hit projection.py's float32 cast and
+    rendered as vertical banding -- "barcode" artifacts -- in the preview).
+    None only when EVERY path's bbox is undeterminable (the safe fallback:
+    never silently mis-translate a set of clouds we couldn't inspect at
+    all). Shared by `_project_bbox` (cli.run()/probe()) and
+    `gui.MainWindow._resolve_cloud_transform` (the live preview) so both
+    apply the exact same detection."""
     x_min = y_min = x_max = y_max = None
-    for cd in proj.clouds:
-        b = _cloud_bbox(cd.path)
+    for p in paths:
+        b = _cloud_bbox(p)
         if b is None:
-            return None
+            continue
         bx0, by0, bx1, by1 = b
         x_min = bx0 if x_min is None else min(x_min, bx0)
         x_max = bx1 if x_max is None else max(x_max, bx1)
@@ -446,6 +458,12 @@ def _project_bbox(proj: "Project") -> tuple[float, float, float, float] | None:
     if x_min is None:
         return None
     return (x_min, y_min, x_max, y_max)
+
+
+def _project_bbox(proj: "Project") -> tuple[float, float, float, float] | None:
+    """Merged raw XY bbox across every project cloud -- see
+    _merge_cloud_bboxes."""
+    return _merge_cloud_bboxes([cd.path for cd in proj.clouds])
 
 
 def _load_points(

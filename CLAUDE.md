@@ -123,8 +123,11 @@ n_voxel_layers = 64
 
 # Optional georeference of the project origin (see @docs/print-pages.md#georeference).
 # origin_e / origin_n (CH1903+/LV95, m), origin_elevation (m ü. M.),
-# north_deg (true north, degrees CLOCKWISE from project +Y, GUI-derived only --
-# see below, no TOML author should normally hand-type this).
+# north_deg (true north, degrees CLOCKWISE from project +Y, GUI-derived only
+# via the "Align to Building Axes…" tool (Process menu) -- a drag handle on
+# the top-view preview that rotates the preview live, applied on "Align";
+# see @docs/print-pages.md#georeference -- no TOML author should normally
+# hand-type this).
 #
 # A cloud is auto-detected as georeferenced when its own raw XY bounding box
 # does NOT contain the origin (LV95 magnitudes are always in the millions, so
@@ -313,7 +316,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.49.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.50.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

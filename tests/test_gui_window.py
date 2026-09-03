@@ -585,33 +585,112 @@ def test_edit_during_live_foreground_run_still_enqueues(win, monkeypatch):
 
 
 # ── "Align to Building Axes" wiring ──────────────────────────────────────────
-# Exercises the actual Qt signal/slot chain (start_draw -> orientation_draw_
-# requested -> _on_orientation_drawn), not just the pure geometry.
-# alignment_angle_deg/project.invert_transform_xy math (see
-# tests/test_georeference_transform.py for that) -- a mis-wired connection
-# here would otherwise be silent: the feature would simply do nothing.
+# Exercises the actual Qt wiring (_toggle_align_mode -> the handle -> Reset/
+# Align), not just the pure geometry.align_handle_angle_deg/
+# align_handle_offset math or the _apply_transform sign identity (see
+# tests/test_geometry.py and tests/test_georeference_transform.py for
+# those) -- a mis-wired button here would otherwise be silent: the feature
+# would simply do nothing, or "Align" would silently no-op.
 
-def test_align_action_switches_to_top_view_in_orient_mode(win):
-    win._start_draw("orient")
-    assert win._top_canvas._draw_mode == "orient"
+def _give_top_canvas_a_preview(win):
+    """A minimal image + WorldTransform, standing in for a real preview
+    load -- entering align mode requires SOME image on screen to rotate
+    (see MainWindow._toggle_align_mode's has_image() guard)."""
+    from PIL import Image
+    img = Image.new("L", (100, 100))
+    win._top_canvas.set_image(img, WorldTransform(-5, 5, -5, 5, 100, 100))
+
+
+def test_align_action_requires_a_loaded_preview(win):
+    win._toggle_align_mode()
+    assert not win._top_canvas.align_handle_active()
+    assert win._align_reset_btn.isHidden()
+    assert win._align_apply_btn.isHidden()
+
+
+def test_toggle_align_mode_shows_handle_and_switches_tab(win):
+    _give_top_canvas_a_preview(win)
+    win._toggle_align_mode()
+    assert win._top_canvas.align_handle_active()
     assert win._tabs.currentWidget() is win._top_canvas
+    assert not win._align_reset_btn.isHidden()
+    assert not win._align_apply_btn.isHidden()
+
+    # Triggering the action again while active CANCELS rather than applying.
+    win._toggle_align_mode()
+    assert not win._top_canvas.align_handle_active()
+    assert win._align_reset_btn.isHidden()
+    assert win._align_apply_btn.isHidden()
 
 
-def test_orientation_draw_requested_sets_north_deg(win):
-    from cloud2section.geometry import alignment_angle_deg
-
-    assert win._state["project"].get("north_deg", 0.0) == 0.0
-    # win's cloud path doesn't exist on disk, so _resolve_cloud_transform's
-    # bbox lookup returns None -> not georeferenced -> identity transform;
-    # invert_transform_xy is then a no-op, same as a fresh (untransformed)
-    # load -- alignment_angle_deg([0,0],[10,3]) is the expected result.
-    win._top_canvas.orientation_draw_requested.emit([0.0, 0.0], [10.0, 3.0])
-
-    expected = alignment_angle_deg([0.0, 0.0], [10.0, 3.0])
-    assert win._state["project"]["north_deg"] == pytest.approx(expected)
+def test_align_handle_starts_at_the_current_north_deg(win):
+    win._state["project"]["north_deg"] = 22.0
+    _give_top_canvas_a_preview(win)
+    win._toggle_align_mode()
+    assert win._top_canvas.align_handle_angle() == pytest.approx(22.0)
 
 
-def test_orientation_draw_requested_enqueues_existing_elements(win):
+def test_apply_align_sets_north_deg_and_enqueues_existing_elements(win):
+    _give_top_canvas_a_preview(win)
     win._bg_dirty.clear()
-    win._top_canvas.orientation_draw_requested.emit([0.0, 0.0], [10.0, 3.0])
+    win._toggle_align_mode()
+    # Simulate a drag to 30 degrees: both the handle's own state and the
+    # live-rotation callback fire together, same as a real mouse drag (see
+    # canvas.AlignHandleItem.mouseMoveEvent).
+    win._top_canvas.set_align_handle_angle(30.0)
+    win._on_align_handle_moved(30.0)
+
+    win._apply_align()
+
+    assert win._state["project"]["north_deg"] == pytest.approx(30.0)
     assert "nord" in win._bg_dirty   # win's fixture facade -- see module top
+    assert not win._top_canvas.align_handle_active()
+    assert win._align_reset_btn.isHidden()
+
+
+def test_reset_align_reverts_the_handle_without_touching_north_deg(win):
+    win._state["project"]["north_deg"] = 10.0
+    _give_top_canvas_a_preview(win)
+    win._toggle_align_mode()   # session starts at 10.0
+    win._top_canvas.set_align_handle_angle(80.0)
+    win._on_align_handle_moved(80.0)
+
+    win._reset_align()
+
+    assert win._top_canvas.align_handle_angle() == pytest.approx(10.0)
+    assert win._state["project"]["north_deg"] == pytest.approx(10.0)
+    assert win._top_canvas.align_handle_active()   # reset doesn't exit the mode
+
+
+def test_drag_rotates_the_pixmap_live_and_reset_reverts_it(win):
+    """The redesign's whole point: the PIXMAP (not just the handle state)
+    must visibly rotate on drag with no re-render, and Reset must revert
+    that pixmap rotation too -- a bug here (e.g. only updating handle state)
+    would leave the preview frozen while the handle still moved."""
+    win._state["project"]["north_deg"] = 10.0
+    _give_top_canvas_a_preview(win)
+    win._toggle_align_mode()   # session starts at 10.0
+    assert win._top_canvas._bg_item.rotation() == pytest.approx(0.0)
+
+    win._top_canvas.set_align_handle_angle(80.0)
+    win._on_align_handle_moved(80.0)
+    assert win._top_canvas._bg_item.rotation() == pytest.approx(70.0)   # 80 - 10
+
+    win._reset_align()
+    assert win._top_canvas._bg_item.rotation() == pytest.approx(0.0)
+
+
+def test_apply_align_with_no_reload_pending_resets_the_pixmap_rotation(win):
+    """win's fixture cloud path doesn't exist on disk, so _apply_align's
+    fresh reload never fires -- the live-rotated pixmap must not be left
+    stuck on screen with nothing coming to replace it (see _apply_align's
+    "no fresh render is coming" branch)."""
+    _give_top_canvas_a_preview(win)
+    win._toggle_align_mode()
+    win._top_canvas.set_align_handle_angle(30.0)
+    win._on_align_handle_moved(30.0)
+    assert win._top_canvas._bg_item.rotation() == pytest.approx(30.0)
+
+    win._apply_align()
+
+    assert win._top_canvas._bg_item.rotation() == pytest.approx(0.0)
