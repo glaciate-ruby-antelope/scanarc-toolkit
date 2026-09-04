@@ -43,6 +43,18 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.53.1" date="2026-09-04">
+      <description>
+        <p>Fixed the bundled ScanArcLightDark utility macro: any
+           full-resolution x-ray render large enough to decode past Qt's
+           default ~256 MB image-allocation limit (routine for a
+           full-building plan or facade) was silently dropped from the
+           light/dark switch, while the small traced linework layers kept
+           switching fine — the misleading symptom of "lines switch,
+           images don't."</p>
+      </description>
+    </release>
+    <release version="0.52.0" date="2026-09-03" />
     <release version="0.51.0" date="2026-09-03">
       <description>
         <p>Fixed the real root cause of the CH1903+/LV95 preview corruption:

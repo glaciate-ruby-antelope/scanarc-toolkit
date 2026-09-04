@@ -172,12 +172,19 @@ macro emits).
   the user's own traced layers between light/dark ink. Images: any
   `Image::ImagePlane` whose PNG is monochrome + has alpha (checked via
   `QImage.allGray()`+`hasAlphaChannel()` — real-colour surface photos left
-  alone) gets Shape Appearance set black/white. Layers: matches each
-  standard layer's *current* `ViewObject.LineColor`/`ShapeColor` (a
-  4-tuple) against known theme-ink pairs and only flips a match — a
-  user-customized layer color is left alone. Explicit user choice (two
-  buttons), not automatic theme detection (FreeCAD theme APIs aren't
-  stable enough to trust blindly).
+  alone) gets Shape Appearance set black/white. Loaded via `QImageReader`
+  with `setAllocationLimit(0)`, not the bare `QImage(filepath)`
+  constructor — Qt's default ~256 MB decode-allocation limit silently
+  returns a null image (no exception) for any render past it, which a
+  full-resolution plan/facade PNG routinely is, so the render used to be
+  dropped from the switch entirely while small vector `Draft::Layer` lines
+  (never routed through `QImage`) kept switching — confirmed against real
+  project renders up to ~70 MB / ~98 Mpx, all silently rejected under the
+  default limit before this fix. Layers: matches each standard layer's
+  *current* `ViewObject.LineColor`/`ShapeColor` (a 4-tuple) against known
+  theme-ink pairs and only flips a match — a user-customized layer color
+  is left alone. Explicit user choice (two buttons), not automatic theme
+  detection (FreeCAD theme APIs aren't stable enough to trust blindly).
 
 **No in-app installer** (removed) — install macros into FreeCAD's Macro
 folder by hand. If ever rebuilt: query the user macro dir via `freecadcmd

@@ -50,6 +50,19 @@
 # both cases: don't corrupt content that was never black/white/grey to
 # begin with.
 #
+# A large x-ray render (a full-building plan/facade easily decodes past
+# 100+ MB as LA/ARGB32) used to be silently DROPPED from the image list:
+# `QImage(filepath)`'s default decoder enforces Qt's ~256 MB allocation
+# limit and returns a null image over that, with no exception -- so
+# `im.isNull()` short-circuited "not tintable" and the render was skipped
+# entirely, while small vector Draft::Layer lines (never routed through
+# QImage) kept switching fine. That's exactly the "lines switch, images
+# don't" symptom -- confirmed against real project renders (up to ~70 MB
+# PNG / ~98 Mpx, all rejected under the default limit). Every QImage load
+# below goes through `_load_image`, a `QImageReader` with its allocation
+# limit explicitly disabled, so image size no longer silently excludes a
+# render from switching.
+#
 # Success or failure is always shown in a message box (not just the Report
 # View / Python console) so running this from Macro > Execute never looks
 # like it "did nothing."
@@ -60,14 +73,14 @@ import FreeCAD as App
 import FreeCADGui as Gui
 
 try:
-    from PySide6.QtGui import QImage
+    from PySide6.QtGui import QImageReader
     from PySide6.QtWidgets import QMessageBox
 except ImportError:
     try:
-        from PySide2.QtGui import QImage
+        from PySide2.QtGui import QImageReader
         from PySide2.QtWidgets import QMessageBox
     except ImportError:
-        from PySide.QtGui import QImage, QMessageBox
+        from PySide.QtGui import QImageReader, QMessageBox
 
 _BLACK = (0.0, 0.0, 0.0)
 _WHITE = (1.0, 1.0, 1.0)
@@ -80,13 +93,27 @@ def _close(a, b):
     return all(abs(x - y) < _TOL for x, y in zip(a, b))
 
 
+def _load_image(filepath):
+    """QImage load with Qt's default ~256 MB decode-allocation limit
+    disabled -- see this file's module docstring. A plain `QImage(filepath)`
+    silently returns a null image (no exception) past that limit, which a
+    full-resolution x-ray render routinely exceeds. `setAllocationLimit`
+    only exists on Qt 5.15.10+/6.x -- guarded so an older Qt (PySide2/
+    PySide fallback) just keeps the old limited behaviour instead of
+    raising out of target collection, before `main()`'s own try/except."""
+    reader = QImageReader(filepath)
+    if hasattr(reader, "setAllocationLimit"):
+        reader.setAllocationLimit(0)
+    return reader.read()
+
+
 def _is_tintable_image(filepath):
     """True for a grey-ink + alpha PNG (a transparent x-ray render) -- false
     for a real-color photo (surface mode) or an opaque image (nothing to
     tint against)."""
     if not filepath:
         return False
-    im = QImage(filepath)
+    im = _load_image(filepath)
     if im.isNull():
         return False
     return im.hasAlphaChannel() and im.allGray()
