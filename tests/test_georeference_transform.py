@@ -9,6 +9,7 @@ Georeference section and geometry.py's "Align to Building Axes handle"
 section for the derivation this test suite pins."""
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -293,6 +294,115 @@ class TestMergeCloudBboxes:
         ])
         assert bbox is None
         assert is_georeferenced(bbox) is False
+
+
+class TestCloudFrameMismatch:
+    """_cloud_frame_mismatch: catches a real user report -- importing one
+    already-georeferenced (LV95) cloud alongside one plain local
+    (door-threshold) cloud in the same project. `_merge_cloud_bboxes`
+    unions bboxes before `is_georeferenced` ever runs, and a near-zero
+    local bbox unioned with an LV95 one always CONTAINS the origin, so the
+    union reads as NOT georeferenced and translation silently no-ops for
+    every cloud -- surfaced only much later as projection.py's "Grid too
+    large" once a reload hit the resulting LV95-to-local extent. This
+    check runs BEFORE that union forms, comparing each cloud's OWN
+    `is_georeferenced` verdict independently -- NOT an inter-cloud
+    distance, which would false-positive on two real same-frame scans that
+    simply sit far apart (a scanner's local frame can put its origin
+    anywhere; see test_same_frame_clouds_far_apart_are_not_flagged and
+    test_real_testproject_clouds_are_not_flagged below, the two cases an
+    earlier distance-threshold version of this check got wrong)."""
+
+    @staticmethod
+    def _write_laz(path, xs, ys):
+        import laspy
+        las = laspy.create(point_format=0, file_version="1.2")
+        las.x = np.array(xs)
+        las.y = np.array(ys)
+        las.z = np.zeros(len(xs))
+        las.write(str(path))
+
+    def test_mixed_georeferenced_and_local_cloud_is_flagged(self, tmp_path):
+        from cloud2section.cli import _cloud_frame_mismatch
+        geo_path = tmp_path / "geo.laz"
+        local_path = tmp_path / "local.laz"
+        self._write_laz(geo_path, [2_683_400.0, 2_683_460.0], [1_247_800.0, 1_247_850.0])
+        self._write_laz(local_path, [-10.0, 10.0], [-5.0, 8.0])
+
+        mismatch, bboxes = _cloud_frame_mismatch([geo_path, local_path])
+        assert mismatch is not None
+        assert "geo.laz" in mismatch and "local.laz" in mismatch
+        assert str(geo_path) in bboxes and str(local_path) in bboxes
+
+    def test_same_site_clouds_are_not_flagged(self, tmp_path):
+        from cloud2section.cli import _cloud_frame_mismatch
+        a_path = tmp_path / "a.laz"
+        b_path = tmp_path / "b.laz"
+        self._write_laz(a_path, [0.0, 20.0], [0.0, 15.0])
+        self._write_laz(b_path, [5.0, 25.0], [5.0, 20.0])   # same site, offset scan
+
+        mismatch, bboxes = _cloud_frame_mismatch([a_path, b_path])
+        assert mismatch is None
+        assert len(bboxes) == 2
+
+    def test_same_frame_clouds_far_apart_are_not_flagged(self, tmp_path):
+        """Two clouds can legitimately sit far apart in the SAME local
+        frame (a scanner's own local zero can be anywhere) -- a distance
+        threshold would wrongly flag this. Only a per-cloud georeferenced/
+        not-georeferenced DISAGREEMENT should ever be flagged."""
+        from cloud2section.cli import _cloud_frame_mismatch
+        a_path = tmp_path / "a.laz"
+        b_path = tmp_path / "b.laz"
+        self._write_laz(a_path, [-13.0, 19.4], [-7.3, 19.4])   # near zero
+        self._write_laz(b_path, [102.8, 128.9], [-52.1, -17.9])  # ~150 m out
+
+        mismatch, bboxes = _cloud_frame_mismatch([a_path, b_path])
+        assert mismatch is None
+        assert len(bboxes) == 2
+
+    def test_real_testproject_clouds_are_not_flagged(self):
+        """Regression pin against this repo's own TestProject fixture
+        clouds: all four are non-georeferenced but sit 100+ m apart in raw
+        coordinates (confirmed via _cloud_bbox) -- exactly the shape an
+        inter-cloud-distance check would have wrongly flagged."""
+        from cloud2section.cli import _cloud_frame_mismatch
+        project_dir = Path(__file__).resolve().parent.parent / "TestProject"
+        paths = [
+            project_dir / "House - Lidar.laz",
+            project_dir / "Residual reflection and through glass.e57",
+            project_dir / "Roof - Photogrammetry.laz",
+            project_dir / "Scan data to keep.e57",
+        ]
+        if not all(p.exists() for p in paths):
+            pytest.skip("TestProject fixture clouds not present in this checkout")
+
+        mismatch, bboxes = _cloud_frame_mismatch(paths)
+        assert mismatch is None
+        assert len(bboxes) == 4
+
+    def test_single_cloud_is_never_flagged(self, tmp_path):
+        from cloud2section.cli import _cloud_frame_mismatch
+        path = tmp_path / "only.laz"
+        self._write_laz(path, [2_683_400.0, 2_683_460.0], [1_247_800.0, 1_247_850.0])
+
+        mismatch, bboxes = _cloud_frame_mismatch([path])
+        assert mismatch is None
+        assert str(path) in bboxes
+
+    def test_merge_cloud_bboxes_accepts_precomputed_bboxes(self, tmp_path):
+        """The `bboxes` map _cloud_frame_mismatch returns must be directly
+        reusable by _merge_cloud_bboxes -- gui._resolve_cloud_transform
+        depends on this to avoid a second full pass over the same headers."""
+        from cloud2section.cli import _cloud_frame_mismatch, _merge_cloud_bboxes
+        a_path = tmp_path / "a.laz"
+        b_path = tmp_path / "b.laz"
+        self._write_laz(a_path, [0.0, 20.0], [0.0, 15.0])
+        self._write_laz(b_path, [5.0, 25.0], [5.0, 20.0])
+
+        _mismatch, bboxes = _cloud_frame_mismatch([a_path, b_path])
+        merged_reused = _merge_cloud_bboxes([a_path, b_path], bboxes)
+        merged_fresh = _merge_cloud_bboxes([a_path, b_path])
+        assert merged_reused == merged_fresh
 
 # ── "Align to Building Axes" handle: the north_deg sign identity ────────────
 

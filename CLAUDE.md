@@ -126,7 +126,8 @@ n_voxel_layers = 64
 # north_deg (true north, degrees CLOCKWISE from project +Y, GUI-derived only
 # via the "Align to Building Axes…" tool (Process menu) -- a drag handle on
 # the top-view preview that rotates the preview live (same on-screen
-# direction the handle sweeps), applied on "Align"; see
+# direction the handle sweeps), plus a numeric angle field for typing an
+# exact value, applied on "Align"; see
 # @docs/print-pages.md#georeference -- no TOML author should normally
 # hand-type this).
 #
@@ -138,7 +139,11 @@ n_voxel_layers = 64
 # keeps these three fields pure annotation, exactly as before this existed.
 # north_deg's rotation is baked into the cloud in BOTH cases, whenever set.
 # `cloud2section run`/`probe` refuse to render a georeferenced cloud with no
-# origin_e/origin_n set, rather than silently corrupt every render.
+# origin_e/origin_n set, rather than silently corrupt every render. They
+# (and the GUI, on cloud add/preview load) also refuse a project mixing a
+# georeferenced cloud with a non-georeferenced one -- decided per-cloud, so
+# it can never confuse "different coordinate frames" with "same frame, far
+# apart" (see @docs/print-pages.md#georeference).
 # For a POSED e57 scan (essentially every real Cyclone Register 360 export)
 # `_cloud_bbox` runs the header's declared bounds through the scan's own
 # pose before this decision -- a posed scan's cartesianBounds is declared
@@ -322,7 +327,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.52.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.53.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

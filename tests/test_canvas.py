@@ -18,7 +18,7 @@ from PyQt6.QtCore import Qt, QPointF, QRectF   # noqa: E402
 
 from cloud2section.canvas import (        # noqa: E402
     AlignGridItem, AlignHandleItem, DirectionTriangle, FacadeItem,
-    HandleItem, PlanBandItem, PlanRegionItem, WorldTransform,
+    HandleItem, PlanBandItem, PlanRegionItem, TopViewCanvas, WorldTransform,
 )
 from cloud2section.geometry import (       # noqa: E402
     align_handle_offset, rotated_rect_center_half_extents,
@@ -349,3 +349,104 @@ def test_align_grid_visible_bounds_match_a_tight_viewport(app):
         tf, QRectF(0, 0, 400, 400))
     assert (u_min, u_max) == pytest.approx((0.0, 20.0))
     assert (v_min, v_max) == pytest.approx((0.0, 20.0))
+
+
+# ── Right-mouse pan / two-finger trackpad pan ──────────────────────────────────
+# Real user request: pan used to be middle-mouse only (most trackpads have no
+# reliable middle-click) and a plain two-finger trackpad scroll zoomed instead
+# of panning. See canvas._CloudCanvas.mousePressEvent/mouseReleaseEvent and
+# .wheelEvent.
+
+def _canvas_with_image():
+    from PIL import Image
+    canvas = TopViewCanvas()
+    canvas.resize(200, 200)
+    canvas.set_image(Image.new("L", (100, 100)), WorldTransform(0, 20, 0, 20, 100, 100))
+    return canvas
+
+
+def _mouse_event(kind, x, y, button):
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtCore import QEvent
+    return QMouseEvent(kind, QPointF(x, y), button, button,
+                       Qt.KeyboardModifier.NoModifier)
+
+
+def test_right_drag_pans_the_view(app):
+    from PyQt6.QtCore import QEvent
+    canvas = _canvas_with_image()
+    h0 = canvas.horizontalScrollBar().value()
+    v0 = canvas.verticalScrollBar().value()
+
+    canvas.mousePressEvent(_mouse_event(
+        QEvent.Type.MouseButtonPress, 100, 100, Qt.MouseButton.RightButton))
+    assert canvas._pan_last is not None
+    canvas.mouseMoveEvent(_mouse_event(
+        QEvent.Type.MouseMove, 60, 70, Qt.MouseButton.NoButton))
+    canvas.mouseReleaseEvent(_mouse_event(
+        QEvent.Type.MouseButtonRelease, 60, 70, Qt.MouseButton.RightButton))
+
+    assert canvas._pan_last is None
+    assert (canvas.horizontalScrollBar().value(), canvas.verticalScrollBar().value()) \
+        != (h0, v0)
+
+
+def test_middle_click_no_longer_pans(app):
+    """Pan moved from middle-click to right-click -- a middle-press must
+    now fall through to Qt's normal handling, not start a pan."""
+    canvas = _canvas_with_image()
+    from PyQt6.QtCore import QEvent
+    canvas.mousePressEvent(_mouse_event(
+        QEvent.Type.MouseButtonPress, 100, 100, Qt.MouseButton.MiddleButton))
+    assert canvas._pan_last is None
+
+
+def _wheel_event(dx, dy, modifiers=Qt.KeyboardModifier.NoModifier):
+    from PyQt6.QtGui import QWheelEvent
+    from PyQt6.QtCore import QPoint
+    return QWheelEvent(
+        QPointF(100, 100), QPointF(100, 100), QPoint(dx, dy), QPoint(0, 0),
+        Qt.MouseButton.NoButton, modifiers, Qt.ScrollPhase.NoScrollPhase, False,
+    )
+
+
+def test_two_finger_trackpad_scroll_pans_not_zooms(app):
+    canvas = _canvas_with_image()
+    canvas.fit_view()
+    canvas.scale(5.0, 5.0)   # zoom in past the viewport so there's scroll range
+    scale0 = canvas.transform().m11()
+    h0 = canvas.horizontalScrollBar().value()
+
+    canvas.wheelEvent(_wheel_event(30, 0))   # pixelDelta present -> pan
+
+    assert canvas.transform().m11() == pytest.approx(scale0)   # unchanged
+    assert canvas.horizontalScrollBar().value() != h0
+
+
+def test_ctrl_plus_trackpad_scroll_still_zooms(app):
+    canvas = _canvas_with_image()
+    canvas.fit_view()
+    scale0 = canvas.transform().m11()
+
+    canvas.wheelEvent(_wheel_event(0, 30, Qt.KeyboardModifier.ControlModifier))
+
+    assert canvas.transform().m11() != pytest.approx(scale0)
+
+
+def test_real_mouse_wheel_still_zooms(app):
+    """angleDelta (no pixelDelta) is a real mouse wheel -- unaffected by
+    the trackpad-pan change."""
+    from PyQt6.QtGui import QWheelEvent
+    from PyQt6.QtCore import QPoint
+    canvas = _canvas_with_image()
+    canvas.fit_view()
+    scale0 = canvas.transform().m11()
+
+    event = QWheelEvent(
+        QPointF(100, 100), QPointF(100, 100), QPoint(0, 0), QPoint(0, 120),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase, False,
+    )
+    canvas.wheelEvent(event)
+
+    assert canvas.transform().m11() != pytest.approx(scale0)

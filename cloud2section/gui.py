@@ -2117,6 +2117,25 @@ class MainWindow(QMainWindow):
         # WHOLE PROJECT back to north_deg = 0 (its original orientation)
         # and re-renders; Align commits the line's current angle instead.
         # Both go through _commit_align.
+        #
+        # The angle field mirrors the handle live in both directions:
+        # dragging the handle updates it (_on_align_handle_moved), and
+        # typing a value into it moves the handle and live-rotates the
+        # preview the same way a drag would (_on_align_angle_field_changed)
+        # -- real user request, since the handle alone gives no way to
+        # enter an exact angle by hand.
+        self._align_angle_field = QDoubleSpinBox()
+        self._align_angle_field.setRange(-360.0, 360.0)
+        self._align_angle_field.setDecimals(1)
+        self._align_angle_field.setSuffix(" °")
+        self._align_angle_field.setFixedWidth(80)
+        self._align_angle_field.setVisible(False)
+        self._align_angle_field.setToolTip(
+            "Current alignment angle (degrees CCW from world +X, same "
+            "convention as north_deg) -- drag the handle, or type an exact "
+            "value here."
+        )
+        self._align_angle_field.valueChanged.connect(self._on_align_angle_field_changed)
         self._align_reset_btn = QPushButton("Reset")
         self._align_reset_btn.setFixedWidth(70)
         self._align_reset_btn.setVisible(False)
@@ -2125,6 +2144,7 @@ class MainWindow(QMainWindow):
         self._align_apply_btn.setFixedWidth(70)
         self._align_apply_btn.setVisible(False)
         self._align_apply_btn.clicked.connect(self._apply_align)
+        self._status.addPermanentWidget(self._align_angle_field)
         self._status.addPermanentWidget(self._align_reset_btn)
         self._status.addPermanentWidget(self._align_apply_btn)
         # Restore the last window size/position (falls back to the resize above).
@@ -3751,16 +3771,36 @@ class MainWindow(QMainWindow):
         self._top_canvas.show_align_handle(
             self._align_start_angle, self._on_align_handle_moved,
         )
+        self._align_angle_field.blockSignals(True)
+        self._align_angle_field.setValue(self._align_start_angle)
+        self._align_angle_field.blockSignals(False)
+        self._align_angle_field.setVisible(True)
         self._align_reset_btn.setVisible(True)
         self._align_apply_btn.setVisible(True)
         self._align_act.setText("Cancel Alignment")
         self._status.showMessage(
-            "Drag the round handle to rotate the preview, then click Align "
-            "-- or Reset to restore north-up.", 6000)
+            "Drag the round handle (or type an angle) to rotate the "
+            "preview, then click Align -- or Reset to restore north-up.", 6000)
 
     def _on_align_handle_moved(self, angle_deg: float):
         delta = angle_deg - self._align_start_angle
         self._top_canvas.set_preview_rotation(delta)
+        # Mirror the drag into the field without re-triggering
+        # _on_align_angle_field_changed (which would otherwise feed straight
+        # back into set_align_handle_angle/set_preview_rotation every move).
+        self._align_angle_field.blockSignals(True)
+        self._align_angle_field.setValue(angle_deg)
+        self._align_angle_field.blockSignals(False)
+
+    def _on_align_angle_field_changed(self, value: float):
+        """Typing an exact angle moves the handle and live-rotates the
+        preview exactly as a drag would -- the field and the handle are two
+        inputs to the same state, kept in sync in both directions (see
+        _on_align_handle_moved for the reverse direction)."""
+        if not self._top_canvas.align_handle_active():
+            return
+        self._top_canvas.set_align_handle_angle(value)
+        self._on_align_handle_moved(value)
 
     def _exit_align_mode(self):
         # Deliberately does NOT touch the pixmap's live rotation -- callers
@@ -3768,6 +3808,7 @@ class MainWindow(QMainWindow):
         # _commit_align leaves it rotated as a stand-in until the fresh
         # render lands, see its comment below).
         self._top_canvas.hide_align_handle()
+        self._align_angle_field.setVisible(False)
         self._align_reset_btn.setVisible(False)
         self._align_apply_btn.setVisible(False)
         self._align_act.setText("Align to Building Axes…")
@@ -4324,6 +4365,21 @@ class MainWindow(QMainWindow):
         if not self._ensure_saved_location():
             return
 
+        # Check the mismatch BEFORE anything is appended/saved: catching it
+        # only later, inside _regenerate_preview's _start_cloud_load call,
+        # would still have written the offending cloud to the TOML by then
+        # (self._save() below runs unconditionally) -- reopening the
+        # project would hit the same wall again before the user ever reads
+        # the warning. Declining the add here instead keeps the project in
+        # its last-good state.
+        from .cli import _cloud_frame_mismatch
+        mismatch, _bboxes = _cloud_frame_mismatch(self._cloud_paths() + las_paths)
+        if mismatch:
+            QMessageBox.warning(
+                self, "Cloud coordinate mismatch",
+                f"{mismatch}. This cloud was NOT added.")
+            return
+
         clouds = self._state.setdefault("clouds", [])
         added: list[str] = []
         for las_path in las_paths:
@@ -4382,7 +4438,7 @@ class MainWindow(QMainWindow):
             self._count_worker = None
             return False
 
-    def _resolve_cloud_transform(self, las_paths: list[Path]):
+    def _resolve_cloud_transform(self, las_paths: list[Path], bboxes=None):
         """(georeferenced, transform) for the current project + cloud
         paths -- mirrors cli.run()'s own georeference detection
         (project.is_georeferenced/resolve_world_transform) so the live
@@ -4390,11 +4446,15 @@ class MainWindow(QMainWindow):
         `transform` is still returned (as the identity/rotation-only
         transform) even when `georeferenced` and no local zero is set yet
         -- callers must check `georeferenced` themselves and refuse to
-        render in that case (see _start_cloud_load)."""
+        render in that case (see _start_cloud_load). `bboxes`, if given, is
+        the `{str(path): bbox}` map `_start_cloud_load`'s own
+        `_cloud_frame_mismatch` call already read -- reused here instead of
+        re-reading every cloud header a second time (E57 header XML
+        parsing is not free)."""
         from types import SimpleNamespace
         from .cli import _merge_cloud_bboxes
         from .project import is_georeferenced, resolve_world_transform
-        bbox = _merge_cloud_bboxes(las_paths)
+        bbox = _merge_cloud_bboxes(las_paths, bboxes)
         georeferenced = is_georeferenced(bbox)
         proj = self._state.get("project", {})
         ns = SimpleNamespace(
@@ -4424,8 +4484,36 @@ class MainWindow(QMainWindow):
         if missing:
             QMessageBox.warning(self, "File not found",
                                 "\n".join(str(p) for p in missing))
+            # No fresh render is coming -- see the identical comment on the
+            # mismatch bail below, and _commit_align's own pre-existing
+            # instance of this same drop.
+            self._top_canvas.reset_preview_rotation()
             return
-        georeferenced, transform = self._resolve_cloud_transform(las_paths)
+        from .cli import _cloud_frame_mismatch
+        mismatch, bboxes = _cloud_frame_mismatch(las_paths)
+        if mismatch:
+            # Catches a mismatched-frame import (e.g. one georeferenced +
+            # one local cloud) BEFORE it reaches _resolve_cloud_transform:
+            # is_georeferenced() reads the UNION of a georeferenced and a
+            # local cloud's bbox as "not georeferenced" (the union always
+            # contains the origin), so translation silently no-ops and the
+            # georeferenced cloud's raw millions-of-metres coordinates hit
+            # the renderer unchanged -- a real user report, previously
+            # surfaced only much later, and confusingly, as
+            # projection.py's "Grid too large" once the merged extent
+            # spanned the LV95-to-local gap.
+            QMessageBox.warning(
+                self, "Cloud coordinate mismatch",
+                f"{mismatch}. In the Clouds panel, right-click whichever of "
+                "the two doesn't belong in this project and choose Remove.")
+            # A caller that just committed a rotation (_commit_align) left
+            # the pixmap live-rotated as a stand-in for the fresh render
+            # this bail just prevented -- dropping it here (rather than
+            # only in _commit_align's own "no clouds" branch) means EVERY
+            # caller of _start_cloud_load is covered, not just that one.
+            self._top_canvas.reset_preview_rotation()
+            return
+        georeferenced, transform = self._resolve_cloud_transform(las_paths, bboxes)
         proj = self._state.get("project", {})
         if georeferenced and (proj.get("origin_e") is None or proj.get("origin_n") is None):
             # Refuse to render rather than preview garbage: a georeferenced

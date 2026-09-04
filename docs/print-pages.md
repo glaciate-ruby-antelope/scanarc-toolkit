@@ -349,6 +349,41 @@ Cyclone "geo unstructured" export). `_cloud_bbox` now runs the declared
 bounds' 8 corners through the same `pye57.E57.to_global` every actual point
 read already goes through, rather than trusting `cartesianBounds` as-is.
 
+**Mixed-frame clouds are rejected before they ever reach `is_georeferenced`**
+(`cli._cloud_frame_mismatch`, called from `cli.run()`/`probe()` right
+alongside the existing `_project_bbox`/`is_georeferenced` check, from
+`gui.MainWindow._start_cloud_load` before `_resolve_cloud_transform`, AND
+from `_add_cloud_paths` — checked against the prospective full cloud set
+BEFORE the new cloud is appended to `self._state["clouds"]` and saved, so a
+declined add never gets written to the TOML; catching it only later, at
+the following `_regenerate_preview`, would still have saved the bad entry
+first, so reopening the project would hit the same wall again before the
+user ever read the warning): a
+real user report imported one already-georeferenced (LV95) cloud alongside
+one plain local (door-threshold) cloud in the same project. `is_georeferenced`
+is decided from `_merge_cloud_bboxes`'s UNION of every cloud's raw bbox —
+but a near-zero local bbox unioned with a millions-of-metres LV95 one
+always CONTAINS the origin (that's exactly what the union of "near 0" and
+"near 2.68e6" looks like), so the union reads as NOT georeferenced and
+`resolve_world_transform` silently skips translation for every cloud,
+including the one that actually needed it. That cloud's raw LV95
+coordinates then reach the renderer completely unscaled, and the bug only
+surfaced much later — confusingly — as `projection.py`'s "Grid too large"
+once a reload (e.g. "Align to Building Axes", which recomputes the
+transform from scratch on every commit) hit a merged extent spanning the
+LV95-to-local gap. `_cloud_frame_mismatch` runs BEFORE that union ever
+forms: it runs `is_georeferenced` on each cloud's OWN raw bbox
+independently and flags a mismatch only when the results DISAGREE (some
+clouds georeferenced, some not), naming one from each side and their raw
+centres in the resulting error/warning so the mismatch is obvious
+immediately, at import/load time, rather than as a cryptic grid-size
+crash. Deliberately NOT a fixed inter-cloud distance check: two clouds in
+the SAME (local) frame can legitimately sit however far apart a real site
+survey needs — a scanner's own local frame can put its origin anywhere,
+so nothing bounds "same site" at a fixed distance without false-
+positiving on real projects (e.g. TestProject's own two E57 scans sit
+~125 m apart, neither anywhere near world zero, and must NOT be flagged).
+
 **`north_deg` is GUI-derived, never hand-typed**: incoming clouds are
 north-aligned on import, so the GUI's "Align to Building Axes…" tool
 (Process menu / `MainWindow._toggle_align_mode`) both (a) rotates the raw
@@ -382,8 +417,13 @@ filling the window on zoom-out too, via a deliberately huge boundingRect
 + drawing only `option.exposedRect`'s region each frame) -- unlike the
 pixmap it never rotates (it's a plain sibling item, not a child, so the
 pixmap's own `setRotation` never propagates to it), giving a stable
-orthogonal reference to judge the drag against (real user request). Two
-buttons appear in the status bar while the tool is active:
+orthogonal reference to judge the drag against (real user request). A
+numeric angle field plus two buttons appear in the status bar while the
+tool is active: `_align_angle_field` mirrors the handle's angle live
+(dragging updates it; typing an exact value into it moves the handle and
+live-rotates the preview the same way a drag would — see
+docs/gui-behavior.md's "Preview loading" section) — the handle alone gave
+no way to enter an exact angle by hand (real user request).
 **Align** commits the handle's angle to `north_deg` and triggers the
 actual re-render (cancelling any in-flight preview load first rather than
 silently queueing behind it); **Reset** commits `north_deg = 0` — the

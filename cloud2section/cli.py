@@ -467,7 +467,27 @@ def _cloud_bbox(path: Path) -> tuple[float, float, float, float] | None:
         return None
 
 
-def _merge_cloud_bboxes(paths: list[Path]) -> tuple[float, float, float, float] | None:
+def _cloud_bboxes(paths: list[Path]) -> dict[str, tuple[float, float, float, float]]:
+    """{str(path): raw XY bbox} for every path whose header bbox could be
+    read (see _cloud_bbox) -- a path that couldn't be read is simply
+    absent, not an error. Split out from `_merge_cloud_bboxes` so a caller
+    needing both the per-cloud bboxes (`_cloud_frame_mismatch`) and the
+    merged one (`_merge_cloud_bboxes`) can read every header exactly once
+    and pass the map through, rather than paying for two full passes --
+    E57 header XML parsing is not free (see gui._PointCountWorker's own
+    off-GUI-thread treatment of the same cost)."""
+    out: dict[str, tuple[float, float, float, float]] = {}
+    for p in paths:
+        b = _cloud_bbox(p)
+        if b is not None:
+            out[str(p)] = b
+    return out
+
+
+def _merge_cloud_bboxes(
+    paths: list[Path],
+    bboxes: dict[str, tuple[float, float, float, float]] | None = None,
+) -> tuple[float, float, float, float] | None:
     """Merged raw XY bbox across a set of cloud files (see _cloud_bbox) --
     a path whose bbox couldn't be read is simply excluded from the merge,
     NOT treated as voiding the whole result. Aligned project clouds share
@@ -482,10 +502,17 @@ def _merge_cloud_bboxes(paths: list[Path]) -> tuple[float, float, float, float] 
     never silently mis-translate a set of clouds we couldn't inspect at
     all). Shared by `_project_bbox` (cli.run()/probe()) and
     `gui.MainWindow._resolve_cloud_transform` (the live preview) so both
-    apply the exact same detection."""
+    apply the exact same detection.
+
+    `bboxes`, if given, is a pre-read `_cloud_bboxes(paths)` map -- pass the
+    one `_cloud_frame_mismatch` already built (its caller needs both
+    results from the same header reads) instead of leaving this to re-read
+    every header a second time."""
+    if bboxes is None:
+        bboxes = _cloud_bboxes(paths)
     x_min = y_min = x_max = y_max = None
     for p in paths:
-        b = _cloud_bbox(p)
+        b = bboxes.get(str(p))
         if b is None:
             continue
         bx0, by0, bx1, by1 = b
@@ -498,10 +525,77 @@ def _merge_cloud_bboxes(paths: list[Path]) -> tuple[float, float, float, float] 
     return (x_min, y_min, x_max, y_max)
 
 
-def _project_bbox(proj: "Project") -> tuple[float, float, float, float] | None:
+def _project_bbox(
+    proj: "Project",
+    bboxes: dict[str, tuple[float, float, float, float]] | None = None,
+) -> tuple[float, float, float, float] | None:
     """Merged raw XY bbox across every project cloud -- see
-    _merge_cloud_bboxes."""
-    return _merge_cloud_bboxes([cd.path for cd in proj.clouds])
+    _merge_cloud_bboxes. `bboxes`, if given, is passed straight through
+    (see _merge_cloud_bboxes's own doc for why)."""
+    return _merge_cloud_bboxes([cd.path for cd in proj.clouds], bboxes)
+
+
+def _cloud_frame_mismatch(
+    paths: list[Path],
+) -> tuple[str | None, dict[str, tuple[float, float, float, float]]]:
+    """(message, bboxes): `message` is None when every cloud whose header
+    bbox could be read agrees on `is_georeferenced` -- either all real
+    CH1903+/LV95 exports, or all local/door-threshold clouds -- otherwise a
+    message naming one georeferenced and one local cloud, with their raw
+    bbox centres. `bboxes` is the `_cloud_bboxes(paths)` map this function
+    read while checking; a caller that also needs `_merge_cloud_bboxes`'s
+    merged result (e.g. gui._resolve_cloud_transform, right after this
+    check) should pass it straight through as that function's `bboxes`
+    argument instead of re-reading every header.
+
+    Exists because `_merge_cloud_bboxes` UNIONS bboxes before
+    `is_georeferenced` ever sees them: a georeferenced (LV95, millions of
+    metres) cloud merged with a local (near-zero) one always yields a union
+    that CONTAINS the origin, so `is_georeferenced` reads the whole set as
+    NOT georeferenced and every cloud's translation silently stays a no-op
+    -- the LV95 cloud's raw coordinates then reach the renderer unchanged.
+    Previously that surfaced only much later, and confusingly, as
+    projection.py's "Grid too large" once the merged extent spanned the
+    LV95-to-local gap (real user report: mixing one georeferenced and one
+    non-georeferenced cloud in the same project). Callers should run this
+    BEFORE `is_georeferenced`/`resolve_world_transform`, so a mismatch is
+    reported in terms a user can act on instead.
+
+    Deciding per-cloud (via `is_georeferenced` on each cloud's OWN bbox)
+    rather than by inter-cloud distance is deliberate: two clouds in the
+    SAME (local) frame can legitimately sit however far apart a real site
+    survey needs -- a scanner's own local frame can put its origin anywhere,
+    so nothing bounds "same site" at a fixed distance without false-
+    positiving on real projects (e.g. two real scans of one project sitting
+    ~100 m apart, neither anywhere near world zero). What actually
+    distinguishes a mismatch is DIFFERENT FRAMES, and `is_georeferenced`'s
+    existing millions-of-metres-from-origin heuristic already answers that
+    unambiguously per cloud, with no new magic distance constant."""
+    bboxes = _cloud_bboxes(paths)
+    flags: dict[str, tuple[bool, tuple[float, float, float, float]]] = {}
+    for p in paths:
+        b = bboxes.get(str(p))
+        if b is not None:
+            flags[p.name] = (is_georeferenced(b), b)
+    if len(flags) < 2:
+        return None, bboxes
+    geo = [(name, b) for name, (g, b) in flags.items() if g]
+    local = [(name, b) for name, (g, b) in flags.items() if not g]
+    if not geo or not local:
+        return None, bboxes
+    a_name, a_bbox = geo[0]
+    b_name, b_bbox = local[0]
+    ax, ay = (a_bbox[0] + a_bbox[2]) / 2.0, (a_bbox[1] + a_bbox[3]) / 2.0
+    bx, by = (b_bbox[0] + b_bbox[2]) / 2.0, (b_bbox[1] + b_bbox[3]) / 2.0
+    return (
+        f"'{a_name}' looks georeferenced (CH1903+/LV95 -- raw XY centre "
+        f"({ax:,.0f}, {ay:,.0f})) but '{b_name}' does not (local centre "
+        f"({bx:,.0f}, {by:,.0f})) -- mixing a georeferenced cloud with a "
+        "local one in the same project silently skips translation for BOTH "
+        "(is_georeferenced reads their UNION as not georeferenced), "
+        "corrupting every render",
+        bboxes,
+    )
 
 
 def _load_points(
@@ -1543,7 +1637,14 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
     # silently corrupt every plan/preview with LV95-scale coordinates (see
     # _apply_transform's float32 precision note) if the local zero hasn't
     # been set yet.
-    project_bbox = _project_bbox(proj)
+    mismatch, _bboxes = _cloud_frame_mismatch([cd.path for cd in proj.clouds])
+    if mismatch:
+        raise click.ClickException(
+            f"Cloud coordinate mismatch: {mismatch} -- remove one of the "
+            "mismatched [[clouds]] entries from the project TOML before "
+            "rendering."
+        )
+    project_bbox = _project_bbox(proj, _bboxes)
     georeferenced = is_georeferenced(project_bbox)
     if georeferenced and (proj.origin_e is None or proj.origin_n is None):
         raise click.ClickException(
@@ -2145,7 +2246,14 @@ def probe(project_file: Path, section_name: str):
     # Same georeference detection/transform as `run()` -- the printed bbox/
     # histogram below must be in the same (local) frame the picks are made
     # in, or the diagnostic becomes misleading.
-    project_bbox = _project_bbox(proj)
+    mismatch, _bboxes = _cloud_frame_mismatch([cd.path for cd in proj.clouds])
+    if mismatch:
+        raise click.ClickException(
+            f"Cloud coordinate mismatch: {mismatch} -- remove one of the "
+            "mismatched [[clouds]] entries from the project TOML before "
+            "probing."
+        )
+    project_bbox = _project_bbox(proj, _bboxes)
     georeferenced = is_georeferenced(project_bbox)
     if georeferenced and (proj.origin_e is None or proj.origin_n is None):
         raise click.ClickException(

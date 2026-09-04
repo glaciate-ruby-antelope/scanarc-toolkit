@@ -276,16 +276,25 @@ tuple, and reorder arithmetic on it would raise `TypeError`. Reordering
 regions within a plan isn't supported; the fix is "never start a drag
 from a region row," not "teach the reorder code tuple indices."
 
-## Middle-mouse pan / Shift+left pan
+## Right-mouse pan / Shift+left pan / two-finger trackpad pan
 
 `_CloudCanvas` manually tracks pan state, adjusts scroll bars directly on
-middle-press/move/release — does NOT use Qt's `ScrollHandDrag` (left-button
-only). **Shift+left-click also pans**, gated to when the click lands on
-empty canvas or the background image (`itemAt(pos) in (None, self._bg_item)`)
-and `not self._draw_mode` — an interactive item under the cursor keeps
-Shift for its own meaning (draw axis-snap, handle angle-lock). Shares
-`_pan_last` state; release triggers on either MiddleButton or LeftButton
-while `_pan_last is not None`.
+right-press/move/release — does NOT use Qt's `ScrollHandDrag` (left-button
+only). Right-click is otherwise unused in the canvas (no context menu), so
+this is a clean rebind, not a conflict — pan used to be middle-mouse, moved
+to right-click on real user request (most trackpads have no reliable
+middle-click). **Shift+left-click also pans**, gated to when the click
+lands on empty canvas or the background image (`itemAt(pos) in (None,
+self._bg_item)`) and `not self._draw_mode` — an interactive item under the
+cursor keeps Shift for its own meaning (draw axis-snap, handle angle-lock).
+Shares `_pan_last` state; release triggers on either RightButton or
+LeftButton while `_pan_last is not None`.
+
+A plain two-finger trackpad scroll also pans directly, via `wheelEvent`'s
+`pixelDelta` branch — Ctrl+scroll still zooms (still subject to the zoom
+clamp above) for a trackpad user who wants that instead. A real mouse wheel
+has no `pixelDelta` at all and is unaffected (its `angleDelta` branch
+always zooms).
 
 ## Progress indicator — non-modal, one shared pair
 
@@ -382,10 +391,20 @@ complaint. `_load_cancel_btn` reuses the confirm-then-cancel UX
 is its own dedicated pair, separate from `_activity_progress_bar`/
 `_activity_cancel_btn` (see "Progress indicator" above) — the other three
 background activities' shared pair is never touched anywhere in the
-cloud-loading flow. A third permanent pair, `_align_reset_btn`/
-`_align_apply_btn`, appears only while "Align to Building Axes" is active
-(see CLAUDE.md/print-pages.md's Georeference section) — plain buttons, not
-a progress indicator.
+cloud-loading flow. A third permanent group, `_align_angle_field` +
+`_align_reset_btn`/`_align_apply_btn`, appears only while "Align to
+Building Axes" is active (see CLAUDE.md/print-pages.md's Georeference
+section) — plain widgets, not a progress indicator. `_align_angle_field`
+is a `QDoubleSpinBox` mirroring the align handle's angle live in both
+directions: dragging the handle updates the field
+(`_on_align_handle_moved`, signals blocked while writing it back so this
+can't recurse into the field's own handler), and typing an exact value
+into the field moves the handle and live-rotates the preview the same way
+a drag would (`_on_align_angle_field_changed` → `set_align_handle_angle`
++ `_on_align_handle_moved`) — `AlignHandleItem.set_angle` (the method
+`set_align_handle_angle` calls) is a silent, non-drag repositioning with
+no `on_move` callback of its own, so the field's handler drives the
+preview rotation itself rather than relying on that call to do it.
 
 **`CloudLoader` streams per-file, never resident-loads the whole project**
 — reads each file only ONCE per pass (2 reads/file for both views

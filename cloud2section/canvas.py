@@ -1279,7 +1279,7 @@ class _CloudCanvas(QGraphicsView):
         self._draw_mode: str | None = None
         self._draw_start: QPointF | None = None
         self._draw_preview: QGraphicsItem | None = None
-        self._pan_last: QPoint | None = None   # middle-mouse pan state
+        self._pan_last: QPoint | None = None   # right-mouse pan state
 
     # ── background image ──────────────────────────────────────────────────────
 
@@ -1396,14 +1396,25 @@ class _CloudCanvas(QGraphicsView):
     def wheelEvent(self, event):
         # Some platforms/compositors report trackpad two-finger scroll as
         # true on-screen pixelDelta (angleDelta left at 0 there) instead of
-        # angleDelta -- prefer it when present. Scale gently and clamp so a
-        # single event can never jump more than 1.5x/0.67x regardless of
-        # how large a delta the platform reports.
-        pixel_dy = event.pixelDelta().y()
-        if pixel_dy != 0:
-            factor = 1.0 + max(-0.5, min(0.5, pixel_dy * 0.002))
-            factor = self._clamp_zoom_factor(factor)
-            self.scale(factor, factor)
+        # angleDelta -- prefer it when present. A plain two-finger scroll
+        # PANS the view (real user request, and the conventional trackpad
+        # gesture -- Qt reports pixelDelta in the same +right/+down sense
+        # the scrollbars use, so no sign flip is needed); holding Ctrl while
+        # scrolling still zooms, for a trackpad user who wants that instead.
+        # A real mouse wheel has no pixelDelta at all and falls through to
+        # the angleDelta branch below, unaffected.
+        pixel_delta = event.pixelDelta()
+        if not pixel_delta.isNull():
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                factor = 1.0 + max(-0.5, min(0.5, pixel_delta.y() * 0.002))
+                factor = self._clamp_zoom_factor(factor)
+                self.scale(factor, factor)
+            else:
+                self.horizontalScrollBar().setValue(
+                    self.horizontalScrollBar().value() - pixel_delta.x())
+                self.verticalScrollBar().setValue(
+                    self.verticalScrollBar().value() - pixel_delta.y())
+            event.accept()
             return
         # Otherwise angleDelta is the only channel -- true for every mouse
         # wheel, and for trackpads on platforms with no pixelDelta support
@@ -1425,7 +1436,7 @@ class _CloudCanvas(QGraphicsView):
         self.scale(factor, factor)
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.MiddleButton:
+        if event.button() == Qt.MouseButton.RightButton:
             self._pan_last = event.pos()
             self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
             event.accept()
@@ -1433,8 +1444,8 @@ class _CloudCanvas(QGraphicsView):
         if (event.button() == Qt.MouseButton.LeftButton
                 and event.modifiers() & Qt.KeyboardModifier.ShiftModifier
                 and not self._draw_mode):
-            # Trackpads commonly have no middle-click — Shift+drag pans
-            # instead (real user report). Only on empty canvas / the
+            # Extra pan trigger alongside right-drag and two-finger
+            # trackpad scroll (real user report). Only on empty canvas / the
             # background image itself: an interactive item (a line, a
             # resize handle) under the cursor keeps Shift for ITS OWN
             # meaning (angle-locked resize — see FacadeItem), so this must
@@ -1468,7 +1479,7 @@ class _CloudCanvas(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.MiddleButton or (
+        if event.button() == Qt.MouseButton.RightButton or (
             event.button() == Qt.MouseButton.LeftButton and self._pan_last is not None
         ):
             self._pan_last = None

@@ -704,6 +704,164 @@ def test_apply_align_with_no_reload_pending_resets_the_pixmap_rotation(win):
     assert win._top_canvas._bg_item.rotation() == pytest.approx(0.0)
 
 
+# ── Align angle field (live drag <-> manual entry, both directions) ─────────────
+
+def test_align_angle_field_visible_only_during_align_mode(win):
+    assert win._align_angle_field.isHidden()
+    _give_top_canvas_a_preview(win)
+    win._toggle_align_mode()
+    assert not win._align_angle_field.isHidden()
+    win._toggle_align_mode()   # cancel
+    assert win._align_angle_field.isHidden()
+
+
+def test_align_angle_field_starts_at_current_north_deg(win):
+    win._state["project"]["north_deg"] = 22.0
+    _give_top_canvas_a_preview(win)
+    win._toggle_align_mode()
+    assert win._align_angle_field.value() == pytest.approx(22.0)
+
+
+def test_dragging_handle_updates_the_angle_field(win):
+    _give_top_canvas_a_preview(win)
+    win._toggle_align_mode()
+    win._top_canvas.set_align_handle_angle(45.0)
+    win._on_align_handle_moved(45.0)   # mirrors a real drag (see AlignHandleItem)
+    assert win._align_angle_field.value() == pytest.approx(45.0)
+
+
+def test_typing_an_angle_moves_the_handle_and_rotates_the_preview(win):
+    """The field is a second input to the same state as the handle -- typing
+    an exact value must move the handle AND live-rotate the preview pixmap
+    exactly as a drag would (real user request: no way to enter an exact
+    angle by hand otherwise)."""
+    win._state["project"]["north_deg"] = 10.0
+    _give_top_canvas_a_preview(win)
+    win._toggle_align_mode()   # session starts at 10.0
+
+    win._align_angle_field.setValue(-5.4)
+
+    assert win._top_canvas.align_handle_angle() == pytest.approx(-5.4)
+    assert win._top_canvas._bg_item.rotation() == pytest.approx(-5.4 - 10.0)
+
+
+def test_angle_field_edit_does_not_recurse_into_itself(win):
+    """_on_align_angle_field_changed drives _on_align_handle_moved, which
+    writes the field's value back with signals blocked -- if that block
+    were missing, writing the SAME value back would re-fire valueChanged
+    and recurse (or at least double-invoke) rather than settle after
+    exactly one call."""
+    _give_top_canvas_a_preview(win)
+    win._toggle_align_mode()
+    calls = []
+    real = win._on_align_angle_field_changed
+    win._on_align_angle_field_changed = lambda v, _real=real: (calls.append(v), _real(v))[-1]
+    win._align_angle_field.valueChanged.disconnect()
+    win._align_angle_field.valueChanged.connect(win._on_align_angle_field_changed)
+
+    win._align_angle_field.setValue(17.0)
+
+    assert calls == [pytest.approx(17.0)]   # exactly one invocation, no recursion
+    assert win._align_angle_field.value() == pytest.approx(17.0)
+
+
+# ── Cloud coordinate mismatch (georeferenced + local cloud in one project) ──────
+# Real user report: importing one already-georeferenced (LV95) cloud alongside
+# one plain local (door-threshold) cloud silently skipped translation for both
+# (is_georeferenced reads the union of their bboxes as NOT georeferenced) and
+# only surfaced, confusingly, as projection.py's "Grid too large" once a
+# reload (e.g. committing an align) hit the resulting huge merged extent. See
+# cli._cloud_frame_mismatch and CLAUDE.md/print-pages.md's Georeference section.
+
+def _write_laz(path, xs, ys):
+    import laspy
+    import numpy as np
+    las = laspy.create(point_format=0, file_version="1.2")
+    las.x = np.array(xs)
+    las.y = np.array(ys)
+    las.z = np.zeros(len(xs))
+    las.write(str(path))
+
+
+def test_commit_align_with_mismatched_clouds_warns_and_resets_pixmap_rotation(
+    win, monkeypatch, tmp_path,
+):
+    warnings = []
+    monkeypatch.setattr(
+        "cloud2section.gui.QMessageBox.warning",
+        lambda *a, **k: warnings.append(a) or None,
+    )
+    cloud_dir = tmp_path / "cloud"
+    cloud_dir.mkdir()
+    geo_path = cloud_dir / "geo.laz"
+    local_path = cloud_dir / "local.laz"
+    _write_laz(geo_path, [2_683_400.0, 2_683_460.0], [1_247_800.0, 1_247_850.0])
+    _write_laz(local_path, [-10.0, 10.0], [-5.0, 8.0])
+    win._state["clouds"] = [
+        {"name": "geo", "path": "cloud/geo.laz"},
+        {"name": "local", "path": "cloud/local.laz"},
+    ]
+    _give_top_canvas_a_preview(win)
+    win._bg_dirty.clear()
+    win._toggle_align_mode()
+    win._top_canvas.set_align_handle_angle(30.0)
+    win._on_align_handle_moved(30.0)
+    assert win._top_canvas._bg_item.rotation() == pytest.approx(30.0)
+
+    win._apply_align()
+
+    # Align still commits (north_deg + dirty enqueue are unconditional), but
+    # the reload it promised can't run -- the rotated stand-in must not be
+    # left on screen with nothing having replaced it.
+    assert win._state["project"]["north_deg"] == pytest.approx(30.0)
+    assert warnings, "expected a Cloud coordinate mismatch warning"
+    assert win._top_canvas._bg_item.rotation() == pytest.approx(0.0)
+
+
+def test_start_cloud_load_refuses_mismatched_clouds(win, monkeypatch, tmp_path):
+    warnings = []
+    monkeypatch.setattr(
+        "cloud2section.gui.QMessageBox.warning",
+        lambda *a, **k: warnings.append(a) or None,
+    )
+    geo_path = tmp_path / "geo.laz"
+    local_path = tmp_path / "local.laz"
+    _write_laz(geo_path, [2_683_400.0, 2_683_460.0], [1_247_800.0, 1_247_850.0])
+    _write_laz(local_path, [-10.0, 10.0], [-5.0, 8.0])
+
+    win._start_cloud_load([geo_path, local_path])
+
+    assert warnings
+    assert warnings[0][1] == "Cloud coordinate mismatch"
+    assert not win._loader_running()
+
+
+def test_add_cloud_paths_declines_a_mismatched_cloud(win, monkeypatch, tmp_path):
+    """The mismatch must be caught BEFORE the new cloud is appended/saved --
+    catching it only later (inside _regenerate_preview) would still leave
+    the offending cloud written to the TOML, so reopening the project would
+    hit the same wall again before the user ever reads the warning."""
+    warnings = []
+    monkeypatch.setattr(
+        "cloud2section.gui.QMessageBox.warning",
+        lambda *a, **k: warnings.append(a) or None,
+    )
+    cloud_dir = tmp_path / "cloud"
+    cloud_dir.mkdir()
+    local_path = cloud_dir / "local.laz"
+    geo_path = cloud_dir / "geo.laz"
+    _write_laz(local_path, [-10.0, 10.0], [-5.0, 8.0])
+    _write_laz(geo_path, [2_683_400.0, 2_683_460.0], [1_247_800.0, 1_247_850.0])
+    win._state["clouds"] = [{"name": "local", "path": "cloud/local.laz"}]
+
+    win._add_cloud_paths([geo_path])
+
+    assert warnings
+    assert warnings[0][1] == "Cloud coordinate mismatch"
+    names = {c["name"] for c in win._state["clouds"]}
+    assert names == {"local"}   # the mismatched cloud was never appended
+
+
 # ── zoom clamp (real user report: could zoom out until everything collapsed
 # on top of everything else, or in until nothing but a flat colour block was
 # visible) ─────────────────────────────────────────────────────────────────
