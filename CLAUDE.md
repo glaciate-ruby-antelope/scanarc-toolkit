@@ -301,8 +301,11 @@ time; cloud preview loading is non-modal and streams per-file to bound
 memory. Every background activity's progress (cloud loading, the render
 queue, export, and "Process all/selected") shows as a non-blocking
 status-bar indicator — nothing in the app locks the window while rendering.
+The Log window (Ctrl+L) timestamps every render/export/background-batch
+start and finish line and reports elapsed time on the finish line (e.g.
+`✓ Done (2m 14s)`).
 Full GUI architecture, canvas item behavior, undo/redo, the background
-queue, and preview caching: @docs/gui-behavior.md.
+queue, preview caching, and the Log window: @docs/gui-behavior.md.
 
 ## Generation concurrency & memory
 

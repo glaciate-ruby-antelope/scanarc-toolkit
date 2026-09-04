@@ -340,6 +340,53 @@ added risk of touching it for polymorphism. All four activities
 given time (existing guards in `_bg_maybe_start`/`_run_generate`/
 `_start_cloud_load`), so only one pair is ever visible.
 
+## Log window (`LogWindow`, Ctrl+L)
+
+A `QTextEdit`-backed, non-modal `QDialog` — every subprocess's merged
+stdout/stderr streams into it live (`_on_proc_output`/`_bg_on_output`/
+`_on_export_output`, each just `self._log_win.append(raw)` on its chunk, no
+timestamp — a raw chunk is arbitrary and possibly mid-line, so stamping
+every one would be noise). The three activities' own start/finish/cancel
+lines are the ones worth timing, so those go through two dedicated
+`LogWindow` methods instead of a plain `append`:
+
+- `milestone_start(key, text)` — appends `[HH:MM:SS] text`, remembers the
+  moment under `key` (one of `"generate"`/`"background"`/`"export"`, one
+  per activity in the "Progress indicator" section above).
+- `milestone_end(key, text)` — appends `[HH:MM:SS] text (Ns)` /
+  `(Nm NNs)` / `(Nh NNm)` (`_fmt_elapsed`), the elapsed time since the
+  matching `milestone_start` for that same `key` (silently omitted if the
+  key was never started — a log cosmetic, not worth guarding harder).
+  Elapsed time is measured off `time.monotonic()`, kept alongside the
+  wall-clock stamp used for display, specifically so a run straddling a
+  DST change never reports a jumped/negative duration.
+
+`append` (v0.54.0) inserts through a `QTextCursor` bound to
+`self._text.document()`, never the widget's own `self._text.textCursor()`.
+The widget stays read-only for typing, but a click still repositions its
+own cursor for selection/copy — a normal thing to do while reading a
+live-updating log — and `QTextEdit.insertPlainText`/a cursor's `insertText`
+land AT THAT CURSOR, not necessarily the document end. Inserting via the
+widget's own cursor used to mean every append after such a click landed at
+the click point instead of the end, splicing new output into the middle of
+old — which read exactly like a graphical glitch ("old lines stuck at the
+bottom that won't go away") when the content had actually just gone out of
+order. Autoscroll is likewise NOT `ensureCursorVisible()` called
+unconditionally (same problem — it follows the widget's own cursor): it's
+decided from the vertical scrollbar's position *before* the insert (only
+follow if the view was already pinned to the bottom — a user scrolled up
+to read earlier output shouldn't get yanked back down on every incoming
+chunk), and when following, done via `ensureCursorVisible()` on a temporary
+end-cursor with the widget's real cursor/selection saved and restored
+around the call (no repaint happens in between, so a user's active
+selection is never visibly disturbed even while chunks keep arriving).
+Do **not** "simplify" this to `scrollbar.setValue(scrollbar.maximum())`
+read right after the insert — verified empirically that `maximum()` is
+stale immediately after `insertText()` (`QAbstractScrollArea`'s range
+recalculation is deferred, not synchronous), so pinning to it undershoots
+by one append every time and drifts arbitrarily far from the true bottom
+over many rapid appends.
+
 ## Foreground generate no longer freezes editing
 
 `_set_generating(True/False)` now only disables starting ANOTHER
