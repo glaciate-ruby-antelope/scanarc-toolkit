@@ -43,6 +43,19 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.54.0" date="2026-09-04">
+      <description>
+        <p>Fixed a GUI Log window bug: clicking into the log to select or
+           copy earlier output (a normal thing to do while reading a
+           live-updating log) silently redirected every later append to
+           that click point instead of the end, splicing new output into
+           the middle of old — visible as stray old lines that seemed
+           "stuck" and wouldn't scroll away. Every render/export
+           start/finish/cancel line in the log is now timestamped
+           (HH:MM:SS), and the finish line carries how long that step took
+           directly, e.g. "✓ Done (2m 14s)".</p>
+      </description>
+    </release>
     <release version="0.53.1" date="2026-09-04">
       <description>
         <p>Fixed the bundled ScanArcLightDark utility macro: any

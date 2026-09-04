@@ -19,13 +19,15 @@ import os
 import re
 import signal
 import sys
+from datetime import datetime
 from pathlib import Path
+from time import monotonic
 from typing import Optional
 
 from PyQt6.QtCore import (
     Qt, QDate, QLocale, QProcess, QProcessEnvironment, QSettings, QThread, QTimer, pyqtSignal,
 )
-from PyQt6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette
+from PyQt6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette, QTextCursor
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
     QDoubleSpinBox,
@@ -898,6 +900,20 @@ _RENDER_MODES = ["xray", "surface"]
 
 # ── Log window ────────────────────────────────────────────────────────────────
 
+def _fmt_elapsed(seconds: float) -> str:
+    """Seconds (a `time.monotonic()` delta) -> "45s" / "2m 14s" / "1h 03m"
+    -- whole seconds only (this times CLI subprocesses, not anything
+    sub-second)."""
+    total = int(seconds)
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}h {m:02d}m"
+    if m:
+        return f"{m}m {s:02d}s"
+    return f"{s}s"
+
+
 class LogWindow(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -910,10 +926,81 @@ class LogWindow(QDialog):
         mono = QFont("Monospace"); mono.setStyleHint(QFont.StyleHint.TypeWriter); mono.setPointSize(9)
         self._text.setFont(mono)
         layout.addWidget(self._text)
+        # activity key -> (wall-clock time for display, time.monotonic() for elapsed)
+        self._starts: dict[str, tuple[datetime, float]] = {}
 
     def append(self, text: str):
-        self._text.insertPlainText(text)
-        self._text.ensureCursorVisible()
+        # Insert through a cursor bound to the DOCUMENT, not the widget's own
+        # (`self._text.textCursor()`) -- QTextEdit stays read-only for typing
+        # but a click still repositions its cursor for selection/copy, and
+        # `QTextEdit.insertPlainText` inserts AT THAT CURSOR, not necessarily
+        # the end. Clicking into the log to select/copy earlier output (a
+        # completely normal thing to do while reading a live-updating log)
+        # used to silently redirect every later append to that click point
+        # instead of the end -- new output got spliced into the middle of
+        # old, which reads exactly like a graphical glitch ("old lines stuck
+        # at the bottom that won't go away") when the content itself just
+        # became out of order. `self._text.setTextCursor(...)` would fix the
+        # ordering but ALSO clear whatever the user just selected -- on every
+        # chunk while a render streams, i.e. copy-from-the-log would stop
+        # working during a render. A document-local QTextCursor inserts at
+        # the end without touching the widget's visible cursor/selection.
+        #
+        # Autoscroll-to-bottom is decided from the scrollbar's position
+        # BEFORE this insert (only follow if the view was already pinned to
+        # the bottom of what was there -- a user scrolled up to read earlier
+        # output shouldn't get yanked back down on every incoming chunk).
+        sb = self._text.verticalScrollBar()
+        at_bottom = sb.value() >= sb.maximum() - 4
+
+        cursor = QTextCursor(self._text.document())
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertText(text)
+
+        if at_bottom:
+            # `sb.setValue(sb.maximum())` here would use a STALE maximum --
+            # QAbstractScrollArea's range recalculation after an insert is
+            # deferred, not synchronous, so immediately after insertText()
+            # the scrollbar's own maximum() still reflects the position
+            # BEFORE this text landed; pinning to it undershoots by one
+            # append every time, and over many appends drifts arbitrarily
+            # far from the true bottom (verified empirically -- reading
+            # maximum() right after insertText() lags the real content size
+            # by a full append). `ensureCursorVisible()` is Qt's own,
+            # correctly-synchronous way to scroll to a position, but it
+            # follows the WIDGET's cursor (wherever the user last clicked),
+            # not this insert's document-local one -- so point it at the
+            # true end via the widget's cursor, then restore whatever the
+            # user had selected, all before yielding back to the event loop
+            # (no repaint happens in between, so the user's selection is
+            # never visibly disturbed).
+            saved = self._text.textCursor()
+            end_cursor = QTextCursor(self._text.document())
+            end_cursor.movePosition(QTextCursor.MoveOperation.End)
+            self._text.setTextCursor(end_cursor)
+            self._text.ensureCursorVisible()
+            self._text.setTextCursor(saved)
+
+    def milestone_start(self, key: str, text: str):
+        """Append a timestamped "started" line and remember when, under
+        `key` (e.g. "generate"/"background"/"export") -- `milestone_end`
+        with the same key reports how long that stretch took. Elapsed time
+        is measured off `time.monotonic()`, not the wall clock used for the
+        printed [HH:MM:SS] -- a render that happens to straddle an NTP step
+        or a DST change must not report a duration that jumped (or, twice a
+        year here, ran an hour "backwards")."""
+        self._starts[key] = (datetime.now(), monotonic())
+        self.append(f"\n[{self._starts[key][0]:%H:%M:%S}] {text}\n")
+
+    def milestone_end(self, key: str, text: str):
+        """Append a timestamped "finished" line, with the elapsed time since
+        the matching `milestone_start(key, ...)` appended if there was one
+        (there always should be, but a dropped/never-seen start is a log
+        cosmetic, not worth guarding harder than a plain lookup)."""
+        now_wall, now_mono = datetime.now(), monotonic()
+        start = self._starts.pop(key, None)
+        suffix = f" ({_fmt_elapsed(now_mono - start[1])})" if start is not None else ""
+        self.append(f"\n[{now_wall:%H:%M:%S}] {text}{suffix}\n")
 
 
 # ── About dialog ──────────────────────────────────────────────────────────────
@@ -4704,7 +4791,8 @@ class MainWindow(QMainWindow):
         # edited again while this run was still in flight (that edit's PNG
         # was never rendered by this run, so it must stay dirty afterward).
         self._run_launch_dirty = set(self._bg_dirty)
-        self._log_win.append(f"\n▶ cloud2section run {self._toml_path.name} {' '.join(extra)}\n")
+        self._log_win.milestone_start(
+            "generate", f"▶ cloud2section run {self._toml_path.name} {' '.join(extra)}")
         self._proc = QProcess()
         self._proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self._proc.setProcessEnvironment(_spawn_env())   # see _kill_process_tree
@@ -4776,7 +4864,7 @@ class MainWindow(QMainWindow):
             _kill_process_tree(self._proc)
         self._hide_activity_bar()
         self._set_generating(False)
-        self._log_win.append("\n✗ Cancelled\n")
+        self._log_win.milestone_end("generate", "✗ Cancelled")
 
     def _on_proc_output(self):
         raw = bytes(self._proc.readAllStandardOutput()).decode("utf-8", errors="replace")
@@ -4787,7 +4875,7 @@ class MainWindow(QMainWindow):
             self._activity_progress_bar.setValue(pct)
 
     def _on_proc_done(self, code: int, _):
-        self._log_win.append(f"\n{'✓ Done' if code == 0 else f'✗ Exited {code}'}\n")
+        self._log_win.milestone_end("generate", '✓ Done' if code == 0 else f'✗ Exited {code}')
         self._set_generating(False)
         self._hide_activity_bar()
         # A successful render brings the rendered names up to date for the
@@ -4827,7 +4915,7 @@ class MainWindow(QMainWindow):
         # there.
         if err != QProcess.ProcessError.FailedToStart:
             return
-        self._log_win.append("\n✗ Could not start the cloud2section CLI.\n")
+        self._log_win.milestone_end("generate", "✗ Could not start the cloud2section CLI.")
         self._set_generating(False)
         self._hide_activity_bar()
         QMessageBox.critical(
@@ -4906,9 +4994,10 @@ class MainWindow(QMainWindow):
         self._bg_inflight = set(names)
         self._bg_dirty -= self._bg_inflight
         self._bg_progress = 0          # per-batch "(i/N)" status-bar counter
-        self._log_win.append(
-            f"\n▶ (background) cloud2section run --no-macro "
-            f"--only {' --only '.join(names)}\n")
+        self._log_win.milestone_start(
+            "background",
+            f"▶ (background) cloud2section run --no-macro "
+            f"--only {' --only '.join(names)}")
         self._status.showMessage(
             f"Rendering in background: {', '.join(names)}…")
         self._activity_progress_bar.setRange(0, 0)   # indeterminate until a
@@ -4958,7 +5047,7 @@ class MainWindow(QMainWindow):
         self._hide_activity_bar()
         names, self._bg_inflight = self._bg_inflight, set()
         if code == 0:
-            self._log_win.append("\n✓ Background render done\n")
+            self._log_win.milestone_end("background", "✓ Background render done")
             self._status.showMessage(
                 f"Background render done ({len(names)} image(s))", 5000)
             # A reorder/include_layout toggle that landed while this batch
@@ -4971,14 +5060,18 @@ class MainWindow(QMainWindow):
             # Hold the failed names: no auto-retry (avoids render loops) until
             # one of them is edited again (_bg_enqueue clears the hold).
             self._bg_failed |= names
-            self._log_win.append(f"\n✗ Background render exited {code}\n")
+            self._log_win.milestone_end("background", f"✗ Background render exited {code}")
             self._status.showMessage(
                 "Background render failed — see Log (Ctrl+L)", 8000)
 
     def _bg_on_error(self, err):
         if err != QProcess.ProcessError.FailedToStart:
             return                          # others still emit finished()
-        self._log_win.append("\n✗ Background render could not start\n")
+        # _bg_on_done(-1) below logs its own "exited -1" line right after
+        # this one -- redundant but harmless (pre-existing, not this fix's
+        # concern); only the first of the two carries the elapsed time,
+        # since it's the one that pops the "background" start.
+        self._log_win.milestone_end("background", "✗ Background render could not start")
         self._bg_on_done(-1)
 
     def _bg_cancel(self, requeue: bool = True):
@@ -4995,6 +5088,7 @@ class MainWindow(QMainWindow):
                     pass
             _kill_process_tree(self._bg_proc)
             self._hide_activity_bar()
+            self._log_win.milestone_end("background", "✗ Cancelled")
         self._bg_proc = None
         if requeue:
             self._bg_dirty |= self._bg_inflight
@@ -5175,8 +5269,8 @@ class MainWindow(QMainWindow):
                 return
 
         args = ["-m", "cloud2section", "export", kind, str(self._toml_path)]
-        self._log_win.append(f"\n▶ cloud2section export {kind} "
-                             f"{self._toml_path.name}\n")
+        self._log_win.milestone_start(
+            "export", f"▶ cloud2section export {kind} {self._toml_path.name}")
         self._export_proc = QProcess()
         self._export_proc.setProcessChannelMode(
             QProcess.ProcessChannelMode.MergedChannels)
@@ -5210,7 +5304,7 @@ class MainWindow(QMainWindow):
             _kill_process_tree(self._export_proc)
         self._set_exporting(False)
         self._hide_activity_bar()
-        self._log_win.append("\n✗ Cancelled\n")
+        self._log_win.milestone_end("export", "✗ Cancelled")
 
     def _set_exporting(self, exporting: bool):
         for act in (self._export_dxf_act, self._export_ifc_act,
@@ -5227,10 +5321,10 @@ class MainWindow(QMainWindow):
         self._set_exporting(False)
         self._hide_activity_bar()
         if code == 0:
-            self._log_win.append("\n✓ Export done\n")
+            self._log_win.milestone_end("export", "✓ Export done")
             self._status.showMessage(f"Exported {label} → {target.name}", 8000)
         else:
-            self._log_win.append(f"\n✗ Export exited {code}\n")
+            self._log_win.milestone_end("export", f"✗ Export exited {code}")
             self._status.showMessage(
                 f"Export failed — see Log (Ctrl+L)", 8000)
         # A running export blocks the background queue -- resume it.
@@ -5241,7 +5335,7 @@ class MainWindow(QMainWindow):
         # finished(), so clean up here or the UI stays stuck.
         if err != QProcess.ProcessError.FailedToStart:
             return
-        self._log_win.append("\n✗ Could not start the cloud2section CLI.\n")
+        self._log_win.milestone_end("export", "✗ Could not start the cloud2section CLI.")
         self._set_exporting(False)
         self._hide_activity_bar()
         QMessageBox.critical(
