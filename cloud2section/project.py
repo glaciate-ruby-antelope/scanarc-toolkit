@@ -11,8 +11,18 @@ cell_size   = 0.005               # metres per pixel, default 5 mm
 slab_depth  = 0.30                # metres, default 30 cm (facades/sections only)
 n_voxel_layers = 64               # accumulation depth resolution
 # transparent_background = true   # PNG alpha instead of opaque background
-# dark_background = true          # light ink on dark paper instead of dark ink on light paper;
-                                    # combines with transparent_background (see projection.py)
+# dark_background = false         # dark ink on light paper instead of light ink on dark paper;
+                                    # combines with transparent_background (see projection.py).
+                                    # Defaults to whatever transparent_background is (so a plain
+                                    # opaque render stays the old dark-ink-on-white-paper default,
+                                    # unaffected -- ONLY a transparent render defaults to light
+                                    # ink, since that's the one polarity ScanArcLightDark.FCMacro's
+                                    # live GPU re-tint (FreeCAD) can reliably brighten back to;
+                                    # multiplicative texture modulation can only darken, never
+                                    # brighten -- see that macro's docstring). Set explicitly to
+                                    # override either way, e.g. `false` on a transparent render
+                                    # meant for a light-background/non-FreeCAD CAD target (e.g.
+                                    # Vectorworks) that has no live re-tint of its own.
 # tile_big_png  = true             # default false: lossless 5x5m CAD tiling for oversized renders;
                                     # false = old single-image LANCZOS-downsampled sidecar
 
@@ -235,7 +245,10 @@ class Project:
     point_size:     int = 1        # project-level default pixels per point
     padding:        float = 0.0    # extra absolute margin (m); on top of the 10% proportional margin
     transparent_background: bool = False   # PNG alpha instead of opaque background
-    dark_background: bool = False  # light ink on dark paper instead of dark ink on light paper
+    dark_background: bool = False  # light ink on dark paper instead of dark ink on light paper --
+                                    # from_toml's own default actually tracks transparent_background
+                                    # (see this class's module docstring); this bare field default
+                                    # only applies to a Project built without going through from_toml
     tile_big_png:    bool = False  # lossless 5x5m CAD tiling for oversized renders (off = old single-image LANCZOS downsample)
     page_template:   Optional[Path] = None   # SVG TechDraw title-block template, resolved absolute
     project_code:    str = ""              # 3-letter code; short Building BIM object label
@@ -612,6 +625,15 @@ def load_project(toml_path: Path) -> Project:
                     f"{unknown}. Known clouds: {sorted(known)}"
                 )
 
+    # dark_background's own default tracks transparent_background when not
+    # given explicitly: an opaque render stays dark-ink-on-white-paper (the
+    # old, unaffected default); only a transparent render defaults to light
+    # ink, since that's the one polarity FreeCAD's live GPU re-tint macro
+    # (ScanArcLightDark.FCMacro) can reliably brighten back to -- see this
+    # module's docstring and that macro's own docstring.
+    transparent_background = bool(proj.get("transparent_background", False))
+    dark_background = bool(proj.get("dark_background", transparent_background))
+
     return Project(
         name=proj["name"],
         clouds=clouds,
@@ -625,8 +647,8 @@ def load_project(toml_path: Path) -> Project:
         render_mode=proj.get("render_mode", "xray"),
         point_size=int(proj.get("point_size", 1)),
         padding=float(proj.get("padding", 0.0)),
-        transparent_background=bool(proj.get("transparent_background", False)),
-        dark_background=bool(proj.get("dark_background", False)),
+        transparent_background=transparent_background,
+        dark_background=dark_background,
         tile_big_png=bool(proj.get("tile_big_png", False)),
         # A custom project-local template path is no longer supported (see
         # BUILTIN_TEMPLATE_SENTINEL's docstring) -- ANY truthy `page_template`

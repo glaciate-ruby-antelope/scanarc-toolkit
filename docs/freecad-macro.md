@@ -185,6 +185,19 @@ macro emits).
   theme-ink pairs and only flips a match — a user-customized layer color
   is left alone. Explicit user choice (two buttons), not automatic theme
   detection (FreeCAD theme APIs aren't stable enough to trust blindly).
+  **One-way image limitation**: Shape Appearance re-tints via GL_MODULATE,
+  a pure multiply of the baked texel by the material colour — it can
+  darken any texture but never brighten one (`0 * anything` stays `0`).
+  So switching an image TO a light background always works; switching TO a
+  dark background only works for an image already baked white
+  (`dark_background = true`, the project default since v0.55.0). An image
+  deliberately rendered with `dark_background = false` (e.g. for a
+  light-background/non-FreeCAD target) can't be brightened live —
+  `_baked_ink_is_white` samples pixel `(0, 0)` (the tone-mapper bakes one
+  flat ink value into every pixel regardless of alpha, so any pixel's grey
+  channel is the whole image's ink) to detect this case up front and
+  leaves those images untouched with an explanation in the result dialog,
+  instead of silently doing nothing.
 
 **No in-app installer** (removed) — install macros into FreeCAD's Macro
 folder by hand. If ever rebuilt: query the user macro dir via `freecadcmd

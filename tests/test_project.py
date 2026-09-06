@@ -60,13 +60,37 @@ def test_transparent_background_parses_true(tmp_path):
     assert proj.transparent_background is True
 
 
-def test_dark_background_defaults_false(tmp_path):
+def test_dark_background_defaults_false_when_opaque(tmp_path):
+    """No transparent_background key -> opaque -> dark_background's own
+    default stays False too (old dark-ink-on-white-paper behaviour,
+    unaffected by v0.55.0's transparent-only default flip)."""
     _touch_cloud(tmp_path)
     proj = load_project(_write(tmp_path, BASIC))
     assert proj.dark_background is False
 
 
-def test_dark_background_parses_true(tmp_path):
+def test_dark_background_defaults_true_when_transparent(tmp_path):
+    """transparent_background = true with no explicit dark_background key
+    -> dark_background defaults True (v0.55.0): only a transparent render
+    is ever live-retinted by ScanArcLightDark.FCMacro, and that macro can
+    only brighten an already-white-baked image."""
+    _touch_cloud(tmp_path)
+    body = BASIC.replace('name = "Test"', 'name = "Test"\ntransparent_background = true')
+    proj = load_project(_write(tmp_path, body))
+    assert proj.dark_background is True
+
+
+def test_dark_background_explicit_false_overrides_transparent_default(tmp_path):
+    _touch_cloud(tmp_path)
+    body = BASIC.replace(
+        'name = "Test"',
+        'name = "Test"\ntransparent_background = true\ndark_background = false',
+    )
+    proj = load_project(_write(tmp_path, body))
+    assert proj.dark_background is False
+
+
+def test_dark_background_explicit_true_overrides_opaque_default(tmp_path):
     _touch_cloud(tmp_path)
     body = BASIC.replace('name = "Test"', 'name = "Test"\ndark_background = true')
     proj = load_project(_write(tmp_path, body))

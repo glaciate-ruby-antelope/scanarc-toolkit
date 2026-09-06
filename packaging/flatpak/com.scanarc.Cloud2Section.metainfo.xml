@@ -43,6 +43,24 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.55.0" date="2026-09-06">
+      <description>
+        <p>Flipped the "Generate PNG for dark background" default to ON for
+           any project using transparent PNGs (including old/hand-edited
+           ones with no explicit setting) -- opaque renders are unaffected
+           and keep the old dark-ink-on-white-paper default. FreeCAD's own
+           live re-tint (the bundled ScanArcLightDark macro, via Shape
+           Appearance) can only ever darken a rendered image, never
+           brighten one, so a transparent project that defaulted to dark
+           ink was invisible on FreeCAD's own dark viewport with no way to
+           fix it short of a re-render. Set "Generate PNG for dark
+           background" off for a light-background/non-FreeCAD CAD target
+           such as Vectorworks.</p>
+        <p>The utility macro itself now detects an image it can't brighten
+           (one deliberately rendered with the setting off) and leaves it
+           alone with an explanation, instead of silently doing nothing.</p>
+      </description>
+    </release>
     <release version="0.54.0" date="2026-09-04">
       <description>
         <p>Fixed a GUI Log window bug: clicking into the log to select or

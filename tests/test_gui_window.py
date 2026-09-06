@@ -407,7 +407,7 @@ def test_settings_tab_defaults_for_new_project(app):
     dlg.refresh(_default_state())
     assert dlg._cell_size_combo.currentText() == "5 mm"
     assert dlg._transparent_bg_cb.isChecked() is True    # "Generate transparent PNG", default on
-    assert dlg._dark_bg_cb.isChecked() is False           # "Generate PNG for dark background", default off
+    assert dlg._dark_bg_cb.isChecked() is True            # "Generate PNG for dark background", default on
     assert dlg._tile_big_png_cb.isChecked() is False      # "Create tiles for PNG", default off
 
 
@@ -450,11 +450,11 @@ def test_settings_tab_save_enqueues_rerender_only_on_cell_or_transparent_change(
     # Toggling dark background MUST also enqueue a re-render -- it changes
     # ink/paper colour, same as transparent background and cell size.
     win._settings_dlg.refresh(win._state)
-    win._settings_dlg._dark_bg_cb.setChecked(True)
+    win._settings_dlg._dark_bg_cb.setChecked(False)
     win._bg_dirty.clear()
     win._settings_dlg._on_save()
     assert "nord" in win._bg_dirty
-    assert win._state["project"]["dark_background"] is True
+    assert win._state["project"]["dark_background"] is False
 
 
 def test_settings_tab_cancel_discards_pending_edits(win):

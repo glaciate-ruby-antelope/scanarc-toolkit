@@ -300,12 +300,24 @@ def _write_toml(state: dict, path: Path) -> None:
     # renamed "Generate transparent PNG" and moved from the Clouds panel in
     # v0.34.0): only emitted when set, so untouched projects gain no new
     # key, same as padding above.
-    if p.get("transparent_background"):
+    is_transparent = bool(p.get("transparent_background"))
+    if is_transparent:
         lines.append("transparent_background = true")
     # Generate PNG for dark background (Project settings > Settings,
-    # v0.35.0): same opt-in convention as transparent_background above.
-    if p.get("dark_background"):
-        lines.append("dark_background = true")
+    # v0.35.0). Since v0.55.0, its own default TRACKS transparent_background
+    # (see project.py's dark_background comment: an opaque render stays
+    # dark-ink-on-white-paper, unaffected; only a transparent render
+    # defaults to light ink, since that's the one polarity the live GPU
+    # re-tint macro can reliably brighten) -- so only emitted when it
+    # diverges from that implicit default, same minimal-diff principle as
+    # transparent_background above. Omitting it when it MATCHES is safe
+    # across a transparent_background flip too: on reload, from_toml
+    # recomputes the same implicit default from whatever
+    # transparent_background was just written, so a value that only ever
+    # matched its own implicit default round-trips correctly either way.
+    dark_out = bool(p.get("dark_background", is_transparent))
+    if dark_out != is_transparent:
+        lines.append(f"dark_background = {'true' if dark_out else 'false'}")
     # Create tiles for PNG (Project settings > Settings, v0.34.0, renamed +
     # default flipped to off in v0.35.0): only emitted when explicitly
     # turned ON, so an untouched/new project (which defaults to the old
@@ -509,6 +521,10 @@ def _load_state_from_toml(path: Path) -> dict:
     else:
         clouds = []
 
+    # dark_background's own default tracks transparent_background when not
+    # given explicitly -- see project.py's from_toml for the rationale
+    # (only a transparent render's ink is ever live-retinted in FreeCAD).
+    _transparent = bool(proj.get("transparent_background", False))
     return {
         "project": {
             "name":           proj.get("name", ""),
@@ -519,8 +535,8 @@ def _load_state_from_toml(path: Path) -> dict:
             "render_mode":    proj.get("render_mode", "xray"),
             "point_size":     int(proj.get("point_size", 1)),
             "padding":        float(proj.get("padding", 0.0)),
-            "transparent_background": bool(proj.get("transparent_background", False)),
-            "dark_background": bool(proj.get("dark_background", False)),
+            "transparent_background": _transparent,
+            "dark_background": bool(proj.get("dark_background", _transparent)),
             "tile_big_png":   bool(proj.get("tile_big_png", False)),
             "page_template":  proj.get("page_template", ""),
             "paper_size":     proj.get("paper_size", PAPER_SIZE_OPTIONS[0]),
@@ -565,10 +581,14 @@ def _default_state() -> dict:
             # (Project settings > Settings tab) -- a deliberate divergence
             # from project.py's own False default, which stays untouched for
             # CLI-created/hand-edited TOMLs without the key. dark_background
-            # and tile_big_png have no such divergence: both match
-            # project.py's universal default (False) everywhere.
+            # is set explicitly True here too, matching (not diverging from)
+            # from_toml's own transparent-implies-dark default rule (see
+            # project.py) -- since transparent_background is True above,
+            # dark_background would resolve to True anyway even if omitted;
+            # tile_big_png matches its own universal default (False)
+            # everywhere.
             "transparent_background": True,
-            "dark_background": False,
+            "dark_background": True,
             "tile_big_png": False,
             # Built-in ScanArc title-block template by default (see
             # project.BUILTIN_TEMPLATE_SENTINEL) -- a brand-new project gets
@@ -1275,12 +1295,15 @@ class ProjectSettingsDialog(QDialog):
 
         self._dark_bg_cb = QCheckBox("Generate PNG for dark background")
         self._dark_bg_cb.setToolTip(
-            "Unchecked (default): dark ink on a light/white background (or, "
-            "with transparency on, dark ink with density as alpha) -- for "
-            "light-background viewing. Checked: light/white ink on a dark "
-            "background (or dark/black with transparency on) -- for a dark "
-            "CAD theme or another dark canvas, without relying on FreeCAD's "
-            "own live re-tinting. Changing this marks every "
+            "Checked (default): light/white ink on a dark background (or, "
+            "with transparency on, light ink with density as alpha) -- "
+            "matches FreeCAD's dark viewport, and the only ink polarity the "
+            "bundled ScanArcLightDark macro's live GPU re-tint can reliably "
+            "brighten back to (it can only darken a texture, never "
+            "brighten one). Unchecked: dark/black ink on a light background "
+            "(or dark ink with transparency on) -- for a light-background "
+            "CAD target with no live re-tint of its own (e.g. Vectorworks), "
+            "or a light FreeCAD theme. Changing this marks every "
             "facade/section/plan for re-render."
         )
         self._dark_bg_cb.toggled.connect(self._on_dark_bg_changed)
@@ -1398,7 +1421,7 @@ class ProjectSettingsDialog(QDialog):
             # _mark_dirty() below.
             old_cell = float(proj.get("cell_size", 0.005))
             old_transparent = bool(proj.get("transparent_background", False))
-            old_dark = bool(proj.get("dark_background", False))
+            old_dark = bool(proj.get("dark_background", old_transparent))
             old_origin = main._origin_key()
             # Removing the Template SVG picker (built-in template only, see
             # PAPER_SIZE_OPTIONS) took away this dialog's only control for
@@ -1423,7 +1446,7 @@ class ProjectSettingsDialog(QDialog):
             main._mark_dirty()
             new_cell = float(proj.get("cell_size", 0.005))
             new_transparent = bool(proj.get("transparent_background", False))
-            new_dark = bool(proj.get("dark_background", False))
+            new_dark = bool(proj.get("dark_background", new_transparent))
             new_origin = main._origin_key()
             origin_changed = new_origin != old_origin
             if (abs(new_cell - old_cell) > 1e-9
@@ -1526,7 +1549,8 @@ class ProjectSettingsDialog(QDialog):
         self._pending["transparent_background"] = self._transparent_bg_cb.isChecked()
 
         self._dark_bg_cb.blockSignals(True)
-        self._dark_bg_cb.setChecked(bool(proj.get("dark_background", False)))
+        self._dark_bg_cb.setChecked(bool(proj.get(
+            "dark_background", self._transparent_bg_cb.isChecked())))
         self._dark_bg_cb.blockSignals(False)
         self._pending["dark_background"] = self._dark_bg_cb.isChecked()
 

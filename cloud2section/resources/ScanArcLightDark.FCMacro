@@ -18,13 +18,22 @@
 # FreeCAD background/theme, white ink is invisible on a LIGHT one. The PNG
 # pixels can't detect FreeCAD's current theme, but `Image::ImagePlane`'s
 # texture is modulated by the object's own Shape Appearance color
-# (Diffuse/Ambient/Specular/Emissive) -- confirmed empirically: setting
-# those to black or white visibly re-tints the image regardless of its own
-# baked-in ink colour, with the alpha channel (transparency) completely
-# unaffected. So one render (whichever ink colour it happened to bake in)
-# still serves both themes live in FreeCAD; this macro is the switch. (A
-# DXF/IFC export to another CAD has no equivalent live re-tint, which is
-# what `dark_background` is for -- baking the right ink in at render time.)
+# (Diffuse/Ambient/Specular/Emissive) via GL_MODULATE -- a pure per-channel
+# MULTIPLY of the baked texel by the material colour. That can only ever
+# DARKEN a texture (`texel * material <= texel`), never brighten one
+# (`0 * anything` stays `0`) -- confirmed empirically. So this macro can
+# always switch an image TO a light background (any baked ink, once
+# multiplied by black, becomes black), but can only switch it TO a dark
+# background if it was already baked white -- a render made with
+# `dark_background = false` (black ink, e.g. for a light-background/
+# non-FreeCAD CAD target) can never be brightened back to white this way; it
+# has to be re-rendered with `dark_background = true` instead. This macro
+# detects that case and leaves those images alone with a warning, rather
+# than silently doing nothing and looking broken. cloud2section defaults new
+# projects to `dark_background = true` (white ink) specifically so this
+# macro's one-way limitation is never hit in the common case. (A DXF/IFC
+# export to another CAD has no live re-tint at all, which is what
+# `dark_background` is for -- baking the right ink in at render time.)
 #
 # The exact same problem hits your OWN hand-traced content: cloud2section's
 # generated macro creates a standard set of Draft::Layer objects (Datum,
@@ -119,6 +128,20 @@ def _is_tintable_image(filepath):
     return im.hasAlphaChannel() and im.allGray()
 
 
+def _baked_ink_is_white(filepath):
+    """Whether this tintable image's baked grey channel is white (255)
+    rather than black (0) -- i.e. whether it can be switched to a DARK
+    background by this macro (see the module docstring: GL_MODULATE can
+    only darken a texture, never brighten one, so only a white-baked image
+    can be turned white again after being tinted black, or was never
+    tinted at all). `projection._tonemap_xray` bakes the identical ink
+    value into EVERY pixel of a transparent render regardless of that
+    pixel's alpha, so any single pixel's grey channel already IS the whole
+    image's baked ink -- no need to hunt for an opaque one."""
+    im = _load_image(filepath)
+    return im.pixelColor(0, 0).red() >= 128
+
+
 def _set_image_ink(obj, rgb):
     mats = obj.ViewObject.ShapeAppearance
     for m in mats:
@@ -205,11 +228,22 @@ def main():
     if clicked not in (light_btn, dark_btn):
         return
     light = clicked is light_btn
-    image_rgb = _BLACK if light else _WHITE
+
+    # Switching TO light (black) always works, from either baked polarity
+    # (see module docstring). Switching TO dark (white) only works starting
+    # from an already-white-baked image -- a black-baked one (rendered with
+    # dark_background = false) can't be brightened by GPU texture
+    # modulation and is left untouched rather than silently failing.
+    if light:
+        tintable_images, stuck_images = image_targets, []
+    else:
+        tintable_images, stuck_images = [], []
+        for obj in image_targets:
+            (tintable_images if _baked_ink_is_white(obj.ImageFile) else stuck_images).append(obj)
 
     try:
-        for obj in image_targets:
-            _set_image_ink(obj, image_rgb)
+        for obj in tintable_images:
+            _set_image_ink(obj, _BLACK if light else _WHITE)
         for obj in layer_targets:
             _set_layer_ink(obj, _layer_target_color(obj, light))
         doc.recompute()
@@ -221,12 +255,23 @@ def main():
         )
         return
 
-    QMessageBox.information(
-        None, "ScanArc Light/Dark",
-        f"Switched {len(image_targets)} image(s) and {len(layer_targets)} "
+    summary = (
+        f"Switched {len(tintable_images)} image(s) and {len(layer_targets)} "
         f"layer(s) to " + ("light background (black ink)." if light
                             else "dark background (white ink).")
     )
+    if stuck_images:
+        summary += (
+            f"\n\n{len(stuck_images)} image(s) left unchanged: they were "
+            "rendered with black ink (dark_background = false, or an older "
+            "cloud2section version that predates its now-default-true "
+            "setting for transparent renders) and can't be brightened to "
+            "white by this live re-tint -- GPU texture modulation can only "
+            "darken a texture, never brighten one. Re-render this project "
+            "(cloud2section run, or Process all in the GUI) to view them "
+            "on a dark background."
+        )
+    QMessageBox.information(None, "ScanArc Light/Dark", summary)
 
 
 main()

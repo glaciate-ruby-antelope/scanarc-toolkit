@@ -162,11 +162,32 @@ that one cloud.
 Two independent project-level booleans, no per-element override:
 - **`transparent_background`**: opaque (paper colour) vs. real alpha
   channel — for viewing in a CAD app's dark theme.
-- **`dark_background`**: `False` (default) = dark ink on light paper;
-  `True` = light ink on dark paper.
+- **`dark_background`**: light ink on dark paper (`True`) vs. dark ink on
+  light paper (`False`).
 
-Both default `false` at the TOML level (old/CLI projects unaffected); a
-brand-new **GUI** project defaults `transparent_background=true` only.
+`transparent_background` defaults `false` at the TOML level (old/CLI
+projects unaffected); a brand-new **GUI** project defaults it `true`.
+
+`dark_background`, when not given explicitly, defaults to whatever
+`transparent_background` is (`project.from_toml`, since v0.55.0) rather
+than a fixed value:
+- **opaque** (`transparent_background` false or absent): `dark_background`
+  defaults `false` too — the old dark-ink-on-white-paper behaviour,
+  completely unaffected by this.
+- **transparent**: `dark_background` defaults `true` — a change from
+  pre-v0.55.0's flat `false` default. A transparent render's baked-in ink
+  is a GPU texture that FreeCAD's `ScanArcLightDark.FCMacro` can only ever
+  darken live, never brighten (see below); defaulting to black ink there
+  meant a project with no explicit `dark_background` key rendered an ink
+  polarity invisible on FreeCAD's own default dark viewport, with no live
+  fix available. Set `dark_background = false` explicitly on a transparent
+  render meant for a light-background/non-FreeCAD CAD target (e.g.
+  Vectorworks) that needs dark ink baked in instead; set it explicitly
+  `true` on an opaque render that wants light-on-dark despite not being
+  transparent (real black paper fill, see below).
+
+A brand-new **GUI** project sets both flags explicitly `true`, matching
+this rule (transparent → dark ink default) rather than relying on it.
 
 No blending/anti-aliasing anywhere in the rasterizer (every render is a
 hard per-pixel choice) — so ink/paper conversion is a lossless
@@ -185,9 +206,16 @@ reinterpretation, never an approximation.
 A transparent render's baked-in ink still re-tints live inside FreeCAD via
 Shape Appearance colour (GL_MODULATE multiply against the PNG's RGB) — the
 `ScanArcLightDark.FCMacro` utility automates this; see @freecad-macro.md.
-`dark_background` matters for DXF/IFC opened in other CAD (no live re-tint
-there) and for opaque dark-background renders (real black fill, not
-modulatable alpha).
+GL_MODULATE is a pure multiply, which can only ever darken a texture
+(`texel * material`), never brighten one (`0 * anything` stays `0`) — so
+that macro's live toggle only works reliably starting from the white-ink
+default; a project explicitly rendered with `dark_background = false`
+(black ink) can be macro-switched to a light background (trivially, since
+black stays black) but NOT back to a dark one live — the macro detects this
+and warns rather than silently no-op'ing, see its docstring. `dark_background`
+also matters for DXF/IFC opened in other CAD (no live re-tint there) and
+for opaque dark-background renders (real black fill, not modulatable
+alpha).
 
 ## Outlier clipping: percentile ∪ gap-connected extent
 
