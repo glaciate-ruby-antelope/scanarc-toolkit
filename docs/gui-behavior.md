@@ -9,10 +9,13 @@ MainWindow:
     Left: sidebar `side_split` — QSplitter(Vertical, min 320px, not collapsible),
     three independently resizable bordered QGroupBox blocks:
       "Clouds"     — QTreeWidget (one flat leaf per project cloud;
-                     see "Clouds panel" below) + [Add point cloud]
-      "Sections"   — context buttons above tree ([+Plan][+Region][-] or
-                     [+Facade][+Section][-]), QTreeWidget (roots Plans,
-                     Facades, Sections; a plan's own regions nest under it)
+                     see "Clouds panel" below) + [Add point cloud] BELOW it,
+                     left-aligned
+      "Sections"   — QTreeWidget (roots Plans, Facades, Sections; a plan's
+                     own regions nest under it), then context buttons BELOW
+                     the tree ([Add plan][Add region] or
+                     [Add facade][Add section]) -- no delete button; remove
+                     via right-click "Remove" (context menu) or Delete key
       "Parameters" — QScrollArea(_AutoStackedWidget — props forms)
     Right: QTabWidget (tabs at bottom):
       Tab 0 "Elevation View": SideViewCanvas (XZ elevation X-ray)
@@ -196,11 +199,17 @@ QTreeWidget: one flat top-level leaf per project cloud (name + point-count
 column). Scans are always pre-merged into a single .e57/.las before being
 brought into a project (see CLAUDE.md's "Point cloud formats") — there is
 no batch-import-as-one-named-unit feature; each `[[clouds]]` entry is its
-own independent row, added via the ordinary "+" button (multi-select file
-dialog). Column 0 (name) is `QHeaderView.ResizeMode.Stretch`, column 1
-(point count) `ResizeToContents` — with no explicit resize mode Qt splits
-the two evenly by default, which cut long cloud filenames off after a few
-characters.
+own independent row, added via the "Add point cloud" button below the tree
+(left-aligned; multi-select file dialog). Header IS shown (labels "Name"/
+"Points") specifically so the divider is grabbable — column 0 (name) is
+`QHeaderView.ResizeMode.Stretch` (fills whatever the side panel currently
+leaves it, so it re-fills automatically on a splitter drag too), column 1
+(point count, e.g. "897 Mio.", 8 chars max) is `Interactive`, starting at a
+width sized to that from `QFontMetrics`, user-draggable from there.
+`header().setStretchLastSection(False)` is required — Qt's default `True`
+fights column 0's own Stretch for the last section's width regardless of
+the two columns' explicit resize modes, which is what used to crop the
+name roughly in the middle.
 
 **Point counts are fetched by a background `_PointCountWorker`, never
 synchronously on the GUI thread.** A cache miss shows "…" and queues the

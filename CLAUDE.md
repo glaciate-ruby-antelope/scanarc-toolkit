@@ -116,8 +116,10 @@ n_voxel_layers = 64
 
 # Optional print-page / title-block fields (opt-in per element via include_layout,
 # see @docs/print-pages.md): page_template, project_code, project_street,
-# project_town, owner_name, owner_address1/2, scale ("1:100" or "1:50"),
-# paper_size ("A3" or "A1")
+# project_town, owner_name, owner_address1/2, owner_label (one of
+# project.OWNER_LABEL_OPTIONS, default "Bauherr" -- the caption printed above
+# the owner name/address, since the party who ordered the plans isn't always
+# the plot/building owner), scale ("1:100" or "1:50"), paper_size ("A3" or "A1")
 # page_template   = "<built-in>"   # any truthy value = pages on; always the bundled
                                     # ScanArc template for `paper_size` -- no custom path
 
@@ -330,7 +332,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.55.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.56.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

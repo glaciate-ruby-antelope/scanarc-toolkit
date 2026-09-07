@@ -42,8 +42,8 @@ from PyQt6.QtWidgets import (
 from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
 from .geometry import rotated_rect_aabb
 from .project import (
-    BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, PAPER_SIZE_OPTIONS, PLAN_TYPES, SCALE_OPTIONS,
-    compute_drawing_numbers_from_lists,
+    BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, OWNER_LABEL_OPTIONS, PAPER_SIZE_OPTIONS,
+    PLAN_TYPES, SCALE_OPTIONS, compute_drawing_numbers_from_lists,
 )
 from .projection import _DEFAULT_SURFACE_POINT_SIZE
 
@@ -346,6 +346,8 @@ def _write_toml(state: dict, path: Path) -> None:
         lines.append(f'owner_address1 = {repr(p["owner_address1"])}')
     if p.get("owner_address2"):
         lines.append(f'owner_address2 = {repr(p["owner_address2"])}')
+    if p.get("owner_label"):
+        lines.append(f'owner_label    = {repr(p["owner_label"])}')
     if p.get("plan_type"):
         lines.append(f'plan_type      = {repr(p["plan_type"])}')
     if p.get("drawn_by"):
@@ -546,6 +548,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "owner_name":     proj.get("owner_name", ""),
             "owner_address1": proj.get("owner_address1", ""),
             "owner_address2": proj.get("owner_address2", ""),
+            "owner_label":    proj.get("owner_label", OWNER_LABEL_OPTIONS[0]),
             "project_title":  proj.get("project_title", ""),
             "building_name":  proj.get("building_name", ""),
             "plan_type":      proj.get("plan_type", PLAN_TYPES[0]),
@@ -600,6 +603,7 @@ def _default_state() -> dict:
             "paper_size": PAPER_SIZE_OPTIONS[0],
             "project_code": "", "project_street": "", "project_town": "",
             "owner_name": "", "owner_address1": "", "owner_address2": "",
+            "owner_label": OWNER_LABEL_OPTIONS[0],
             "project_title": "", "building_name": "", "plan_type": PLAN_TYPES[0],
             "drawn_by": "", "drawn_date": _today_ddmmyyyy(), "scale": SCALE_OPTIONS[0],
             "origin_e": None, "origin_n": None, "origin_elevation": None,
@@ -1197,6 +1201,13 @@ class ProjectSettingsDialog(QDialog):
 
         # Owner: the client's name + address (may differ from the project's).
         owner_form = _tab("Owner")
+        self._owner_label_combo = QComboBox()
+        self._owner_label_combo.addItems(OWNER_LABEL_OPTIONS)
+        self._owner_label_combo.setToolTip(
+            "Title-block caption above the name/address below -- the party "
+            "who ordered the plans isn't always the plot/building owner.")
+        self._owner_label_combo.currentTextChanged.connect(self._on_owner_label_changed)
+        owner_form.addRow("Caption:", self._owner_label_combo)
         for key, label in (
             ("owner_name",     "Owner name:"),
             ("owner_address1", "Owner address 1:"),
@@ -1386,6 +1397,9 @@ class ProjectSettingsDialog(QDialog):
     def _on_plan_type_changed(self, text: str):
         self._pending["plan_type"] = text
 
+    def _on_owner_label_changed(self, text: str):
+        self._pending["owner_label"] = text
+
     def _on_scale_changed(self, text: str):
         self._pending["scale"] = text
 
@@ -1514,6 +1528,13 @@ class ProjectSettingsDialog(QDialog):
         self._plan_type_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self._plan_type_combo.blockSignals(False)
         self._pending["plan_type"] = self._plan_type_combo.currentText()
+
+        self._owner_label_combo.blockSignals(True)
+        owner_label = proj.get("owner_label") or OWNER_LABEL_OPTIONS[0]
+        idx = self._owner_label_combo.findText(owner_label)
+        self._owner_label_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._owner_label_combo.blockSignals(False)
+        self._pending["owner_label"] = self._owner_label_combo.currentText()
 
         self._scale_combo.blockSignals(True)
         scale = proj.get("scale") or SCALE_OPTIONS[0]
@@ -2457,15 +2478,28 @@ class MainWindow(QMainWindow):
         # Remove (a single cloud, or any multi-selection). Column 1 (point
         # count) mirrors the old grey label.
         self._cloud_tree = QTreeWidget()
-        self._cloud_tree.setHeaderHidden(True)
         self._cloud_tree.setColumnCount(2)
-        # Without an explicit resize mode Qt splits the two columns evenly
-        # by default, cutting the name off after a few characters -- give
-        # column 0 (name) the space, column 1 (point count) only what its
-        # own short text needs.
-        self._cloud_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self._cloud_tree.header().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.ResizeToContents)
+        self._cloud_tree.setHeaderLabels(["Name", "Points"])
+        # Column 0 (name) stretches to fill whatever's left of the panel --
+        # dynamically, as the side panel itself is resized -- while column 1
+        # (point count, e.g. "897 Mio.", 8 chars max) starts just wide enough
+        # for that and stays user-resizable by dragging the header divider
+        # (needs the header VISIBLE -- an Interactive section can't be
+        # dragged without a header to grab). A hidden header + two Stretch/
+        # ResizeToContents columns was the previous approach; Qt's default
+        # setStretchLastSection(True) fights a Stretch column 0 for the
+        # last section's width, which is what cropped the name roughly in
+        # the middle regardless of the explicit resize modes below -- must
+        # be turned off so column 1's own Interactive width (not an
+        # even/arbitrary split) actually wins.
+        header = self._cloud_tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        points_col_w = (
+            self._cloud_tree.fontMetrics().horizontalAdvance("897 Mio.") + 24
+        )
+        self._cloud_tree.setColumnWidth(1, points_col_w)
         self._cloud_tree.setIndentation(14)
         self._cloud_tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._cloud_tree.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -2476,12 +2510,11 @@ class MainWindow(QMainWindow):
         add_row = QWidget()
         add_hl = QHBoxLayout(add_row)
         add_hl.setContentsMargins(0, 0, 0, 0)
-        add_hl.addStretch(1)
-        self._add_cloud_btn = QPushButton("+")
-        self._add_cloud_btn.setFixedWidth(24)
-        self._add_cloud_btn.setToolTip("Add point cloud")
+        self._add_cloud_btn = QPushButton("Add point cloud")
+        self._add_cloud_btn.setFixedHeight(26)
         self._add_cloud_btn.clicked.connect(self._open_cloud_file)
         add_hl.addWidget(self._add_cloud_btn)
+        add_hl.addStretch(1)
         clouds_box_lay.addWidget(add_row)
 
         # Cell size / transparent-background / tile-big-PNG used to live
@@ -2490,28 +2523,39 @@ class MainWindow(QMainWindow):
 
         self._side_split.addWidget(clouds_box)
 
-        # ── Sections block: add/delete buttons ABOVE the tree, then the tree ────
+        # ── Sections block: the tree, then add buttons BELOW it. Deleting is
+        # right-click "Remove" (context menu, see _on_tree_context_menu) or
+        # the Delete key (keyPressEvent) -- no dedicated toolbar button. ────
         sections_box = QGroupBox("Sections")
         _bold_group_title(sections_box)
         sections_lay = QVBoxLayout(sections_box)
         sections_lay.setContentsMargins(6, 10, 6, 6)
         sections_lay.setSpacing(4)
 
+        self._tree = _SectionTree()
+        self._tree.setHeaderHidden(True)
+        self._tree.itemSelectionChanged.connect(self._on_tree_selection_changed)
+        self._tree.itemDoubleClicked.connect(self._on_tree_double_click)
+        self._tree.reordered.connect(self._on_tree_reordered)
+        self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._tree.customContextMenuRequested.connect(self._on_tree_context_menu)
+        sections_lay.addWidget(self._tree, stretch=1)
+        self._tree_roots: dict[str, QTreeWidgetItem] = {}
+        self._build_tree_roots()
+
         self._btn_facade_grp = QWidget()
         fg = QHBoxLayout(self._btn_facade_grp); fg.setContentsMargins(0,0,0,0); fg.setSpacing(3)
-        self._btn_add_facade  = QPushButton("+ Facade");  self._btn_add_facade.setFixedHeight(26)
-        self._btn_add_section = QPushButton("+ Section"); self._btn_add_section.setFixedHeight(26)
-        self._btn_del_fs      = QPushButton("-");         self._btn_del_fs.setFixedSize(28, 26)
+        self._btn_add_facade  = QPushButton("Add facade");  self._btn_add_facade.setFixedHeight(26)
+        self._btn_add_section = QPushButton("Add section"); self._btn_add_section.setFixedHeight(26)
         fg.addWidget(self._btn_add_facade); fg.addWidget(self._btn_add_section)
-        fg.addStretch(); fg.addWidget(self._btn_del_fs)
+        fg.addStretch()
         self._btn_add_facade.clicked.connect(lambda: self._start_draw("facade"))
         self._btn_add_section.clicked.connect(lambda: self._start_draw("section"))
-        self._btn_del_fs.clicked.connect(self._delete_selected_items)
 
         self._btn_plan_grp = QWidget()
         pg = QHBoxLayout(self._btn_plan_grp); pg.setContentsMargins(0,0,0,0); pg.setSpacing(3)
-        self._btn_add_plan = QPushButton("+ Plan"); self._btn_add_plan.setFixedHeight(26)
-        self._btn_add_region = QPushButton("+ Region"); self._btn_add_region.setFixedHeight(26)
+        self._btn_add_plan = QPushButton("Add plan"); self._btn_add_plan.setFixedHeight(26)
+        self._btn_add_region = QPushButton("Add region"); self._btn_add_region.setFixedHeight(26)
         self._btn_add_region.setToolTip(
             "Add a rectangular sub-area with its own Z range to the selected\n"
             "plan (or the plan owning the selected region) -- e.g. a wing of\n"
@@ -2519,26 +2563,15 @@ class MainWindow(QMainWindow):
             "the top view (Plan View tab) to draw the rectangle."
         )
         self._btn_add_region.setEnabled(False)
-        self._btn_del_plan = QPushButton("-");      self._btn_del_plan.setFixedSize(28, 26)
         pg.addWidget(self._btn_add_plan)
         pg.addWidget(self._btn_add_region)
-        pg.addStretch(); pg.addWidget(self._btn_del_plan)
+        pg.addStretch()
         self._btn_add_plan.clicked.connect(lambda: self._start_draw("plan"))
         self._btn_add_region.clicked.connect(lambda: self._start_draw("region"))
-        self._btn_del_plan.clicked.connect(self._delete_selected_items)
         self._btn_plan_grp.setVisible(False)
 
         sections_lay.addWidget(self._btn_facade_grp)
         sections_lay.addWidget(self._btn_plan_grp)
-
-        self._tree = _SectionTree()
-        self._tree.setHeaderHidden(True)
-        self._tree.itemSelectionChanged.connect(self._on_tree_selection_changed)
-        self._tree.itemDoubleClicked.connect(self._on_tree_double_click)
-        self._tree.reordered.connect(self._on_tree_reordered)
-        sections_lay.addWidget(self._tree, stretch=1)
-        self._tree_roots: dict[str, QTreeWidgetItem] = {}
-        self._build_tree_roots()
 
         self._side_split.addWidget(sections_box)
 
@@ -2813,6 +2846,28 @@ class MainWindow(QMainWindow):
         )
         if ok and new_name.strip():
             self._rename_item(sec_type, index, new_name.strip())
+
+    def _on_tree_context_menu(self, pos):
+        """Right-click on a facade/section/plan/region: 'Remove' (the only
+        delete affordance now -- the toolbar '-' buttons were removed).
+        Delete key still works too (see keyPressEvent)."""
+        item = self._tree.itemAt(pos)
+        if item is None:
+            return
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not data or str(data[0]).endswith("_root"):
+            return
+        if item not in self._tree.selectedItems():
+            self._tree.clearSelection()
+            item.setSelected(True)
+            self._tree.setCurrentItem(item)
+        if not self._selected_tree_keys():
+            return
+        menu = QMenu(self)
+        remove_act = menu.addAction("Remove")
+        chosen = menu.exec(self._tree.viewport().mapToGlobal(pos))
+        if chosen is remove_act:
+            self._delete_selected_items()
 
     def _rename_item(self, sec_type: str, index: int, new_name: str):
         items = self._state.get(sec_type + "s", [])

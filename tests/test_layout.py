@@ -25,7 +25,9 @@ case's single ImagePlane in a one-entry tiles list with no other change;
 the paper_size field -- _upsert_draft_view's docstring reworded to
 cover A1 alongside A3 and point at _DRAFT_VIEW_XY_BY_PAPER_SIZE; no
 functional change for these proj=None fixtures, which still resolve to the
-A3 X=180.0/Y=150.0 constants).
+A3 X=180.0/Y=150.0 constants; the owner_label field -- Building's write-only
+info dict gains an 'OwnerLabel' key alongside 'OwnerName', empty for these
+proj=None fixtures).
 """
 
 import json

@@ -710,7 +710,7 @@ _progress.step('Site / Building / layers…')
 
 # ── Site > Building
 _site = _upsert_site('Site', {'Address': '', 'PostalCode': '', 'City': ''})
-_building = _upsert_building('Building', 'Building', {'ProjectCode': '', 'ProjectTitle': '', 'BuildingName': '', 'OwnerName': '', 'OwnerAddress1': '', 'OwnerAddress2': '', 'PlanType': '', 'DrawnBy': '', 'DrawnDate': ''})
+_building = _upsert_building('Building', 'Building', {'ProjectCode': '', 'ProjectTitle': '', 'BuildingName': '', 'OwnerLabel': '', 'OwnerName': '', 'OwnerAddress1': '', 'OwnerAddress2': '', 'PlanType': '', 'DrawnBy': '', 'DrawnDate': ''})
 _nest(_site, _building)
 
 # ── Standard drawing layers (ready to file traced content into)

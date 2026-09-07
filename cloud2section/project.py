@@ -102,6 +102,14 @@ PLAN_TYPES = (
 # title-block "Scale" text and the DraftView's numeric Scale (1/N).
 SCALE_OPTIONS = ("1:100", "1:50")
 
+# Title-block caption above the owner name/address block, in dropdown order.
+# First entry is the default. The party who commissioned the plans isn't
+# always the plot/building owner, so this is user-selectable rather than the
+# static "Bauherr" text the template used to hardcode.
+OWNER_LABEL_OPTIONS = (
+    "Bauherr", "Bauherrschaft", "Auftraggeber", "Eigentümer", "Grundeigentümer",
+)
+
 # Print-page paper size choices. First entry is the default. Selects which
 # bundled ScanArc title-block SVG `bundled_template_path()` resolves to, and
 # (via freecad_macro.py) the "Grösse ISO <X>" text in the PlanNr field and
@@ -257,6 +265,9 @@ class Project:
     owner_name:      str = ""
     owner_address1:  str = ""
     owner_address2:  str = ""
+    owner_label:     str = OWNER_LABEL_OPTIONS[0]  # one of OWNER_LABEL_OPTIONS; default "Bauherr"
+                                    # -- title-block caption above owner_name/address; the
+                                    # commissioning party isn't always the plot/building owner
     project_title:   str = ""              # title-block "Project name" field (independent of `name`)
     building_name:   str = ""              # title-block "Building name" field
     plan_type:       str = PLAN_TYPES[0]   # one of PLAN_TYPES; default "Gebäudeaufnahme"
@@ -665,6 +676,7 @@ def load_project(toml_path: Path) -> Project:
         owner_name=proj.get("owner_name", ""),
         owner_address1=proj.get("owner_address1", ""),
         owner_address2=proj.get("owner_address2", ""),
+        owner_label=proj.get("owner_label", OWNER_LABEL_OPTIONS[0]),
         project_title=proj.get("project_title", ""),
         building_name=proj.get("building_name", ""),
         plan_type=proj.get("plan_type", PLAN_TYPES[0]),

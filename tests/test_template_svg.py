@@ -64,10 +64,10 @@ def test_zero_north_keeps_sign_unrotated(tmp_path):
 
 def test_editable_fields_survive(variants):
     """FreeCAD matches title-block fields by the freecad:editable attribute —
-    all 12 must survive re-serialization, in the freecad namespace."""
+    all 13 must survive re-serialization, in the freecad namespace."""
     for kind in ("plan", "other"):
         txt = variants[kind].read_text()
-        assert txt.count("freecad:editable") == 12
+        assert txt.count("freecad:editable") == 13
         assert "xmlns:freecad" in txt
         root = ET.parse(str(variants[kind])).getroot()  # still valid XML
         assert root.tag.endswith("svg")

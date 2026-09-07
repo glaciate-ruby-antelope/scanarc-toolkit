@@ -12,8 +12,11 @@ All optional, under `[project]`: `page_template` (any truthy value turns
 page generation on — see "Built-in template only" below), `paper_size`
 (`project.PAPER_SIZE_OPTIONS`, default `"A3"`), `project_code`,
 `project_title`, `building_name`, `project_street`, `project_town`,
-`owner_name`, `owner_address1/2`, `plan_type`, `drawn_by`, `drawn_date`,
-`scale` (`project.SCALE_OPTIONS`, default `"1:100"`).
+`owner_name`, `owner_address1/2`, `owner_label` (`project.OWNER_LABEL_OPTIONS`,
+default `"Bauherr"` — the caption printed above the owner name/address, since
+the party who ordered the plans isn't always the plot/building owner),
+`plan_type`, `drawn_by`, `drawn_date`, `scale` (`project.SCALE_OPTIONS`,
+default `"1:100"`).
 
 **Per-element `include_layout`** (bool, default `False`) is the separate
 opt-in gating whether *this* element gets a page — `page_template` alone
@@ -99,13 +102,14 @@ thousands-separators stripped; numbers assigned by LV95 magnitude, E ≈
 
 ## SVG template fields (`freecad:editable`)
 
-Twelve `<text>` elements carry `freecad:editable="FieldName"` (matched
+Thirteen `<text>` elements carry `freecad:editable="FieldName"` (matched
 against `TechDraw::DrawSVGTemplate.EditableTexts`):
 
 | Template text | editable name | Source |
 |---|---|---|
 | Project name | `ProjectName` | `proj.project_title` |
 | Project Street/Town | `ProjectStreet`/`ProjectTown` | `proj.project_street/_town` |
+| "Bauherr" caption | `OwnerLabel` | `proj.owner_label` (one of `project.OWNER_LABEL_OPTIONS`) |
 | Bauherr name/address×2 | `OwnerName`/`OwnerAddress1/2` | owner fields |
 | Building name | `BuildingName` | `proj.building_name` |
 | Plan name (big) | `PlanName` | the element's own name (never the number) |

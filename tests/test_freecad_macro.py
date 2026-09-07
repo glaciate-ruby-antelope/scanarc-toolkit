@@ -50,7 +50,7 @@ def _fake_proj(**overrides) -> SimpleNamespace:
         name="Test House", page_template=None, project_code="",
         project_title="", building_name="",
         project_street="", project_town="",
-        owner_name="", owner_address1="", owner_address2="",
+        owner_name="", owner_address1="", owner_address2="", owner_label="Bauherr",
         plan_type="Gebäudeaufnahme", drawn_by="", drawn_date="",
         scale="1:100",
         facades=[_elem("nord")],

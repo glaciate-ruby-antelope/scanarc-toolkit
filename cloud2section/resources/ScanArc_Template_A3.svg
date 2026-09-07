@@ -19,6 +19,7 @@
        x="-204.75266"
        y="367.84668"
        id="text1-0"
+       freecad:editable="OwnerLabel"
        transform="rotate(-90)"><tspan
          id="tspan1-6"
          style="font-size:3.52777778px;stroke-width:0.359;-inkscape-font-specification:'Cera Pro, @opsz=32';font-family:'Cera Pro';font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;font-variation-settings:'opsz' 32"
