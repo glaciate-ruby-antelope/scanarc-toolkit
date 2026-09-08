@@ -248,8 +248,10 @@ Emitted only when `page_template` is set **and** that plan has
 Two `Draft::Text` annotations, formatted once in `project.
 origin_text_lines(proj)` / `project.z0_altitude_text(proj)` so macro and
 DXF outputs can't drift: next to each plan's north symbol (`E`/`N`/
-elevation, one line per set field), and above the Z0 Level line's left end
-(`+/- 0.00 = <elevation> m ü. M.`, only when `origin_elevation` set).
+elevation, one line per set field — elevation as `+/- 0.00 = <elevation>
+m ü. M.`, same format as the Z0 line below), and above the Z0 Level line's
+left end (`+/- 0.00 = <elevation> m ü. M.`, only when `origin_elevation`
+set).
 Sized at HALF the section letter tags' em (`_ANNOTATION_FONT_MM=1.75`mm =
 5pt). In the macro they're `C2SKey`-keyed `Draft::Text` objects, on the
 `Datum` layer, deleted together with their source fields.

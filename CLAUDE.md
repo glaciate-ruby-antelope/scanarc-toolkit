@@ -259,8 +259,9 @@ in place by a hidden `C2SKey` property, never duplicates). Layout is
 so a later re-render never moves already-traced content (escape hatch:
 delete the `"layout"` key). Full macro internals — object naming,
 datum-cross merging, standard `Draft::Layer` set, bundled utility macros
-(`ScanArcExportPDF`/`ScanArcExportDXF`/`ScanArcLightDark`), per-machine path
-remap: @docs/freecad-macro.md.
+(`ScanArcExportPDF`/`ScanArcExportDXF`/`ScanArcLightDark`/
+`ScanArcMakeSpaceFromPolyline`), per-machine path remap:
+@docs/freecad-macro.md.
 
 **Workflow**: run the macro → work in Top view (numpad 2) → double-click an
 element's Level in the tree to activate it (draws file into it
@@ -332,7 +333,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.56.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.57.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

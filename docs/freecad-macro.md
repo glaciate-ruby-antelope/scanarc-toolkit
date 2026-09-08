@@ -198,6 +198,19 @@ macro emits).
   channel is the whole image's ink) to detect this case up front and
   leaves those images untouched with an explanation in the result dialog,
   instead of silently doing nothing.
+- **`ScanArcMakeSpaceFromPolyline.FCMacro`** — not tied to a cloud2section
+  project (no `sections.json`/layout consumed): extrudes the selected
+  closed `Draft::Wire`/`Draft::Rectangle` into an `Arch::Space`, prompting
+  for Room number (→ `Label`/IFC `Name`), Long Name (→ IFC `LongName`),
+  and two optional fields, Room height and Floor level (asked in that
+  order so an omitted Floor level never leaves a gap before it — each
+  simply contributes nothing, to the label AND the geometry, when left
+  blank). Room height sets the extrusion `LengthFwd` (mm), defaulting to
+  the previous fixed 2400 mm; Floor level offsets the extrusion's Z
+  placement (mm) relative to the sketch's Z=0. Both also render as German
+  label lines on the Space's `ViewObject.Text` — `Raumhöhe 2.40 m` and
+  `OK. Boden +0.15 m` (`±0.00 m` for exactly zero) — appended after the
+  fixed `$label`/`$longname`/`$area m²` lines, only when given.
 
 **No in-app installer** (removed) — install macros into FreeCAD's Macro
 folder by hand. If ever rebuilt: query the user macro dir via `freecadcmd

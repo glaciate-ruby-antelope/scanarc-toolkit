@@ -1,0 +1,244 @@
+# ScanArcMakeSpaceFromPolyline.FCMacro (v6)
+#
+# Takes the selected closed Draft Wire or Draft Rectangle, extrudes it,
+# asks for Room Number, Long Name, Room height and Floor level, creates
+# an Arch/BIM Space.
+#
+# Room Number -> Label (exports as IFC Name).
+# Long Name   -> IfcData["attributes"]["LongName"]["value"] (native IFC LongName).
+# Room height -> extrusion LengthFwd (mm); defaults to 2400mm when left
+#                blank. Also shown as a "Raumhöhe" label line.
+# Floor level -> extrusion Z placement offset (mm), i.e. how far this
+#                room's floor sits above/below the sketch's Z=0; defaults
+#                to no offset when left blank. Also shown as an
+#                "OK. Boden" label line.
+#
+# Both Room height and Floor level are optional: leave either blank to
+# skip it entirely -- no blank line is left in its place, and the other
+# field (and the fixed Room Number/Long Name/Area lines) is unaffected.
+#
+# IMPORTANT (FreeCAD 1.1+): Text, ShowUnit, Decimals, FontSize, FirstLine and
+# TextAlign are all VIEW properties (space.ViewObject.xxx), not Data properties.
+# Setting them on the Data object silently does nothing.
+#
+# Text: up to 5 left-aligned lines (Room Number / Long Name / Area in m2 /
+# Raumhöhe / OK. Boden -- the last two only when given).
+
+import json
+import FreeCAD as App
+import FreeCADGui as Gui
+import Draft
+import Arch
+from PySide import QtGui
+
+_DEFAULT_HEIGHT_MM = 2400.0
+
+
+def error(msg):
+    QtGui.QMessageBox.critical(Gui.getMainWindow(), "Space macro", msg)
+
+
+def label_would_collide(doc, label):
+    for o in doc.Objects:
+        if o.Label == label or o.Name == label:
+            return o
+    return None
+
+
+def set_longname(space, longname):
+    """Write LongName into the native IFC attribute map used by FreeCAD 1.1+."""
+    if hasattr(space, "LongName"):
+        # Some versions may expose it as a flat property directly.
+        space.LongName = longname
+        return True
+
+    if not hasattr(space, "IfcData"):
+        App.Console.PrintWarning(
+            "No LongName or IfcData property found on this object. "
+            "Long Name was not stored.\n"
+        )
+        return False
+
+    d = dict(space.IfcData)
+    try:
+        attrs = json.loads(d.get("attributes", "{}"))
+    except ValueError:
+        attrs = {}
+
+    if "LongName" in attrs:
+        attrs["LongName"]["value"] = longname
+    else:
+        attrs["LongName"] = {
+            "name": "LongName",
+            "type": "IfcLabel",
+            "is_enum": False,
+            "enum_values": [],
+            "value": longname,
+        }
+
+    d["attributes"] = json.dumps(attrs)
+    space.IfcData = d
+    return True
+
+
+def ask_optional_float(title, label, field_name):
+    """Prompt for an optional numeric field. Returns (value_or_None, ok) --
+    ok is False if the user cancelled OR typed something non-numeric
+    (an error dialog is shown in that case)."""
+    text, ok = QtGui.QInputDialog.getText(Gui.getMainWindow(), title, label)
+    if not ok:
+        return None, False
+    text = text.strip()
+    if text == "":
+        return None, True
+    try:
+        return float(text.replace(",", ".")), True
+    except ValueError:
+        error("{} must be a number (e.g. 2.40), or left blank.".format(field_name))
+        return None, False
+
+
+def fmt_ok_boden(value_m):
+    """German datum-level convention: '±0.00' for zero, signed otherwise."""
+    if value_m == 0:
+        return "±0.00 m"
+    return "{:+.2f} m".format(value_m)
+
+
+def main():
+    doc = App.ActiveDocument
+    if doc is None:
+        error("No active document.")
+        return
+
+    sel = Gui.Selection.getSelection()
+    if not sel:
+        error("Select a closed Draft Wire or Draft Rectangle first.")
+        return
+
+    base = sel[0]
+    kind = Draft.getType(base)
+
+    if kind == "Wire":
+        if not getattr(base, "Closed", False):
+            error("The selected wire is not closed.")
+            return
+    elif kind == "Rectangle":
+        pass
+    else:
+        error("Selected object must be a closed Draft Wire or a Draft Rectangle.\n"
+              "Selected type: {}".format(kind))
+        return
+
+    room_number, ok1 = QtGui.QInputDialog.getText(
+        Gui.getMainWindow(), "Room number", "Room number (e.g. 100.1) - becomes IFC Name:"
+    )
+    if not ok1 or room_number.strip() == "":
+        return
+    room_number = room_number.strip()
+
+    longname, ok2 = QtGui.QInputDialog.getText(
+        Gui.getMainWindow(), "Room name", "Long Name (e.g. Storage) - becomes IFC LongName:"
+    )
+    if not ok2:
+        return
+    longname = longname.strip()
+
+    room_height_m, ok3 = ask_optional_float(
+        "Room height", "Room height / Raumhöhe (m) - optional, e.g. 2.40:",
+        "Room height",
+    )
+    if not ok3:
+        return
+
+    floor_level_m, ok4 = ask_optional_float(
+        "Floor level", "Floor level / OK. Boden (m) - optional, e.g. +0.15:",
+        "Floor level",
+    )
+    if not ok4:
+        return
+
+    conflict = label_would_collide(doc, room_number)
+    if conflict is not None:
+        proceed = QtGui.QMessageBox.warning(
+            Gui.getMainWindow(),
+            "Label collision",
+            "An object named or labeled '{}' already exists ({}).\n"
+            "FreeCAD will auto-rename your Label if you continue.\n"
+            "Rename or delete the conflicting object first if you want an exact match.\n\n"
+            "Continue anyway?".format(room_number, conflict.Name),
+            QtGui.QMessageBox.Yes | QtGui.QMessageBox.No,
+        )
+        if proceed != QtGui.QMessageBox.Yes:
+            return
+
+    # Extrude the base shape -- Room height when given, else the old fixed 2.4 m.
+    height_mm = room_height_m * 1000 if room_height_m is not None else _DEFAULT_HEIGHT_MM
+    extrusion = doc.addObject("Part::Extrusion", "Extrude")
+    extrusion.Base = base
+    extrusion.DirMode = "Custom"
+    extrusion.Dir = App.Vector(0, 0, 1)
+    extrusion.LengthFwd = height_mm
+    extrusion.Solid = True
+    extrusion.Reversed = False
+    extrusion.Symmetric = False
+    if floor_level_m is not None:
+        pl = extrusion.Placement
+        pl.Base.z += floor_level_m * 1000
+        extrusion.Placement = pl
+    base.Visibility = False
+    doc.recompute()
+
+    if extrusion.Shape.isNull() or extrusion.Shape.Volume <= 0:
+        error("Extrusion failed or produced no volume. Check that the base shape is closed and planar.")
+        return
+
+    # Create the Arch/BIM Space from the solid
+    space = Arch.makeSpace(baseobj=extrusion)
+    doc.recompute()
+
+    # Data side: Label -> IFC Name, IfcData -> IFC LongName
+    space.Label = room_number
+    set_longname(space, longname)
+
+    # View side: everything about how the text is drawn lives on ViewObject
+    vobj = space.ViewObject
+
+    if hasattr(vobj, "ShowUnit"):
+        vobj.ShowUnit = False
+    if hasattr(vobj, "Decimals"):
+        vobj.Decimals = 2
+    if hasattr(vobj, "FontSize"):
+        vobj.FontSize = 350
+    if hasattr(vobj, "FirstLine"):
+        vobj.FirstLine = 350
+    if hasattr(vobj, "TextAlign"):
+        vobj.TextAlign = "Left"
+
+    if hasattr(vobj, "Text"):
+        lines = ["$label", "$longname", "$area m²"]
+        if room_height_m is not None:
+            lines.append("Raumhöhe {:.2f} m".format(room_height_m))
+        if floor_level_m is not None:
+            lines.append("OK. Boden {}".format(fmt_ok_boden(floor_level_m)))
+        vobj.Text = lines
+    else:
+        App.Console.PrintWarning("This version's Space ViewObject has no Text property.\n")
+
+    doc.recompute()
+    doc.recompute()
+
+    App.Console.PrintMessage(
+        "Space created. Label='{}'  ViewObject.Text={}  ViewObject.TextAlign={}\n".format(
+            space.Label,
+            list(vobj.Text) if hasattr(vobj, "Text") else None,
+            vobj.TextAlign if hasattr(vobj, "TextAlign") else None,
+        )
+    )
+
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(space)
+
+
+if __name__ == "__main__":
+    main()

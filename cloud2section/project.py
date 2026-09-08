@@ -455,9 +455,11 @@ def _fmt_elevation(v: float) -> str:
 
 def origin_text_lines(proj) -> list[str]:
     """The CH1903+/LV95 origin annotation placed next to each plan's north
-    symbol: E and N each on their own line, altitude on the third. Only the
-    fields actually set contribute a line; [] when none are set (no text
-    object is emitted/exported then). Single source for the FreeCAD macro's
+    symbol: E and N each on their own line, altitude on the third as
+    "+/- 0.00 = <elevation> m ü. M." (same format as z0_altitude_text's Z0
+    Level annotation, so the two read consistently). Only the fields
+    actually set contribute a line; [] when none are set (no text object is
+    emitted/exported then). Single source for the FreeCAD macro's
     Draft::Text and dxf_export's MTEXT — the two can't drift."""
     lines: list[str] = []
     e = getattr(proj, "origin_e", None)
@@ -468,7 +470,7 @@ def origin_text_lines(proj) -> list[str]:
     if n is not None:
         lines.append(f"N {_fmt_lv95(n)}")
     if alt is not None:
-        lines.append(f"{_fmt_elevation(alt)} m ü. M.")
+        lines.append(f"+/- 0.00 = {_fmt_elevation(alt)} m ü. M.")
     return lines
 
 

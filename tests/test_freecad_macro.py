@@ -834,7 +834,8 @@ def test_origin_and_z0_annotations_emitted(project_dir):
                       origin_elevation=600.0)
     text = render_macro(layout, proj=proj)
     assert ("_upsert_text('EGOriginText', 'EG Origin', "
-            "[\"E 2'753'295.02\", \"N 1'179'893.65\", '600 m ü. M.']") in text
+            "[\"E 2'753'295.02\", \"N 1'179'893.65\", "
+            "'+/- 0.00 = 600 m ü. M.']") in text
     assert "_upsert_text('1OGOriginText', '1. OG Origin', " in text
     assert "'Z0Text', 'Z0 Altitude', '+/- 0.00 = 600 m ü. M.'" in text
     # half the letter tags' em (user request): every annotation call
