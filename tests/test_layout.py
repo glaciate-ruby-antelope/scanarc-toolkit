@@ -335,14 +335,18 @@ def test_compute_image_tiles_splits_oversized_render(tmp_path, monkeypatch):
     png = tmp_path / "el.png"
     Image.new("L", (100, 100), 128).save(png)
     # 10x10 m real-world at 100x100 px -> 100 mm/px; a fixed 5 m tile is
-    # then 5000/100 = 50 px/tile -> a 2x2 grid.
+    # then 5000/100 = 50 px/tile. img.cx=cy=0.0 (see _img_placement) puts the
+    # image exactly on the world lattice (-5000..5000 on both axes), so this
+    # is still a clean 2x2 grid -- lattice cells (-1,-1), (-1,0), (0,-1),
+    # (0,0) (see compute_image_tiles' docstring for why cell indices are
+    # world-anchored, not renumbered from this image's own corner).
     img = _img_placement(png, 10000.0, 10000.0)
     warnings: list[str] = []
     tiles = compute_image_tiles(img, warnings)
     assert len(tiles) == 4
     assert any("lossless" in w and "2x2" in w for w in warnings)
     names = {t.name for t in tiles}
-    assert names == {"ElImageR0C0", "ElImageR0C1", "ElImageR1C0", "ElImageR1C1"}
+    assert names == {"ElImageR-1C-1", "ElImageR-1C0", "ElImageR0C-1", "ElImageR0C0"}
     # Tiles cover the whole image exactly once -- seamless, no gap/overlap.
     assert sum(t.px_w * t.px_h for t in tiles) == 100 * 100
     for t in tiles:
@@ -351,13 +355,16 @@ def test_compute_image_tiles_splits_oversized_render(tmp_path, monkeypatch):
             assert im.size == (t.px_w, t.px_h)
 
     # Placement: PNG row 0 (top) must land at the WORLD top (max cy) -- the
-    # generate_xray flipud convention; img.cy=0, ysize=10000 here.
-    row0 = [t for t in tiles if t.name.startswith("ElImageR0")]
-    row1 = [t for t in tiles if t.name.startswith("ElImageR1")]
-    assert all(r0.cy > r1.cy for r0 in row0 for r1 in row1)
-    col0 = [t for t in tiles if t.name.endswith("C0")]
-    col1 = [t for t in tiles if t.name.endswith("C1")]
-    assert all(c0.cx < c1.cx for c0 in col0 for c1 in col1)
+    # generate_xray flipud convention; img.cy=0, ysize=10000 here. Compare by
+    # the tile's own cy/cx (not name-string parsing, which breaks once
+    # lattice indices can be negative).
+    by_name = {t.name: t for t in tiles}
+    row_top = [by_name["ElImageR0C-1"], by_name["ElImageR0C0"]]
+    row_bottom = [by_name["ElImageR-1C-1"], by_name["ElImageR-1C0"]]
+    assert all(rt.cy > rb.cy for rt in row_top for rb in row_bottom)
+    col_left = [by_name["ElImageR-1C-1"], by_name["ElImageR0C-1"]]
+    col_right = [by_name["ElImageR-1C0"], by_name["ElImageR0C0"]]
+    assert all(cl.cx < cr.cx for cl in col_left for cr in col_right)
 
 
 def test_compute_image_tiles_reuses_fresh_sidecars(tmp_path, monkeypatch):
@@ -386,8 +393,15 @@ def test_compute_image_tiles_sweeps_shrunk_grid(tmp_path, monkeypatch):
     assert len(list(tmp_path.glob("el_cadtile_*"))) == 4
 
     # Shrink the element's real-world size (as if re-rendered narrower) so
-    # the same pixel count now needs only a 2x1 grid.
-    img_narrow = _img_placement(png, 4000.0, 10000.0)
+    # the same pixel count now needs only a 2x1 grid. cx is offset to 2500
+    # (world X 500..4500) so the narrowed image sits fully inside a single
+    # lattice column instead of straddling the one at world X=0 -- the
+    # world-anchored grid (see compute_image_tiles' docstring) only collapses
+    # to fewer tiles when the render's bounds no longer cross a lattice
+    # boundary, same as the corner-anchored grid did before it, just judged
+    # against a fixed reference instead of the image's own edge.
+    img_narrow = ImagePlacement(name="ElImage", label="El Image", filepath=str(png),
+                                cx=2500.0, cy=0.0, cz=-100.0, xsize=4000.0, ysize=10000.0)
     tiles = compute_image_tiles(img_narrow, [])
     on_disk = {p.name for p in tmp_path.glob("el_cadtile_*")}
     assert on_disk == {Path(t.filepath).name for t in tiles}
@@ -471,3 +485,50 @@ def test_compute_image_tiles_tiny_element_warns_without_tiling(tmp_path, monkeyp
     assert tiles[0].filepath == str(png)
     assert any("smaller than one" in w for w in warnings)
     assert not list(tmp_path.glob("el_cadtile_*"))
+
+
+def test_compute_image_tiles_stable_under_growing_render(tmp_path, monkeypatch):
+    """Regression test for a real report: deepening a section's slab (or any
+    change that grows a render's content bounds) must not shift the tiles
+    that cover UNCHANGED real-world content, since FreeCAD upserts a tile
+    object in place by name -- a tile that silently started representing a
+    different patch of the building orphaned any Draft geometry traced over
+    it (see compute_image_tiles' docstring). Simulates that exact scenario:
+    two renders of the same element sharing the same bottom/left world edge,
+    where the second one's content extends further up (like a section whose
+    slab depth grew and captured more of the building above the cut) --
+    a tile whose lattice cell is entirely below the growth must come out
+    with the identical name AND the identical placement in both renders."""
+    import cloud2section.layout as layout_mod
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 1)  # force tiling
+
+    # Both renders: 200 mm/px, world left/bottom fixed at (190000, 90000) mm
+    # (an ordinary sheet-position magnitude, like a real project's).
+    png_before = tmp_path / "before.png"
+    Image.new("L", (100, 100), 128).save(png_before)   # 20 x 20 m
+    img_before = ImagePlacement(
+        name="AAImage", label="A - A Image", filepath=str(png_before),
+        cx=200000.0, cy=100000.0, cz=-100.0, xsize=20000.0, ysize=20000.0,
+    )
+
+    png_after = tmp_path / "after.png"
+    Image.new("L", (100, 125), 128).save(png_after)    # 20 x 25 m -- grew upward
+    img_after = ImagePlacement(
+        name="AAImage", label="A - A Image", filepath=str(png_after),
+        cx=200000.0, cy=102500.0, cz=-100.0, xsize=20000.0, ysize=25000.0,
+    )
+
+    tiles_before = {t.name: t for t in compute_image_tiles(img_before, [])}
+    tiles_after = {t.name: t for t in compute_image_tiles(img_after, [])}
+
+    # A lattice cell entirely within the unchanged bottom band (world Y
+    # 90000..95000, well clear of the growth above) must be the SAME named
+    # object at the SAME placement in both renders.
+    stable_name = "AAImageR18C38"   # floor(90000/5000)=18, floor(190000/5000)=38
+    assert stable_name in tiles_before
+    assert stable_name in tiles_after
+    tb, ta = tiles_before[stable_name], tiles_after[stable_name]
+    assert tb.cx == pytest.approx(ta.cx, abs=1e-6)
+    assert tb.cy == pytest.approx(ta.cy, abs=1e-6)
+    assert tb.xsize == pytest.approx(ta.xsize, abs=1e-6)
+    assert tb.ysize == pytest.approx(ta.ysize, abs=1e-6)

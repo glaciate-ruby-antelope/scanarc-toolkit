@@ -574,7 +574,25 @@ def compute_image_tiles(img: ImagePlacement, warnings: list[str],
     With `tile=False`: falls back to `_downsample_whole_tile`, the old
     single lossy `<stem>_cadview.png` sidecar. Whichever mode isn't in use
     has its sidecar(s) swept, so toggling the setting never leaves the
-    other mode's files behind."""
+    other mode's files behind.
+
+    The tile grid is anchored to a lattice FIXED in world space (multiples
+    of `_CAD_TILE_SIZE_MM` measured from world 0, not from this render's own
+    image corner) -- see the real report that drove this: a re-render's
+    content bounds routinely shift (a deeper slab captures more of the
+    cloud, a coarser cell_size changes the raster size), which moves the
+    image's own corner. Anchoring the grid to that drifting corner meant
+    tile `R0C0` named "whatever is currently at the top-left" -- FreeCAD
+    upserts a tile by that name in place, so the SAME object silently
+    slid to show a DIFFERENT patch of the building on every re-render,
+    orphaning any Draft geometry traced over it. Anchoring to a fixed
+    lattice means tile `R7C3` always names the same 5x5 m patch of the
+    world; a re-render only touches the tiles whose content actually
+    changed. Trade-off: a render's bounds are essentially never lattice-
+    aligned, so this can need one more row/column at an edge than the old
+    corner-anchored grid did (which by construction never wasted a cell) --
+    never more than that, since a tile is dropped by `_sweep_stale_tiles`
+    the moment its crop is empty."""
     src = Path(img.filepath)
     try:
         with Image.open(src) as im:
@@ -591,14 +609,7 @@ def compute_image_tiles(img: ImagePlacement, warnings: list[str],
         _sweep_stale_tiles(src, set())    # not using the tile grid -- drop any old one
         return [_downsample_whole_tile(img, src, size, mode, warnings)]
 
-    mm_per_px_x = img.xsize / w if w else 1.0
-    mm_per_px_y = img.ysize / h if h else 1.0
-    tile_px_x = max(1, round(_CAD_TILE_SIZE_MM / mm_per_px_x)) if mm_per_px_x > 0 else w
-    tile_px_y = max(1, round(_CAD_TILE_SIZE_MM / mm_per_px_y)) if mm_per_px_y > 0 else h
-    n_cols = max(1, math.ceil(w / tile_px_x))
-    n_rows = max(1, math.ceil(h / tile_px_y))
-
-    if n_cols == 1 and n_rows == 1:
+    if img.xsize <= _CAD_TILE_SIZE_MM and img.ysize <= _CAD_TILE_SIZE_MM:
         # Already narrower than one 5 m tile on both axes -- tiling buys
         # nothing here (still oversized only because of an unusually fine
         # cell_size). Reference the original file unchanged, just warn.
@@ -612,49 +623,77 @@ def compute_image_tiles(img: ImagePlacement, warnings: list[str],
         _sweep_stale_cadview(src)
         return [_whole_tile(img, size)]
 
-    left0 = img.cx - img.xsize / 2
-    top0 = img.cy + img.ysize / 2   # PNG row 0 = world top (generate_xray's flipud)
+    mm_per_px_x = img.xsize / w if w else 1.0
+    mm_per_px_y = img.ysize / h if h else 1.0
+    world_left = img.cx - img.xsize / 2
+    world_right = img.cx + img.xsize / 2
+    world_top = img.cy + img.ysize / 2   # PNG row 0 = world top (generate_xray's flipud)
+    world_bottom = img.cy - img.ysize / 2
+
+    col_lo = math.floor(world_left / _CAD_TILE_SIZE_MM)
+    col_hi = math.ceil(world_right / _CAD_TILE_SIZE_MM)     # exclusive
+    row_lo = math.floor(world_bottom / _CAD_TILE_SIZE_MM)
+    row_hi = math.ceil(world_top / _CAD_TILE_SIZE_MM)       # exclusive -- row index
+    # increases downward (toward smaller world Y), matching the row-number-
+    # increases-toward-the-bottom convention row/col pixel indexing already used.
+
     tiles: list[ImageTile] = []
     with Image.open(src) as im:
-        for row in range(n_rows):
-            top_px = row * tile_px_y
-            bottom_px = min(h, top_px + tile_px_y)
-            for col in range(n_cols):
-                left_px = col * tile_px_x
-                right_px = min(w, left_px + tile_px_x)
-                crop_w, crop_h = right_px - left_px, bottom_px - top_px
-                if crop_w <= 0 or crop_h <= 0:
+        for row_lattice in range(row_hi - 1, row_lo - 1, -1):
+            row = row_hi - 1 - row_lattice   # 0 at the world top, growing downward
+            crop_top_w = min(world_top, (row_lattice + 1) * _CAD_TILE_SIZE_MM)
+            crop_bottom_w = max(world_bottom, row_lattice * _CAD_TILE_SIZE_MM)
+            top_px = max(0, min(h, round((world_top - crop_top_w) / mm_per_px_y)))
+            bottom_px = max(0, min(h, round((world_top - crop_bottom_w) / mm_per_px_y)))
+            crop_h = bottom_px - top_px
+            if crop_h <= 0:
+                continue
+            for col_lattice in range(col_lo, col_hi):
+                col = col_lattice - col_lo   # 0 at the world left, growing rightward
+                crop_left_w = max(world_left, col_lattice * _CAD_TILE_SIZE_MM)
+                crop_right_w = min(world_right, (col_lattice + 1) * _CAD_TILE_SIZE_MM)
+                left_px = max(0, min(w, round((crop_left_w - world_left) / mm_per_px_x)))
+                right_px = max(0, min(w, round((crop_right_w - world_left) / mm_per_px_x)))
+                crop_w = right_px - left_px
+                if crop_w <= 0:
                     continue
                 tile_xsize = crop_w * mm_per_px_x
                 tile_ysize = crop_h * mm_per_px_y
-                tile_cx = left0 + (left_px + right_px) / 2 * mm_per_px_x
-                tile_cy = top0 - (top_px + bottom_px) / 2 * mm_per_px_y
-                sidecar = src.with_name(f"{src.stem}_cadtile_r{row}_c{col}.png")
+                tile_cx = world_left + (left_px + right_px) / 2 * mm_per_px_x
+                tile_cy = world_top - (top_px + bottom_px) / 2 * mm_per_px_y
+                # Sidecar/tile names key off the WORLD lattice index (stable
+                # across re-renders), not the display row/col below.
+                sidecar = src.with_name(
+                    f"{src.stem}_cadtile_r{row_lattice}_c{col_lattice}.png")
                 if not sidecar.is_file() or sidecar.stat().st_mtime < src.stat().st_mtime:
                     im.crop((left_px, top_px, right_px, bottom_px)).save(sidecar)
                 if not _fits_cad_budget((crop_w, crop_h), mode):
                     warnings.append(
-                        f"{img.label}: tile r{row}c{col} ({crop_w}x{crop_h}) "
-                        "still exceeds what most CADs/FreeCAD can reliably "
-                        f"display even at the fixed {_CAD_TILE_SIZE_MM / 1000:.0f} m "
-                        "tile size -- consider a coarser cell_size for this element."
+                        f"{img.label}: tile r{row_lattice}c{col_lattice} "
+                        f"({crop_w}x{crop_h}) still exceeds what most "
+                        "CADs/FreeCAD can reliably display even at the "
+                        f"fixed {_CAD_TILE_SIZE_MM / 1000:.0f} m tile size -- "
+                        "consider a coarser cell_size for this element."
                     )
                 tiles.append(ImageTile(
-                    name=f"{img.name}R{row}C{col}",
+                    name=f"{img.name}R{row_lattice}C{col_lattice}",
                     label=f"{img.label} ({row},{col})",
                     filepath=str(sidecar),
                     cx=tile_cx, cy=tile_cy, cz=img.cz,
                     xsize=tile_xsize, ysize=tile_ysize,
                     px_w=crop_w, px_h=crop_h,
                 ))
+    n_rows = row_hi - row_lo
+    n_cols = col_hi - col_lo
     warnings.append(
         f"{img.label}: {w}x{h} exceeds what most CADs/FreeCAD can reliably "
         f"display -- split into {n_rows}x{n_cols} lossless "
         f"{_CAD_TILE_SIZE_MM / 1000:.0f} m tile(s) (<name>_cadtile_rX_cY.png); "
         "the full-resolution PNG is unchanged."
     )
-    # A previous run's grid may have been larger (finer cell_size, deeper
-    # slab) -- drop whatever tiles the current grid no longer needs.
+    # A previous run's grid may have covered different lattice cells (deeper
+    # slab, finer cell_size) -- drop whatever tiles the current grid no
+    # longer needs.
     _sweep_stale_tiles(src, {Path(t.filepath).name for t in tiles})
     _sweep_stale_cadview(src)   # was downsampled before, no longer needed
     return tiles

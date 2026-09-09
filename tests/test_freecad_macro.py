@@ -94,7 +94,11 @@ def test_oversized_image_gets_tiled(project_dir, monkeypatch):
     # counts as oversized -- freecad_macro now delegates to
     # layout.compute_image_tiles, so the budget constants monkeypatched must
     # live on that module. nord is 12x8 m real-world -> at 4x3 px each pixel
-    # covers ~3x2.67 m, so a fixed 5 m tile is ~2x2 px -> a 2x2 tile grid.
+    # covers ~3x2.67 m. The tile grid is anchored to a lattice fixed in WORLD
+    # space (not nord's own corner, see compute_image_tiles' docstring), and
+    # nord's world position (120..12120, 18760..26760 mm) isn't lattice-
+    # aligned, so it spans 3x3 = 9 lattice cells; the bottom row rounds to 0
+    # px at this coarse a resolution and is dropped, leaving 6 real tiles.
     monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 8)  # px
     out = project_dir / "out.FCMacro"
     proj = _fake_proj(tile_big_png=True)
@@ -102,7 +106,7 @@ def test_oversized_image_gets_tiled(project_dir, monkeypatch):
     assert any("nord" in w and "lossless" in w for w in warnings)
 
     tiles = sorted((project_dir / "sections").glob("nord_cadtile_r*_c*.png"))
-    assert len(tiles) == 4
+    assert len(tiles) == 6
     for t in tiles:
         with Image.open(t) as im:
             assert im.size[0] <= 2 and im.size[1] <= 2   # cropped, never resized
@@ -112,7 +116,7 @@ def test_oversized_image_gets_tiled(project_dir, monkeypatch):
     # the group name ("nordImageTiles") is only constructed inside that
     # helper at macro-execution time, so it isn't a literal string here.
     assert "_upsert_image_tiles('nordImage', 'nord Image', [" in text
-    assert "'nordImageR0C0'" in text                # one tile's own name
+    assert "'nordImageR4C0'" in text                # one tile's own name
     assert repr(str(project_dir / "sections" / "nord.png")) not in text
 
     # The full-resolution original is untouched.
@@ -129,7 +133,7 @@ def test_oversized_by_bytes_alone_gets_tiled(project_dir, monkeypatch):
     proj = _fake_proj(tile_big_png=True)
     warnings = generate_macro(project_dir / "sections" / "sections.json", out, proj=proj)
     assert any("nord" in w and "lossless" in w for w in warnings)
-    assert (project_dir / "sections" / "nord_cadtile_r0_c0.png").is_file()
+    assert (project_dir / "sections" / "nord_cadtile_r4_c0.png").is_file()
 
 
 def test_sidecar_reused_when_fresh(project_dir, monkeypatch):
@@ -137,7 +141,7 @@ def test_sidecar_reused_when_fresh(project_dir, monkeypatch):
     out = project_dir / "out.FCMacro"
     proj = _fake_proj(tile_big_png=True)
     generate_macro(project_dir / "sections" / "sections.json", out, proj=proj)
-    sidecar = project_dir / "sections" / "nord_cadtile_r0_c0.png"
+    sidecar = project_dir / "sections" / "nord_cadtile_r4_c0.png"
     mtime_1 = sidecar.stat().st_mtime
 
     generate_macro(project_dir / "sections" / "sections.json", out, proj=proj)
@@ -154,7 +158,7 @@ def test_missing_image_file_is_left_unchanged(project_dir, monkeypatch):
     out = project_dir / "out.FCMacro"
     warnings = generate_macro(project_dir / "sections" / "sections.json", out)
     assert not any("nord" in w for w in warnings)
-    assert not (project_dir / "sections" / "nord_cadtile_r0_c0.png").is_file()
+    assert not (project_dir / "sections" / "nord_cadtile_r4_c0.png").is_file()
     text = out.read_text(encoding="utf-8")
     assert "nord.png" in text
     assert "nord_cadtile" not in text

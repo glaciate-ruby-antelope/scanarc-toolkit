@@ -143,11 +143,13 @@ def test_ifc_oversized_image_gets_tiled_quads(project_dir, monkeypatch):
 
     quads = [p for p in f.by_type("IfcBuildingElementProxy")
              if p.Name.startswith("nord Image")]
-    assert len(quads) == 4                    # 2x2 grid, see test_dxf/test_freecad_macro
+    assert len(quads) == 6                    # 3x3 world-lattice grid (6 non-empty
+                                                # at this coarse a resolution), see
+                                                # test_dxf/test_freecad_macro
     assert all(q.Name != "nord Image" for q in quads)   # each tile-suffixed
 
     textures = {t.URLReference for t in f.by_type("IfcImageTexture")}
-    assert any("nord_cadtile_r0_c0.png" in t for t in textures)
+    assert any("nord_cadtile_r4_c0.png" in t for t in textures)
     assert "sections/nord.png" not in textures
 
     docrels = f.by_type("IfcRelAssociatesDocument")

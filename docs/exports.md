@@ -107,6 +107,25 @@ so switching back and forth never leaves both kinds on disk. `
 _sweep_stale_tiles` also deletes any `<stem>_cadtile_r*_c*.png` not in the
 current grid on every call (a re-render can change tile count).
 
+**Tile grid anchoring (real report, fixed):** row/col indices are cell
+positions on a lattice **fixed in world space** (multiples of
+`_CAD_TILE_SIZE_MM` from world 0), not renumbered from the current render's
+own image corner. A render's content bounds routinely shift on a re-render
+(deeper slab, coarser cell_size, simply more of the cloud captured) — if
+the grid were anchored to the image's own corner, tile `R0C0` meant
+"whatever is currently top-left", and since FreeCAD's macro upserts a tile
+by that name **in place**, the same object would silently reposition to
+show a different real-world patch of the building on every re-render,
+orphaning any Draft geometry traced over it (this is what a user saw as
+"the section moved" after only changing slab depth — confirmed with a
+live double-run of the generated macro against the same document, not just
+comparing exported files). World-lattice anchoring means tile `R7C3`
+always names the same 5×5 m patch; a re-render only touches the tiles
+whose content actually changed. Trade-off: since a render's bounds are
+essentially never lattice-aligned, this can need one more edge row/column
+than the old corner-anchored grid did — never more than that, and empty
+edge crops are dropped the same way as always.
+
 **FreeCAD macro consumption**: `_upsert_image_tiles(base_name, base_label,
 tiles)` either upserts a single `Image::ImagePlane` (untiled) or files one
 per tile into a new `<base_name>Tiles` group — idempotent across re-runs

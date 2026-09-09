@@ -184,8 +184,11 @@ def test_dxf_split_filename_carries_drawing_number(project_dir):
 def test_oversized_image_gets_tiled(project_dir, monkeypatch):
     # Shrink the shared budget (layout.py) so the tiny test PNG counts as
     # oversized -- dxf_export now delegates to layout.compute_image_tiles.
-    # nord is 12x8 m real-world -> at 4x3 px each pixel covers ~3x2.67 m, so
-    # a fixed 5 m tile is ~2x2 px -> a 2x2 tile grid (4 lossless crops).
+    # nord is 12x8 m real-world -> at 4x3 px each pixel covers ~3x2.67 m. The
+    # tile grid is anchored to a lattice fixed in world space (see
+    # compute_image_tiles' docstring), and nord's world position isn't
+    # lattice-aligned, so it spans a 3x3 lattice -> 6 non-empty tiles at this
+    # coarse a resolution (see test_freecad_macro.test_oversized_image_gets_tiled).
     monkeypatch.setattr(layout_mod, "_CAD_DECODE_BUDGET", 8)  # bytes
 
     class _Proj:
@@ -196,7 +199,7 @@ def test_oversized_image_gets_tiled(project_dir, monkeypatch):
     warnings = write_dxf(layout, dxf_path, proj=_Proj())
     assert any("nord" in w and "lossless" in w for w in warnings)
     tiles = sorted((project_dir / "sections").glob("nord_cadtile_r*_c*.png"))
-    assert len(tiles) == 4
+    assert len(tiles) == 6
     doc = ezdxf.readfile(dxf_path)
     files = {i.image_def.dxf.filename for i in doc.modelspace().query("IMAGE")}
     assert all(any(t.name in f for f in files) for t in tiles)
