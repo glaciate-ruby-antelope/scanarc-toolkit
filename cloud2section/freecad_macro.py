@@ -294,16 +294,26 @@ def _section_letter(name: str) -> str | None:
     return m.group(1) if m else None
 
 
-def _section_marker_lines(plan, elements, toprint_var: str) -> list[str]:
+def _section_marker_lines(
+    plan, elements, toprint_var: str, include_section: dict[str, bool]
+) -> list[str]:
     """Code lines that mark, on one floor plan's "To print" content, where
-    every section's cut crosses it (facades are excluded -- only a section
-    actually cuts through a plan in a way worth calling out on it): a 1 m
-    tick at each end of that element's real-world P1->P2 pick (not the full
-    line -- it would run across the whole plan) plus, when the name ends
-    "... A - A"-style, that letter tagged in line with the tick, just beyond
-    its outer end (the true pick point) -- not offset to either side.
+    every PRINTED section's cut crosses it (facades are excluded -- only a
+    section actually cuts through a plan in a way worth calling out on it):
+    a 1 m tick at each end of that element's real-world P1->P2 pick (not the
+    full line -- it would run across the whole plan) plus, when the name
+    ends "... A - A"-style, that letter tagged in line with the tick, just
+    beyond its outer end (the true pick point) -- not offset to either side.
     Recomputed fresh from the current element name every macro run, so a
     renamed section's letter (or its disappearance) is always up to date.
+
+    `include_section` (name -> include_layout) gates this per section: one
+    whose own "Include layout" is off gets its marks actively REMOVED (not
+    just skipped) -- otherwise unchecking a section after a plan has already
+    been printed would leave its tick/label marks stranded on that plan
+    forever, since nothing else ever revisits them. A plan shows the marks
+    for a section it's unrelated to (e.g. on a different storey) too --
+    deliberate, since a cut can run through more than one floor.
 
     Ticks/tags sit above the plan's own opaque image plane in Z (same
     `_Z_LINE_LIFT_MM` trick as the shared Z0 Level line) -- otherwise, unlike
@@ -318,6 +328,12 @@ def _section_marker_lines(plan, elements, toprint_var: str) -> list[str]:
         if el.kind != "section" or el.p1_xy_mm is None:
             continue
         sec_base = _ident(el.name)
+        if not include_section.get(el.name, False):
+            out.append(f"_remove_obj({repr(plan_base + sec_base + 'TickP1')})")
+            out.append(f"_remove_obj({repr(plan_base + sec_base + 'TickP2')})")
+            out.append(f"_remove_by_key({repr(plan_base + sec_base + 'LabelP1')})")
+            out.append(f"_remove_by_key({repr(plan_base + sec_base + 'LabelP2')})")
+            continue
         x1, y1 = el.p1_xy_mm
         x2, y2 = el.p2_xy_mm
         dx, dy = x2 - x1, y2 - y1
@@ -927,6 +943,7 @@ def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm={d
     obj = _get_obj(name)
     if obj is None:
         obj = doc.addObject("Part::Feature", name)
+    _adopt_key(obj, name)   # lets _prune_stale_datums recognise this object later
     obj.Shape = Part.Compound(shapes)
     obj.Label = label
     if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
@@ -1101,6 +1118,51 @@ def _remove_by_key(key):
         doc.removeObject(obj.Name)
     except Exception:
         pass
+
+
+def _prune_stale_datums(current_keys):
+    """Remove any element Datum compound (see _upsert_datum_pair) whose
+    C2SKey is not among `current_keys` (any iterable) -- the base+'Datum'
+    key of every facade/section/plan in THIS run.
+
+    Renaming or deleting an element in the project changes/removes its key,
+    but nothing else ever revisits the OLD key's object -- _get_obj/
+    _upsert_datum_pair only ever look up and update the CURRENT key, so the
+    old Datum was silently orphaned forever, accumulating one stale cross
+    per rename across repeated re-imports (reported as "Datum elements
+    getting multiplied"). Safe to auto-remove: a Datum is pure
+    cloud2section-owned reference geometry (a plain Part::Feature, never a
+    group) that nothing else ever files content into, unlike its Level --
+    an orphaned Level is deliberately left alone since it may hold the
+    user's own traced Draft/BIM work (see the C2SKey-rename gap in
+    docs/known-issues.md).
+
+    A Datum from a document built by an OLDER macro (before this function,
+    and the _adopt_key call in _upsert_datum_pair, existed) never got a
+    C2SKey stamped on it at all -- and once its element is gone, nothing
+    ever visits it again to adopt one retroactively. For those, fall back
+    to a Name-based match instead: a Datum's Name is always exactly its
+    key (see _upsert_datum_pair/_get_obj), digit-mangled with a leading
+    "_" the same way _get_obj undoes it -- so any un-tagged Part::Feature
+    whose Name, unmangled, ends with 'Datum' and isn't in `current_keys` is
+    a legacy orphan too. This is the exact scenario reported as "Datum
+    elements getting multiplied" on a project whose macro predates this
+    fix: every rename before upgrading left one, all still nameless-keyed,
+    all invisible to the C2SKey check above."""
+    current_keys = set(current_keys)
+    for obj in list(doc.Objects):
+        key = getattr(obj, "C2SKey", None)
+        if key:
+            stale = key.endswith("Datum") and key not in current_keys
+        else:
+            name = obj.Name[1:] if obj.Name.startswith("_") else obj.Name
+            stale = (obj.TypeId == "Part::Feature" and name.endswith("Datum")
+                      and name not in current_keys)
+        if stale:
+            try:
+                doc.removeObject(obj.Name)
+            except Exception:
+                pass
 
 
 def _nest(parent, *children):
@@ -1474,7 +1536,9 @@ def render_macro(
             )
             lines.append("_nest(_level, _toprint)")
             if el.kind == "plan":
-                lines.extend(_section_marker_lines(el, layout.elements, "_toprint"))
+                lines.extend(_section_marker_lines(
+                    el, layout.elements, "_toprint", include_by_name["section"]
+                ))
             page_tpl = (template_variants or {}).get(
                 "plan" if el.kind == "plan" else "other"
             ) or page_template
@@ -1498,6 +1562,17 @@ def render_macro(
         _parent_var = _FOLDERS[el.kind][2]
         lines.append(f"_nest({_parent_var}, _level)")
         lines.append("")
+
+    # Clean up Datum objects left behind by a since-renamed/removed element
+    # (see _prune_stale_datums's own docstring).
+    # A sorted list (not a set) so its repr -- embedded literally below -- is
+    # deterministic across runs; Python's set repr order depends on string
+    # hash randomization and would otherwise make byte-identical
+    # regeneration (and this module's golden-file tests) flaky.
+    current_datum_keys = sorted({_ident(el.name) + "Datum" for el in layout.elements})
+    lines.append("# ── Prune Datum objects for elements no longer in the project")
+    lines.append(f"_prune_stale_datums({current_datum_keys!r})")
+    lines.append("")
 
     # Global Z=0 reference line — filed under the Building (spans all sections).
     if layout.z0_line is not None:

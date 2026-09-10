@@ -16,6 +16,23 @@
 - **FreeCAD cursor offset**: resolved by design — all images are flat on
   the XY plane, the top working plane is always active. No per-section
   proxy, no cursor offset issue.
+- **Renaming/removing a facade/section/plan orphans its old Level**: every
+  per-element object is keyed off `_ident(el.name)` (see `freecad_macro.py`),
+  so a rename (or deleting the element from the project) makes the macro
+  create a fresh Level/Datum/etc. under the NEW key next run, leaving the
+  OLD key's Level (a BuildingPart) behind in the tree — reported as "Datum
+  elements getting multiplied" across repeated re-imports as element names
+  were tweaked over time. The Datum compound itself is now pruned
+  automatically (`freecad_macro._prune_stale_datums`, incl. a Name-based
+  fallback for Datums created by a pre-fix macro version, which never got a
+  C2SKey) since it's pure cloud2section-owned reference geometry. The Level
+  is deliberately left alone — it may hold the user's own traced Draft/BIM
+  work filed inside it — so a renamed/removed element still leaves an
+  orphaned, empty-looking Level (plus, for a removed SECTION, its own
+  tick/letter marks on any plan that printed it) for the user to notice and
+  delete by hand. Unchecking a section's "Include layout" (keeping the
+  element itself) IS fully handled: its marks are actively removed from
+  every plan's "To print" content, not just skipped going forward.
 - `--only` re-loads the full cloud **when that job doesn't stream** (see
   the streaming-render entry below — a streaming-eligible `--only` job now
   reads its cloud in bounded chunks instead); a bounding-box pre-filter

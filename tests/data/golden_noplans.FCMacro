@@ -512,6 +512,7 @@ def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm=54
     obj = _get_obj(name)
     if obj is None:
         obj = doc.addObject("Part::Feature", name)
+    _adopt_key(obj, name)   # lets _prune_stale_datums recognise this object later
     obj.Shape = Part.Compound(shapes)
     obj.Label = label
     if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
@@ -688,6 +689,51 @@ def _remove_by_key(key):
         pass
 
 
+def _prune_stale_datums(current_keys):
+    """Remove any element Datum compound (see _upsert_datum_pair) whose
+    C2SKey is not among `current_keys` (any iterable) -- the base+'Datum'
+    key of every facade/section/plan in THIS run.
+
+    Renaming or deleting an element in the project changes/removes its key,
+    but nothing else ever revisits the OLD key's object -- _get_obj/
+    _upsert_datum_pair only ever look up and update the CURRENT key, so the
+    old Datum was silently orphaned forever, accumulating one stale cross
+    per rename across repeated re-imports (reported as "Datum elements
+    getting multiplied"). Safe to auto-remove: a Datum is pure
+    cloud2section-owned reference geometry (a plain Part::Feature, never a
+    group) that nothing else ever files content into, unlike its Level --
+    an orphaned Level is deliberately left alone since it may hold the
+    user's own traced Draft/BIM work (see the C2SKey-rename gap in
+    docs/known-issues.md).
+
+    A Datum from a document built by an OLDER macro (before this function,
+    and the _adopt_key call in _upsert_datum_pair, existed) never got a
+    C2SKey stamped on it at all -- and once its element is gone, nothing
+    ever visits it again to adopt one retroactively. For those, fall back
+    to a Name-based match instead: a Datum's Name is always exactly its
+    key (see _upsert_datum_pair/_get_obj), digit-mangled with a leading
+    "_" the same way _get_obj undoes it -- so any un-tagged Part::Feature
+    whose Name, unmangled, ends with 'Datum' and isn't in `current_keys` is
+    a legacy orphan too. This is the exact scenario reported as "Datum
+    elements getting multiplied" on a project whose macro predates this
+    fix: every rename before upgrading left one, all still nameless-keyed,
+    all invisible to the C2SKey check above."""
+    current_keys = set(current_keys)
+    for obj in list(doc.Objects):
+        key = getattr(obj, "C2SKey", None)
+        if key:
+            stale = key.endswith("Datum") and key not in current_keys
+        else:
+            name = obj.Name[1:] if obj.Name.startswith("_") else obj.Name
+            stale = (obj.TypeId == "Part::Feature" and name.endswith("Datum")
+                      and name not in current_keys)
+        if stale:
+            try:
+                doc.removeObject(obj.Name)
+            except Exception:
+                pass
+
+
 def _nest(parent, *children):
     """File children into a group-like parent (Site / Building / group / Level)."""
     if parent is None:
@@ -746,6 +792,9 @@ _assign_layer(_layer_datum, _datum)
 _nest(_level, _img, _datum)
 _remove_obj('BBSectionLine')
 _nest(_folder_sections, _level)
+
+# ── Prune Datum objects for elements no longer in the project
+_prune_stale_datums(['BBDatum', 'sudDatum'])
 
 # ── Z0 Level: global Z=0 reference line (runs across the image band)
 _z0 = _upsert_line('Z0Line', 'Z0 Level', -218.667, 5570.667, 15692.000, 5570.667, -99.0)

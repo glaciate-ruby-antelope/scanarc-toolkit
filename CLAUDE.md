@@ -254,10 +254,15 @@ section lines**, then **section/facade images** stacked above their datum
 column, with a shared black `Z0 Level` line. The macro builds a full Arch
 (BIM) tree — `Site > Building > 10 Plans/20 Facades/30 Sections > one Level
 (BuildingPart) per element` — and is idempotent (re-running upserts objects
-in place by a hidden `C2SKey` property, never duplicates). Layout is
-"sticky": once exported, sections.json pins each element's sheet position
-so a later re-render never moves already-traced content (escape hatch:
-delete the `"layout"` key). Full macro internals — object naming,
+in place by a hidden `C2SKey` property; a renamed/removed element's
+now-stale Datum cross is pruned automatically, though its Level is
+deliberately left in the tree since it may hold traced work — see
+@docs/known-issues.md). Unchecking a section's "Include layout" also
+removes its tick/letter marks from every plan's "To print" content, not
+just skips adding new ones. Layout is "sticky": once exported,
+sections.json pins each element's sheet position so a later re-render
+never moves already-traced content (escape hatch: delete the `"layout"`
+key). Full macro internals — object naming,
 datum-cross merging, standard `Draft::Layer` set, bundled utility macros
 (`ScanArcExportPDF`/`ScanArcExportDXF`/`ScanArcLightDark`/
 `ScanArcMakeSpaceFromPolyline`), per-machine path remap:
@@ -333,7 +338,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.58.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.59.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 
