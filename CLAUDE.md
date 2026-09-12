@@ -338,7 +338,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.59.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.60.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

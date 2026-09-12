@@ -43,6 +43,23 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.60.0" date="2026-09-12">
+      <description>
+        <p>Fixed the "Render from" panel (facade/section/plan properties):
+           a long cloud name used to widen its checkbox and push the
+           per-cloud "Point size" field off the right edge of the sidebar,
+           behind a horizontal scrollbar. Each row is now two lines --
+           checkbox and point size fixed on top and always visible, the
+           cloud's name wrapped on its own line below.</p>
+      </description>
+    </release>
+    <release version="0.59.0" date="2026-09-10" />
+    <release version="0.58.0" date="2026-09-09" />
+    <release version="0.57.0" date="2026-09-08">
+      <description>
+        <p>origin annotation datum format, bundle ScanArcMakeSpaceFromPolyline</p>
+      </description>
+    </release>
     <release version="0.55.0" date="2026-09-06">
       <description>
         <p>Flipped the "Generate PNG for dark background" default to ON for

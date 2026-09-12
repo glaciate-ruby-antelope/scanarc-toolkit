@@ -1652,11 +1652,23 @@ class _CloudRenderRow(QGroupBox):
     "smaller than default" rather than "no override". Point size only
     affects surface renders (it's the splat footprint), so the owning props
     widget hides the size column via `set_sizes_visible` while render mode
-    is xray. With a single row (one lone cloud) the checkbox stays visible
-    (so the cloud's name is still shown -- real user report: it used to
-    disappear, leaving a bare unlabelled spin box) but disabled, since
-    there's no real render-from choice to make with only one cloud; the
-    whole group box disappears when neither column has anything to show.
+    is xray.
+
+    Each row is two lines stacked (checkbox + point-size control on top,
+    the cloud's name wrapped on its own line below) rather than one long
+    line -- a long cloud name used to widen the checkbox label and shove
+    the point-size spin box off the right edge of the panel, behind a
+    horizontal scrollbar (real user report). Keeping the checkbox/size row
+    short and fixed means the point-size control stays visible and
+    left-aligned no matter how long the name is, the same way the "Points"
+    column in the "Clouds" panel above never gets pushed out by a long
+    name. The checkbox itself carries no text; the name label below it is
+    the only place the name is shown. With a single row (one lone cloud)
+    the checkbox stays visible and its name label still shows (real user
+    report: it used to disappear, leaving a bare unlabelled spin box) but
+    the checkbox is disabled, since there's no real render-from choice to
+    make with only one cloud; the whole group box disappears when neither
+    column has anything to show.
     """
     def __init__(self, on_changed, parent=None):
         super().__init__("Render from", parent)
@@ -1664,7 +1676,7 @@ class _CloudRenderRow(QGroupBox):
         self._lay = QVBoxLayout(self)
         self._lay.setContentsMargins(6, 4, 6, 4)
         self._lay.setSpacing(2)
-        self._rows: dict[str, tuple[QCheckBox, QSpinBox, QLabel, list[str]]] = {}
+        self._rows: dict[str, tuple[QCheckBox, QSpinBox, QLabel, QLabel, list[str]]] = {}
         self._single = False
         self._sizes_visible = True
 
@@ -1672,19 +1684,26 @@ class _CloudRenderRow(QGroupBox):
         """Rebuild the row set from (row_key, label, member_names) tuples --
         see _render_from_rows. All checked, size defaulted to
         _DEFAULT_SURFACE_POINT_SIZE."""
-        for cb, spin, size_label, _members in self._rows.values():
+        for cb, spin, size_label, name_label, _members in self._rows.values():
             cb.setParent(None); cb.deleteLater()
             size_label.setParent(None); size_label.deleteLater()
             spin.setParent(None); spin.deleteLater()
+            name_label.setParent(None); name_label.deleteLater()
         self._rows.clear()
         self._single = len(rows) <= 1
         for key, label, members in rows:
             row = QWidget()
-            hl = QHBoxLayout(row)
+            vl = QVBoxLayout(row)
+            vl.setContentsMargins(0, 0, 0, 0)
+            vl.setSpacing(0)
+
+            top = QWidget()
+            hl = QHBoxLayout(top)
             hl.setContentsMargins(0, 0, 0, 0)
             hl.setSpacing(4)
-            cb = QCheckBox(label)
+            cb = QCheckBox()
             cb.setChecked(True)
+            cb.setToolTip(label)
             cb.toggled.connect(self._on_toggle)
             size_label = QLabel("Point size:")
             spin = QSpinBox()
@@ -1706,11 +1725,19 @@ class _CloudRenderRow(QGroupBox):
             cb.toggled.connect(spin.setEnabled)
             spin.valueChanged.connect(lambda _v: self._on_changed())
             hl.addWidget(cb)
-            hl.addStretch(1)
             hl.addWidget(size_label)
             hl.addWidget(spin)
+            hl.addStretch(1)
+            vl.addWidget(top)
+
+            name_label = QLabel(label)
+            name_label.setWordWrap(True)
+            name_label.setContentsMargins(20, 0, 0, 3)
+            cb.toggled.connect(name_label.setEnabled)
+            vl.addWidget(name_label)
+
             self._lay.addWidget(row)
-            self._rows[key] = (cb, spin, size_label, members)
+            self._rows[key] = (cb, spin, size_label, name_label, members)
         self._apply_visibility()
 
     def set_sizes_visible(self, visible: bool):
@@ -1719,7 +1746,7 @@ class _CloudRenderRow(QGroupBox):
         self._apply_visibility()
 
     def _apply_visibility(self):
-        for cb, spin, size_label, _members in self._rows.values():
+        for cb, spin, size_label, _name_label, _members in self._rows.values():
             cb.setVisible(True)
             # No real render-from choice to make with only one cloud -- but
             # keep the checkbox visible (rather than hidden, the old
@@ -1733,7 +1760,7 @@ class _CloudRenderRow(QGroupBox):
 
     def _on_toggle(self, _checked: bool):
         # Never allow zero checked — re-check the box the user just cleared.
-        if self._rows and not any(cb.isChecked() for cb, _, _, _ in self._rows.values()):
+        if self._rows and not any(cb.isChecked() for cb, _, _, _, _ in self._rows.values()):
             s = self.sender()
             if isinstance(s, QCheckBox):
                 s.blockSignals(True); s.setChecked(True); s.blockSignals(False)
@@ -1742,7 +1769,7 @@ class _CloudRenderRow(QGroupBox):
 
     def load(self, sel, sizes: dict | None = None):
         sizes = sizes or {}
-        for cb, spin, _size_label, members in self._rows.values():
+        for cb, spin, _size_label, name_label, members in self._rows.values():
             checked = sel is None or all(m in sel for m in members)
             cb.blockSignals(True)
             cb.setChecked(checked)
@@ -1751,10 +1778,11 @@ class _CloudRenderRow(QGroupBox):
             spin.setValue(sizes.get(members[0], _DEFAULT_SURFACE_POINT_SIZE))
             spin.blockSignals(False)
             spin.setEnabled(checked)
+            name_label.setEnabled(checked)
 
     def get_optional(self):
-        all_members = [m for _, _, _, members in self._rows.values() for m in members]
-        checked_members = [m for cb, _, _, members in self._rows.values()
+        all_members = [m for _, _, _, _, members in self._rows.values() for m in members]
+        checked_members = [m for cb, _, _, _, members in self._rows.values()
                             if cb.isChecked() for m in members]
         if not self._rows or len(checked_members) == len(all_members):
             return None          # all (or none defined) → omit = all clouds
@@ -1766,7 +1794,7 @@ class _CloudRenderRow(QGroupBox):
         # storing -- applied to every member of the row (all of a group's
         # scans at once, or the single cloud for an ungrouped row).
         out: dict[str, int] = {}
-        for _, spin, _size_label, members in self._rows.values():
+        for _, spin, _size_label, _name_label, members in self._rows.values():
             if spin.value() != _DEFAULT_SURFACE_POINT_SIZE:
                 for m in members:
                     out[m] = spin.value()
