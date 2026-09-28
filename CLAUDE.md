@@ -46,6 +46,7 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── dxf_export.py    DXF emitter (ezdxf; combined sheet + per-element split)
 │   ├── ifc_export.py    IFC4 emitter (ifcopenshell; storey per element)
 │   ├── gui.py           PyQt6 main window, TOML I/O, cloud loader thread
+│   ├── theme.py         light/dark UI palette following the system scheme
 │   ├── canvas.py        QGraphicsView canvases + interactive items
 │   └── resources/       bundled title-block SVG + utility .FCMacro files (package data)
 ├── tests/              ← pytest suite
@@ -309,7 +310,11 @@ time; cloud preview loading is non-modal and streams per-file to bound
 memory. Every background activity's progress (cloud loading, the render
 queue, export, and "Process all/selected") shows as a non-blocking
 status-bar indicator — nothing in the app locks the window while rendering.
-The Log window (Ctrl+L) timestamps every render/export/background-batch
+The UI follows the system light/dark setting live (GNOME and KDE, via
+the xdg-desktop-portal colour-scheme key), with a Window > Appearance
+override (`theme.py`); the X-ray preview is kept as white ink (for a dark
+backdrop) and tinted black on white for the light theme at display time,
+like `ScanArcLightDark`. The Log window (Ctrl+L) timestamps every render/export/background-batch
 start and finish line and reports elapsed time on the finish line (e.g.
 `✓ Done (2m 14s)`).
 Full GUI architecture, canvas item behavior, undo/redo, the background
@@ -338,7 +343,7 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.60.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.61.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

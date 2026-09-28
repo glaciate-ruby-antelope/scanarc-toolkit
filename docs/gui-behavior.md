@@ -41,7 +41,47 @@ placeholder text on blank override fields).
 - **Export**: Export DXF… / Export IFC… / Export FreeCAD Macro (Ctrl+E) /
   Export Images… — see @exports.md.
 - **Window**: Show Log (Ctrl+L) / Project Information (non-modal, read-only
-  summary, refreshed on every open) / About.
+  summary, refreshed on every open) / Appearance (Follow System / Light /
+  Dark) / About.
+
+## Light/dark appearance (`theme.py`)
+
+The UI follows the desktop's light/dark setting live, on both GNOME and
+KDE: both publish it through the same xdg-desktop-portal key
+(`org.freedesktop.appearance color-scheme`), which Qt reads under the
+`xdgdesktopportal` platform theme `main()` selects and reports via
+`QStyleHints.colorScheme()` / `colorSchemeChanged`. The key is readable
+from inside the Flatpak sandbox with no extra finish-args. If Qt reports
+`Unknown` (e.g. a user-overridden `QT_QPA_PLATFORMTHEME`), `theme.py`
+reads the portal key itself over QtDBus.
+
+Qt does **not** recolour the widgets on its own -- the palette still comes
+from the GTK theme (light Adwaita) either way -- so `ThemeManager` sets it:
+light = the exact palette Qt started with (unchanged look), dark = Fusion's
+dark palette with placeholder/tooltip roles fixed up. Window > Appearance
+can force Light or Dark (QSettings key `appearance`: `auto`|`light`|`dark`).
+
+Two live-switch gotchas handled there: widgets with a style sheet resolve
+`palette(...)` once at polish time, so every sheet is re-set on a switch;
+and `_OptBlankMixin`'s grey "ghost" palette is a widget-own palette that
+does not re-resolve on an app palette change, so it re-applies itself on
+`ThemeManager.changed`. The project's `dark_background`/
+`transparent_background` PNG ink settings are independent of it.
+
+**Canvases follow the theme too** (`_CloudCanvas.set_dark`, connected to
+`ThemeManager.changed`). The top/side preview is kept in one canonical
+"light" form -- white ink, density in alpha (an `LA` image, i.e. rendered
+for a dark background): `CloudLoader` converts the streaming renderer's
+dark-on-white output with `canvas.preview_light_ink` (exact: alpha = 255 -
+grey), and that's what `preview_top/side.png` now caches; an older cached
+opaque preview is converted the same way on load. `pil_to_pixmap` then
+applies the `ScanArcLightDark.FCMacro` trick at display time: multiply the
+white ink by the tint (x1 dark theme, x0 light theme) and lay it over that
+theme's paper (`_DARK_PAPER` grey / white), giving an opaque Grayscale8
+pixmap -- the light result is pixel-identical to the old preview. A switch
+swaps the pixmap in place on the existing item (no re-render; an
+in-progress align rotation survives), recolours the backdrop, and flips
+element name labels between near-black and near-white.
 
 **Window title**: `"cloud2section"` unsaved, else `"cloud2section —
 <name>.toml"` (filename only, no path/dirty marker).
@@ -426,6 +466,9 @@ reopening a project never re-reads multi-GB clouds. Keyed to the ordered
 cloud-path list, compared as resolved files (not raw strings) — so the
 same project opened from a different sync root, or after
 absolute→relative path migration, still hits the cache.
+
+The cached PNGs are the white-ink `LA` form (see "Light/dark appearance");
+a cache written before that (opaque dark-on-white `L`) still loads.
 
 Flows: adding the first cloud renders+caches the merged preview; Open
 Project loads the cached preview with no cloud read ("no preview — click

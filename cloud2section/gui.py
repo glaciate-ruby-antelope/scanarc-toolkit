@@ -27,7 +27,7 @@ from typing import Optional
 from PyQt6.QtCore import (
     Qt, QDate, QLocale, QProcess, QProcessEnvironment, QSettings, QThread, QTimer, pyqtSignal,
 )
-from PyQt6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette, QTextCursor
+from PyQt6.QtGui import QAction, QActionGroup, QColor, QFont, QKeySequence, QPalette, QTextCursor
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
     QDoubleSpinBox,
@@ -39,16 +39,26 @@ from PyQt6.QtWidgets import (
     QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform
+from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform, preview_light_ink
 from .geometry import rotated_rect_aabb
 from .project import (
     BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, OWNER_LABEL_OPTIONS, PAPER_SIZE_OPTIONS,
     PLAN_TYPES, SCALE_OPTIONS, compute_drawing_numbers_from_lists,
 )
 from .projection import _DEFAULT_SURFACE_POINT_SIZE
+from .theme import ThemeManager
 
 
 # ── settings / path helpers ─────────────────────────────────────────────────
+
+_THEME: Optional[ThemeManager] = None
+
+
+def _theme_manager() -> Optional[ThemeManager]:
+    """The app-wide light/dark ThemeManager, or None when MainWindow runs
+    without gui.main() (tests)."""
+    return _THEME
+
 
 def _settings() -> QSettings:
     return QSettings("cloud2section", "cloud2section")
@@ -683,6 +693,11 @@ class CloudLoader(QThread):
             )
             xu_min, xu_max, xv_min, xv_max = top_bounds
             su_min, su_max, sv_min, sv_max = side_bounds
+            # Canonical "light" preview (white ink, density in alpha -- for a
+            # dark background); that's also what gets cached. The canvas
+            # tints it dark for the light theme (canvas.pil_to_pixmap).
+            top_img = preview_light_ink(top_img)
+            side_img = preview_light_ink(side_img)
 
             self.progress.emit(100, "Done.")
             self.ready.emit(
@@ -770,15 +785,17 @@ class _OptBlankMixin:
         self._suffix = suffix
         self._default_hint = ""
         self._default_value = None
-        self._normal_palette = self.palette()
-        self._ghost_palette = QPalette(self._normal_palette)
-        self._ghost_palette.setColor(QPalette.ColorRole.Text, QColor(160, 160, 160))
         self.setValue(self.minimum())
         if suffix:
             self.setSuffix(f" {suffix}")
         self.valueChanged.connect(self._on_value_changed)
         _add_clear_button(self)
         self._refresh_display()
+        # A widget with its own palette (the ghost one) does NOT re-resolve
+        # it on an app-wide palette change -- re-apply on every light/dark
+        # switch instead.
+        if _THEME is not None:
+            _THEME.changed.connect(self._on_theme_changed)
 
     def _on_value_changed(self, v):
         self._blank = v == self.minimum()
@@ -788,17 +805,33 @@ class _OptBlankMixin:
         if self._blank and not self.hasFocus():
             # Unfocused & blank: grey placeholder showing the effective default.
             self.setSpecialValueText(self._default_hint)
-            self.setPalette(self._ghost_palette)
+            self._set_ghost(True)
         elif self._blank:
             # Focused & blank: a single space, not "" -- an empty
             # specialValueText falls through to displaying the raw sentinel
             # number (e.g. "-99999.00"), which is not what a blank field
             # should show while being typed into.
             self.setSpecialValueText(" ")
-            self.setPalette(self._normal_palette)
+            self._set_ghost(False)
         else:
             self.setSpecialValueText("")
-            self.setPalette(self._normal_palette)
+            self._set_ghost(False)
+
+    def _on_theme_changed(self, _dark: bool):
+        self._refresh_display()
+
+    def _set_ghost(self, ghost: bool):
+        # Built from the application's CURRENT palette each time (not one
+        # captured at construction) so a live light/dark switch (theme.py)
+        # never leaves a field stuck on the old scheme's colours. An empty
+        # QPalette() resolves nothing, i.e. fully inherits again.
+        if not ghost:
+            self.setPalette(QPalette())
+            return
+        pal = QPalette()
+        pal.setColor(QPalette.ColorRole.Text,
+                     QApplication.palette().color(QPalette.ColorRole.PlaceholderText))
+        self.setPalette(pal)
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
@@ -2454,6 +2487,17 @@ class MainWindow(QMainWindow):
         info_act = QAction("Project Information", self)
         info_act.triggered.connect(self._show_project_info)
         wm.addAction(info_act)
+        theme = _theme_manager()
+        if theme is not None:
+            am = wm.addMenu("Appearance")
+            group = QActionGroup(self)
+            for mode, label in (("auto", "Follow System"),
+                                ("light", "Light"), ("dark", "Dark")):
+                act = QAction(label, self, checkable=True)
+                act.setChecked(theme.mode == mode)
+                act.triggered.connect(lambda _c, m=mode: self._set_appearance(m))
+                group.addAction(act)
+                am.addAction(act)
         wm.addSeparator()
         about_act = QAction("About cloud2section", self)
         about_act.triggered.connect(self._show_about)
@@ -2486,6 +2530,12 @@ class MainWindow(QMainWindow):
         self._top_canvas.facade_draw_requested.connect(self._on_facade_drawn)
         self._side_canvas.plan_draw_requested.connect(self._on_plan_drawn)
         self._top_canvas.region_draw_requested.connect(self._on_region_drawn)
+        # Canvases follow the UI theme: white-ink preview on a dark backdrop,
+        # re-tinted to black ink on white for the light theme (canvas.set_dark).
+        if _THEME is not None:
+            for canvas in (self._top_canvas, self._side_canvas):
+                canvas.set_dark(_THEME.dark)
+                _THEME.changed.connect(canvas.set_dark)
 
         # ── LEFT panel: Clouds / Sections / Parameters, each its own bordered,
         # independently resizable block (vertical splitter). Sitting on the left
@@ -2720,6 +2770,14 @@ class MainWindow(QMainWindow):
         self._log_win.show()
         self._log_win.raise_()
         self._log_win.activateWindow()
+
+    def _set_appearance(self, mode: str):
+        """Window > Appearance: Follow System / Light / Dark (persisted)."""
+        theme = _theme_manager()
+        if theme is None:
+            return
+        theme.set_mode(mode)
+        _settings().setValue("appearance", mode)
 
     def _show_about(self):
         self._about_dlg.exec()
@@ -5816,6 +5874,11 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("cloud2section")
     app.setOrganizationName("cloud2section")
+    # Light/dark UI following GNOME/KDE's colour-scheme setting (live), or a
+    # forced mode from Window > Appearance. Before MainWindow so it's built
+    # in the right palette from the start.
+    global _THEME
+    _THEME = ThemeManager(app, str(_settings().value("appearance", "auto")))
     # Use "." as the decimal separator in all spin boxes (not the locale ",").
     QLocale.setDefault(QLocale.c())
     win = MainWindow()

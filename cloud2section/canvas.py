@@ -43,6 +43,9 @@ _REGION_LINE   = QColor(190, 70, 220, 230)
 _HANDLE_FILL   = QColor(255, 255, 255, 230)
 _HANDLE_BORDER = QColor(50, 50, 50, 220)
 _LABEL_COLOR   = QColor(10, 10, 10)
+_LABEL_COLOR_DARK = QColor(235, 235, 235)   # labels on the dark-theme canvas
+# Canvas backdrop / preview "paper" in the dark UI theme (see set_dark).
+_DARK_PAPER    = 30
 _ALIGN_LINE    = QColor(255, 140, 0, 240)   # "Align to Building Axes" cross/line/handle
 _ALIGN_GRID    = QColor(0, 160, 255, 90)    # fixed reference grid during alignment
 
@@ -65,18 +68,51 @@ _HANDLE_SIZE = 10  # px
 _MAX_PREVIEW_PX = 8000
 
 
-def pil_to_pixmap(img: Image.Image) -> tuple[QPixmap, float]:
+def preview_light_ink(img: Image.Image) -> Image.Image:
+    """The top/side X-ray preview in its canonical "light" form: white ink,
+    density carried by alpha (an "LA" image) -- i.e. rendered for a DARK
+    background, like the default `dark_background = true` renders.
+
+    The streaming preview renderer (and any preview_*.png cached before
+    this existed) produces the opaque light-background form instead: dark
+    ink on white paper ("L", density = 255 - grey). That converts exactly:
+    alpha = 255 - grey. Anything else (already "LA", or a real-colour
+    image) is returned unchanged."""
+    if img.mode != "L":
+        return img
+    alpha = Image.eval(img, lambda v: 255 - v)
+    return Image.merge("LA", (Image.new("L", img.size, 255), alpha))
+
+
+def pil_to_pixmap(img: Image.Image, dark: bool = False) -> tuple[QPixmap, float]:
     """Returns (pixmap, scale): `scale` is how much the caller must
     QGraphicsPixmapItem.setScale() the result by to fill `img`'s original
-    (pre-downsample) pixel footprint -- 1.0 when no downsampling occurred."""
-    if img.mode != "RGB":
-        img = img.convert("RGB")
+    (pre-downsample) pixel footprint -- 1.0 when no downsampling occurred.
+
+    A white-ink "LA" preview (see preview_light_ink) is themed here, the
+    same trick ScanArcLightDark.FCMacro plays on FreeCAD's image planes:
+    the white ink is multiplied by the ink tint -- white (x1) on the dark
+    theme, black (x0) on the light one -- then laid over that theme's paper,
+    giving an opaque 8-bit greyscale pixmap (a quarter of an RGBA one's
+    memory). The light result is pixel-identical to the old dark-on-white
+    preview."""
     scale = 1.0
     longest = max(img.width, img.height)
     if longest > _MAX_PREVIEW_PX:
         scale = longest / _MAX_PREVIEW_PX
         new_size = (max(1, round(img.width / scale)), max(1, round(img.height / scale)))
         img = img.resize(new_size, Image.Resampling.LANCZOS)
+    if img.mode == "LA":
+        grey, alpha = (np.asarray(b, dtype=np.float32) for b in img.split())
+        ink = grey * (1.0 if dark else 0.0)            # multiply-tint
+        paper = float(_DARK_PAPER if dark else 255)
+        out = np.ascontiguousarray(
+            (paper + (ink - paper) * (alpha / 255.0)).round().astype(np.uint8))
+        qimg = QImage(out.data, out.shape[1], out.shape[0], out.shape[1],
+                      QImage.Format.Format_Grayscale8).copy()
+        return QPixmap.fromImage(qimg), scale
+    if img.mode != "RGB":
+        img = img.convert("RGB")
     data = img.tobytes("raw", "RGB")
     # .copy() forces an owned deep copy of the pixel data into the QImage
     # immediately -- without it, the QImage (and Qt's documented caveat
@@ -1263,7 +1299,10 @@ class _CloudCanvas(QGraphicsView):
         # rendered PNGs' own white paper background (see xray-algorithm.md),
         # a dark canvas backdrop made the preview look like it was floating
         # in a letterboxed frame rather than filling the window.
+        # (Dark-theme counterpart: see set_dark.)
         self.setBackgroundBrush(QBrush(QColor(255, 255, 255)))
+        self._dark = False
+        self._src_img: Image.Image | None = None
         # File drops (.toml project / point-cloud files) are handled by
         # MainWindow. QGraphicsView accepts drops by default and its scene
         # swallows the drag events, which made drops over the canvas dead
@@ -1288,7 +1327,9 @@ class _CloudCanvas(QGraphicsView):
         if self._bg_item:
             scene.removeItem(self._bg_item)
         self._tf = tf
-        px, px_scale = pil_to_pixmap(img)
+        img = preview_light_ink(img)
+        self._src_img = img
+        px, px_scale = pil_to_pixmap(img, self._dark)
         self._px_scale = px_scale
         self._bg_item = scene.addPixmap(px)
         self._bg_item.setScale(px_scale)
@@ -1298,11 +1339,38 @@ class _CloudCanvas(QGraphicsView):
             item.set_transform(tf)
         self.fit_view()
 
+    def set_dark(self, dark: bool):
+        """Follow the UI's light/dark theme: canvas backdrop, the preview's
+        ink (re-tinted from the same white-ink source, no re-render) and
+        the element name labels. The pixmap is swapped in place on the
+        existing item, so an in-progress align rotation/scale survives."""
+        if dark == self._dark:
+            return
+        self._dark = dark
+        paper = _DARK_PAPER if dark else 255
+        self.setBackgroundBrush(QBrush(QColor(paper, paper, paper)))
+        if self._bg_item is not None and self._src_img is not None:
+            px, _scale = pil_to_pixmap(self._src_img, dark)
+            self._bg_item.setPixmap(px)
+        for item in self._items:
+            self._theme_item(item)
+
+    def _theme_item(self, item):
+        label = getattr(item, "_label", None)
+        if label is not None:
+            label.setDefaultTextColor(_LABEL_COLOR_DARK if self._dark else _LABEL_COLOR)
+
+    def _register_item(self, item):
+        self.scene().addItem(item)
+        self._items.append(item)
+        self._theme_item(item)
+
     def clear_image(self):
         """Remove the background preview pixmap, leaving an empty scene."""
         if self._bg_item:
             self.scene().removeItem(self._bg_item)
             self._bg_item = None
+        self._src_img = None
         self._tf = None
         self.scene().setSceneRect(0, 0, 100, 100)
 
@@ -1646,8 +1714,7 @@ class TopViewCanvas(_CloudCanvas):
         tf = self._tf or WorldTransform(0, 1, 0, 1, 100, 100)
         item = FacadeItem(p1, p2, w_front, w_back, name, sec_type,
                          tf, on_geometry_changed, on_selected, on_reverse)
-        self.scene().addItem(item)
-        self._items.append(item)
+        self._register_item(item)
         return item
 
     def add_region_item(
@@ -1656,8 +1723,7 @@ class TopViewCanvas(_CloudCanvas):
         tf = self._tf or WorldTransform(0, 1, 0, 1, 100, 100)
         item = PlanRegionItem(p1, p2, name, tf, on_geometry_changed, on_selected,
                                angle_deg=angle_deg)
-        self.scene().addItem(item)
-        self._items.append(item)
+        self._register_item(item)
         return item
 
     def _finish_draw(self, start: QPointF, end: QPointF):
@@ -1719,8 +1785,7 @@ class SideViewCanvas(_CloudCanvas):
     ) -> PlanBandItem:
         tf = self._tf or WorldTransform(0, 1, 0, 1, 100, 100)
         item = PlanBandItem(z_bottom, z_top, name, tf, on_geometry_changed, on_selected)
-        self.scene().addItem(item)
-        self._items.append(item)
+        self._register_item(item)
         return item
 
     def add_region_band_item(
@@ -1735,8 +1800,7 @@ class SideViewCanvas(_CloudCanvas):
         tf = self._tf or WorldTransform(0, 1, 0, 1, 100, 100)
         item = PlanBandItem(z_bottom, z_top, name, tf, on_geometry_changed, on_selected,
                              x_range=x_range, is_region=True)
-        self.scene().addItem(item)
-        self._items.append(item)
+        self._register_item(item)
         return item
 
     def _finish_draw(self, start: QPointF, end: QPointF):
