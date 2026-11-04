@@ -27,7 +27,8 @@ cover A1 alongside A3 and point at _DRAFT_VIEW_XY_BY_PAPER_SIZE; no
 functional change for these proj=None fixtures, which still resolve to the
 A3 X=180.0/Y=150.0 constants; the owner_label field -- Building's write-only
 info dict gains an 'OwnerLabel' key alongside 'OwnerName', empty for these
-proj=None fixtures).
+proj=None fixtures; the v0.62.0 DraftView print-text size change -- FontSize
+7.06->5.0, LineSpacing 4.2->3.0, user request).
 """
 
 import json

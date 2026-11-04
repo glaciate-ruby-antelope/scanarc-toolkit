@@ -186,12 +186,12 @@ essential wiring):
 
 - **`LineWidth`**: `0.05` mm at `"1:100"`, `0.1` mm at `"1:50"`
   (`_DRAFT_LINE_WIDTH_BY_SCALE`, falls back to 1:100 value).
-- **`FontSize`**: fixed `7.06` (`_DRAFT_FONT_SIZE`). DrawViewDraft prints
-  Draft texts at `FontSize/2` mm on paper → 3.53mm = 10pt. Governs
+- **`FontSize`**: fixed `5.0` (`_DRAFT_FONT_SIZE`). DrawViewDraft prints
+  Draft texts at `FontSize/2` mm on paper → 2.5mm. Governs
   **every** Draft text in the view uniformly (each text's own
   `ViewObject.FontSize` is ignored on the page — only `FontName`/
   `Justification` are read).
-- **`LineSpacing`**: `4.20` (`_DRAFT_LINE_SPACING`), baseline-to-baseline
+- **`LineSpacing`**: `3.0` (`_DRAFT_LINE_SPACING`), baseline-to-baseline
   mm on paper, scale-independent — the ONLY spacing knob that reaches the
   page (Draft prefs' line-spacing factor and each text's own
   `ViewObject.LineSpacing` are both ignored by DrawViewDraft).

@@ -266,7 +266,7 @@ never moves already-traced content (escape hatch: delete the `"layout"`
 key). Full macro internals — object naming,
 datum-cross merging, standard `Draft::Layer` set, bundled utility macros
 (`ScanArcExportPDF`/`ScanArcExportDXF`/`ScanArcLightDark`/
-`ScanArcMakeSpaceFromPolyline`), per-machine path remap:
+`ScanArcSurfaceToSpace`), per-machine path remap:
 @docs/freecad-macro.md.
 
 **Workflow**: run the macro → work in Top view (numpad 2) → double-click an
@@ -340,10 +340,39 @@ via `build-flatpak.sh` (also syncs AppStream release metadata — see
 @docs/packaging.md). For local dev use an editable venv install
 (`pip install -e ".[gui]"`).
 
+**Distribution/open-source roadmap (decided direction, not yet built):**
+1. **Flatpak + a FreeCAD workbench** — not a macro, and not a heavy
+   in-FreeCAD plugin. The engine (this repo's numpy/laspy/pye57/ezdxf/
+   ifcopenshell stack) stays a separate, pinned Flatpak install, since
+   FreeCAD's own bundled Python/ABI shifts across releases (0.21→1.0→1.1)
+   and getting those wheels compatible with FreeCAD's exact bundled Python
+   on every OS is the highest-fragility path available. The FreeCAD-side
+   integration becomes a small pure-Python **workbench**, installable and
+   updatable via FreeCAD's Addon Manager, that shells out to the installed
+   cloud2section CLI (subprocess) rather than importing its deps into
+   FreeCAD's interpreter. It replaces today's manually-copied `.FCMacro` +
+   `path_remap.json` handoff (@docs/freecad-macro.md) only as the
+   install/update mechanism — the underlying bridge contract
+   (`sections.json`/PNGs → Arch tree) is unchanged. Ship a first-run wizard
+   in the workbench walking a new user through adding/enabling it in
+   FreeCAD (Addon Manager custom-repo setup is not self-evident otherwise).
+2. **Open-source the code on GitHub** — license is already
+   AGPL-3.0-or-later (see License section below) specifically to make this
+   viable.
+3. **More Linux packaging formats** beyond Flatpak — AppImage, `.deb`,
+   `.rpm` — so people can try the standalone GUI/CLI without Flatpak, and
+   so reinstalling on a new machine is easy. Orthogonal to the workbench
+   decision above; affects only how the engine app itself is fetched, not
+   the FreeCAD integration.
+
+panoViewer (separate repo — 360° panorama viewer/publisher, reads JPGs or
+extracts them from E57, publishes online for client viewing) is following
+the same three-part plan in parallel.
+
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.61.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.62.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

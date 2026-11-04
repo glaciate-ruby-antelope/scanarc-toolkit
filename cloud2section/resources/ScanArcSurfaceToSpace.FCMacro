@@ -1,8 +1,9 @@
-# ScanArcMakeSpaceFromPolyline.FCMacro (v6)
+# ScanArcSurfaceToSpace.FCMacro (v7, renamed from ScanArcMakeSpaceFromPolyline)
 #
 # Takes the selected closed Draft Wire or Draft Rectangle, extrudes it,
-# asks for Room Number, Long Name, Room height and Floor level, creates
-# an Arch/BIM Space.
+# asks for Room Number, Long Name, Room height and Floor level, and
+# (in "with materials" mode) Bodenbelag/Deckenbelag/Wandbelag, creates an
+# Arch/BIM Space.
 #
 # Room Number -> Label (exports as IFC Name).
 # Long Name   -> IfcData["attributes"]["LongName"]["value"] (native IFC LongName).
@@ -12,17 +13,34 @@
 #                room's floor sits above/below the sketch's Z=0; defaults
 #                to no offset when left blank. Also shown as an
 #                "OK. Boden" label line.
+# Bodenbelag / Deckenbelag / Wandbelag (floor/ceiling/wall covering) ->
+#                Arch::Space's native FinishFloor/FinishCeiling/FinishWalls
+#                data properties, and a matching label line each -- only
+#                asked at all in "with materials" mode (see below).
 #
-# Both Room height and Floor level are optional: leave either blank to
-# skip it entirely -- no blank line is left in its place, and the other
-# field (and the fixed Room Number/Long Name/Area lines) is unaffected.
+# Room height, Floor level, and (in materials mode) each of the three
+# covering fields are all optional: leave any one of them blank to skip it
+# entirely -- no blank line is left in its place, and the other fields (and
+# the fixed Room Number/Long Name/Area lines) are unaffected.
+#
+# Mode prompt (Room name + area only / With materials): FreeCAD's Text
+# property is a fixed list of strings evaluated once by ViewObject.Text --
+# there's no live/conditional per-line visibility based on whether a
+# property is empty (confirmed against FreeCAD 1.1's ArchSpace.py: an empty
+# FinishFloor just substitutes "$floor" with an empty string in a $floor
+# placeholder line, it does not drop that line), so a quiet, scriptable
+# "only show lines with content" behaviour isn't available natively -- this
+# macro asks up front instead, and only builds the lines (and prompts for
+# the three covering fields at all) that the chosen mode calls for.
 #
 # IMPORTANT (FreeCAD 1.1+): Text, ShowUnit, Decimals, FontSize, FirstLine and
 # TextAlign are all VIEW properties (space.ViewObject.xxx), not Data properties.
 # Setting them on the Data object silently does nothing.
 #
-# Text: up to 5 left-aligned lines (Room Number / Long Name / Area in m2 /
-# Raumhöhe / OK. Boden -- the last two only when given).
+# Text: up to 8 left-aligned lines (Room Number / Long Name / Area in m2 /
+# Raumhöhe / OK. Boden / Bodenbelag / Deckenbelag / Wandbelag -- all but the
+# first three only when given, and the last three only asked for at all in
+# "with materials" mode).
 
 import json
 import FreeCAD as App
@@ -32,6 +50,9 @@ import Arch
 from PySide import QtGui
 
 _DEFAULT_HEIGHT_MM = 2400.0
+
+_MODE_SIMPLE = "Room name + area only"
+_MODE_MATERIALS = "With materials (Bodenbelag / Deckenbelag / Wandbelag)"
 
 
 def error(msg):
@@ -98,6 +119,17 @@ def ask_optional_float(title, label, field_name):
         return None, False
 
 
+def ask_optional_text(title, label):
+    """Prompt for an optional free-text field. Returns (value_or_None, ok) --
+    ok is False only if the user cancelled; an empty answer is a valid
+    "skip this field" and comes back as (None, True)."""
+    text, ok = QtGui.QInputDialog.getText(Gui.getMainWindow(), title, label)
+    if not ok:
+        return None, False
+    text = text.strip()
+    return (text if text != "" else None), True
+
+
 def fmt_ok_boden(value_m):
     """German datum-level convention: '±0.00' for zero, signed otherwise."""
     if value_m == 0:
@@ -130,6 +162,15 @@ def main():
               "Selected type: {}".format(kind))
         return
 
+    mode, ok0 = QtGui.QInputDialog.getItem(
+        Gui.getMainWindow(), "Space contents",
+        "What should this room's text show?",
+        [_MODE_SIMPLE, _MODE_MATERIALS], 0, False,
+    )
+    if not ok0:
+        return
+    with_materials = (mode == _MODE_MATERIALS)
+
     room_number, ok1 = QtGui.QInputDialog.getText(
         Gui.getMainWindow(), "Room number", "Room number (e.g. 100.1) - becomes IFC Name:"
     )
@@ -157,6 +198,26 @@ def main():
     )
     if not ok4:
         return
+
+    bodenbelag = deckenbelag = wandbelag = None
+    if with_materials:
+        bodenbelag, ok5 = ask_optional_text(
+            "Bodenbelag", "Bodenbelag / floor covering - optional, e.g. Parkett:"
+        )
+        if not ok5:
+            return
+
+        deckenbelag, ok6 = ask_optional_text(
+            "Deckenbelag", "Deckenbelag / ceiling covering - optional, e.g. Gipsdecke:"
+        )
+        if not ok6:
+            return
+
+        wandbelag, ok7 = ask_optional_text(
+            "Wandbelag", "Wandbelag / wall covering - optional, e.g. Verputz:"
+        )
+        if not ok7:
+            return
 
     conflict = label_would_collide(doc, room_number)
     if conflict is not None:
@@ -201,6 +262,15 @@ def main():
     space.Label = room_number
     set_longname(space, longname)
 
+    # Native Arch::Space covering properties, when asked for and given --
+    # left at their default (empty) otherwise.
+    if bodenbelag is not None and hasattr(space, "FinishFloor"):
+        space.FinishFloor = bodenbelag
+    if deckenbelag is not None and hasattr(space, "FinishCeiling"):
+        space.FinishCeiling = deckenbelag
+    if wandbelag is not None and hasattr(space, "FinishWalls"):
+        space.FinishWalls = wandbelag
+
     # View side: everything about how the text is drawn lives on ViewObject
     vobj = space.ViewObject
 
@@ -208,10 +278,13 @@ def main():
         vobj.ShowUnit = False
     if hasattr(vobj, "Decimals"):
         vobj.Decimals = 2
+    # 250 mm = the DrawViewDraft print em (2.5 mm, _DRAFT_FONT_SIZE/2 in
+    # freecad_macro.py) x the 1:100 scale denominator -- matches the printed
+    # page's text size when viewed in the model at that scale.
     if hasattr(vobj, "FontSize"):
-        vobj.FontSize = 350
+        vobj.FontSize = 250
     if hasattr(vobj, "FirstLine"):
-        vobj.FirstLine = 350
+        vobj.FirstLine = 250
     if hasattr(vobj, "TextAlign"):
         vobj.TextAlign = "Left"
 
@@ -221,6 +294,12 @@ def main():
             lines.append("Raumhöhe {:.2f} m".format(room_height_m))
         if floor_level_m is not None:
             lines.append("OK. Boden {}".format(fmt_ok_boden(floor_level_m)))
+        if bodenbelag is not None:
+            lines.append("Bodenbelag {}".format(bodenbelag))
+        if deckenbelag is not None:
+            lines.append("Deckenbelag {}".format(deckenbelag))
+        if wandbelag is not None:
+            lines.append("Wandbelag {}".format(wandbelag))
         vobj.Text = lines
     else:
         App.Console.PrintWarning("This version's Space ViewObject has no Text property.\n")

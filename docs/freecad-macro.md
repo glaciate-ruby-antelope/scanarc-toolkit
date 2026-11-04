@@ -198,19 +198,34 @@ macro emits).
   channel is the whole image's ink) to detect this case up front and
   leaves those images untouched with an explanation in the result dialog,
   instead of silently doing nothing.
-- **`ScanArcMakeSpaceFromPolyline.FCMacro`** — not tied to a cloud2section
-  project (no `sections.json`/layout consumed): extrudes the selected
-  closed `Draft::Wire`/`Draft::Rectangle` into an `Arch::Space`, prompting
-  for Room number (→ `Label`/IFC `Name`), Long Name (→ IFC `LongName`),
-  and two optional fields, Room height and Floor level (asked in that
-  order so an omitted Floor level never leaves a gap before it — each
-  simply contributes nothing, to the label AND the geometry, when left
-  blank). Room height sets the extrusion `LengthFwd` (mm), defaulting to
-  the previous fixed 2400 mm; Floor level offsets the extrusion's Z
-  placement (mm) relative to the sketch's Z=0. Both also render as German
-  label lines on the Space's `ViewObject.Text` — `Raumhöhe 2.40 m` and
-  `OK. Boden +0.15 m` (`±0.00 m` for exactly zero) — appended after the
-  fixed `$label`/`$longname`/`$area m²` lines, only when given.
+- **`ScanArcSurfaceToSpace.FCMacro`** (renamed from
+  `ScanArcMakeSpaceFromPolyline.FCMacro` in v0.62.0) — not tied to a
+  cloud2section project (no `sections.json`/layout consumed): extrudes the
+  selected closed `Draft::Wire`/`Draft::Rectangle` into an `Arch::Space`,
+  first asking which mode to run in — "Room name + area only" or "With
+  materials" — then prompting for Room number (→ `Label`/IFC `Name`), Long
+  Name (→ IFC `LongName`), and two optional fields, Room height and Floor
+  level (asked in that order so an omitted Floor level never leaves a gap
+  before it — each simply contributes nothing, to the label AND the
+  geometry, when left blank). Room height sets the extrusion `LengthFwd`
+  (mm), defaulting to the previous fixed 2400 mm; Floor level offsets the
+  extrusion's Z placement (mm) relative to the sketch's Z=0. Both also
+  render as German label lines on the Space's `ViewObject.Text` —
+  `Raumhöhe 2.40 m` and `OK. Boden +0.15 m` (`±0.00 m` for exactly zero) —
+  appended after the fixed `$label`/`$longname`/`$area m²` lines, only when
+  given.
+  In "With materials" mode only, three further optional fields —
+  Bodenbelag, Deckenbelag, Wandbelag (floor/ceiling/wall covering) — are
+  asked and, when given, both written to the Space's native
+  `FinishFloor`/`FinishCeiling`/`FinishWalls` data properties and appended
+  as their own label lines, same "nothing when left blank" rule. The mode
+  prompt exists because FreeCAD's Space `Text` is a fixed list of strings
+  with no native per-line visibility condition — an empty `FinishFloor`
+  only blanks out a `$floor` placeholder mid-line, it doesn't drop the
+  line, so there's no way to always ask for all three fields and have an
+  unused one quietly disappear; asking up front, and only prompting for
+  (and ever emitting a line for) the fields the chosen mode calls for, is
+  the macro's own substitute for that.
 
 **No in-app installer** (removed) — install macros into FreeCAD's Macro
 folder by hand. If ever rebuilt: query the user macro dir via `freecadcmd

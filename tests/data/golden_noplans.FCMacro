@@ -656,8 +656,8 @@ def _upsert_draft_view(name, page, source_group, scale, line_width):
             f"[cloud2section] Could not add print view {name}: {exc}\n")
     try:
         view.LineWidth = line_width
-        view.FontSize = 7.06
-        view.LineSpacing = 4.20
+        view.FontSize = 5.00
+        view.LineSpacing = 3.00
     except Exception:
         pass
     return view

@@ -147,20 +147,20 @@ _DEFAULT_DRAFT_VIEW_XY = _DRAFT_VIEW_XY_BY_PAPER_SIZE["A3"]
 # the /2 comes from Draft's own get_svg "fontsize/scale/2"). The view's
 # FontSize governs EVERY Draft text in the view uniformly -- each text
 # object's own ViewObject.FontSize is ignored on the page (only FontName /
-# Justification are read; verified in Draft/draftfunctions/svg.py). 7.06
-# prints at 3.53 mm em = 10 pt text on paper (user request; matches a 3.5 mm
-# / 0.35 cm text size in the BIM workbench's annotation-scale feature).
-_DRAFT_FONT_SIZE = 7.06
+# Justification are read; verified in Draft/draftfunctions/svg.py). 5.0
+# prints at 2.5 mm em text on paper (user request).
+_DRAFT_FONT_SIZE = 5.0
 # DrawViewDraft.LineSpacing is the baseline-to-baseline distance of a
-# multi-line Draft text in mm ON PAPER, scale-independent (measured:
-# LineSpacing=3.0 -> lines exactly 3.0 mm apart in the exported page SVG).
-# It is the ONLY spacing knob that reaches the page: both the Draft
-# preferences' LineSpacing and each text object's own ViewObject.LineSpacing
-# are ignored by the view (verified -- byte-identical export after changing
-# either). Its FreeCAD default of 1.0 (= 1 mm) made every multi-line text's
-# lines overlap at any legible font size. 4.2 = 1.2 x the 3.53 mm em above,
-# normal typographic single spacing.
-_DRAFT_LINE_SPACING = 4.2
+# multi-line Draft text in mm ON PAPER, scale-independent (measured
+# empirically: setting LineSpacing to N results in lines exactly N mm apart
+# in the exported page SVG). It is the ONLY spacing knob that reaches the
+# page: both the Draft preferences' LineSpacing and each text object's own
+# ViewObject.LineSpacing are ignored by the view (verified -- byte-identical
+# export after changing either). Its FreeCAD default of 1.0 (= 1 mm) made
+# every multi-line text's lines overlap at any legible font size. 3.0 (user
+# request) is still 1.2 x the 2.5 mm em above, the same normal typographic
+# single-spacing ratio as before.
+_DRAFT_LINE_SPACING = 3.0
 
 # Standard Draft::Layer set created once, up front, in every generated macro
 # -- ready-made containers the user files their own traced content into as
