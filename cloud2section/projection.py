@@ -39,6 +39,19 @@ from PIL import Image
 
 _MARGIN_FRAC = 0.10  # proportional margin added to EACH side of the image
 _MAX_GRID_CELLS = 400_000_000  # guard against pathologically large grids
+# When a render's extent at the requested cell_size would exceed
+# _MAX_GRID_CELLS, `_finalize_grid_bounds` coarsens the cell (rounded up to
+# _AUTO_COARSEN_STEP_M) just enough to fit, instead of failing the whole job
+# (real report: a 128 x 92 m floor plan of a street-scan at 5 mm silently
+# never rendered). Callers report the effective cell back to the CLI, which
+# warns about it. When the needed cell exceeds BOTH _AUTO_COARSEN_MAX_FACTOR
+# x the requested cell AND _AUTO_COARSEN_MAX_M absolute (i.e. the larger of
+# the two), the old "Grid too large" error still fires: an extent that big is almost always a coordinate-frame bug (e.g. a
+# georeferenced + local cloud mix, see cli._cloud_frame_mismatch), which must
+# fail loudly rather than render a meaningless, ultra-coarse image.
+_AUTO_COARSEN_STEP_M = 0.0001     # 0.1 mm
+_AUTO_COARSEN_MAX_FACTOR = 10.0
+_AUTO_COARSEN_MAX_M = 0.05        # 50 mm
 
 # Connected-extent outlier trim (see _connected_range):
 _TRIM_BIN_M = 0.25       # histogram bin (m) along each projected axis
@@ -285,12 +298,13 @@ def _compute_grid_bounds(
     cell_size: float,
     clip_percentile: float,
     padding_m: float,
-) -> tuple[float, float, float, float, int, int]:
+) -> tuple[float, float, float, float, int, int, float]:
     """Image bounds + pixel grid size for a set of in-slab (u, v) points.
 
     Tight extent (optionally outlier-clipped) is expanded by a proportional
     margin (``_MARGIN_FRAC`` of each axis extent, per side) plus any extra
-    absolute ``padding_m``.  Returns (u_min, u_max, v_min, v_max, n_cols, n_rows).
+    absolute ``padding_m``.  Returns (u_min, u_max, v_min, v_max, n_cols,
+    n_rows, cell_size) -- see `_finalize_grid_bounds` for the last value.
     """
     if clip_percentile > 0.0 and len(u_f) > 100:
         # Union of the percentile bounds and the gap-connected extent per
@@ -315,16 +329,60 @@ def _compute_grid_bounds(
     return _finalize_grid_bounds(u_min, u_max, v_min, v_max, cell_size, padding_m)
 
 
+def fit_cell_size(width_m: float, height_m: float, cell_size: float) -> float:
+    """Smallest cell size >= `cell_size` whose pixel grid over a
+    `width_m` x `height_m` extent stays within `_MAX_GRID_CELLS` -- returns
+    `cell_size` unchanged whenever it already fits. A coarsened value is
+    rounded UP to `_AUTO_COARSEN_STEP_M` (a clean "6.6 mm", not
+    6.4917...), then nudged up a step at a time until the ceil()'d grid
+    really fits. Raises ValueError ("Grid too large") past the
+    `_AUTO_COARSEN_MAX_FACTOR`/`_AUTO_COARSEN_MAX_M` ceiling -- see the
+    constants' comment for why that still has to fail."""
+    def _cells(c: float) -> int:
+        return (max(1, int(np.ceil(width_m / c)))
+                * max(1, int(np.ceil(height_m / c))))
+
+    n = _cells(cell_size)
+    if n <= _MAX_GRID_CELLS:
+        return cell_size
+    step = _AUTO_COARSEN_STEP_M
+    # Whole multiples of `step`, rounded so sections.json gets 0.0065, not
+    # 0.006500000000000001.
+    k = int(np.ceil(round(cell_size * float(np.sqrt(n / _MAX_GRID_CELLS)) / step, 6)))
+    k = max(k, int(np.floor(round(cell_size / step, 6))) + 1)
+    fitted = round(k * step, 7)
+    while _cells(fitted) > _MAX_GRID_CELLS:
+        k += 1
+        fitted = round(k * step, 7)
+    limit = max(cell_size * _AUTO_COARSEN_MAX_FACTOR, _AUTO_COARSEN_MAX_M)
+    if fitted > limit:
+        n_cols = max(1, int(np.ceil(width_m / cell_size)))
+        n_rows = max(1, int(np.ceil(height_m / cell_size)))
+        raise ValueError(
+            f"Grid too large: {n_cols} x {n_rows} = {n_cols*n_rows:,} cells "
+            f"({width_m:.1f} x {height_m:.1f} m) -- would need a "
+            f"{fitted*1000:.1f} mm cell to fit. Check the slab extent and "
+            "that every cloud is in the same coordinate frame."
+        )
+    return float(fitted)
+
+
 def _finalize_grid_bounds(
     u_min: float, u_max: float, v_min: float, v_max: float,
     cell_size: float, padding_m: float,
-) -> tuple[float, float, float, float, int, int]:
+) -> tuple[float, float, float, float, int, int, float]:
     """Shared tail of `_compute_grid_bounds`/`_grid_bounds_from_hist`: adds the
-    proportional + absolute margin and sizes the pixel grid, guarding against
-    a pathologically large grid. Extracted so the in-memory and streaming
-    bounds paths -- which compute the tight (unmargined) extent differently
-    (a resident array vs. a running histogram) -- can never diverge on what
-    happens to that extent afterward."""
+    proportional + absolute margin and sizes the pixel grid, auto-coarsening
+    the cell (`fit_cell_size`) when the grid would be pathologically large.
+    Extracted so the in-memory and streaming bounds paths -- which compute
+    the tight (unmargined) extent differently (a resident array vs. a
+    running histogram) -- can never diverge on what happens to that extent
+    afterward.
+
+    Returns (u_min, u_max, v_min, v_max, n_cols, n_rows, cell_size) -- the
+    LAST value is the effective cell size, which every caller must rebind
+    and use for projecting points onto this grid (it differs from the
+    requested one only when the grid was coarsened)."""
     margin_u = _MARGIN_FRAC * (u_max - u_min) + padding_m
     margin_v = _MARGIN_FRAC * (v_max - v_min) + padding_m
     u_min -= margin_u
@@ -332,14 +390,10 @@ def _finalize_grid_bounds(
     v_min -= margin_v
     v_max += margin_v
 
+    cell_size = fit_cell_size(u_max - u_min, v_max - v_min, cell_size)
     n_cols = max(1, int(np.ceil((u_max - u_min) / cell_size)))
     n_rows = max(1, int(np.ceil((v_max - v_min) / cell_size)))
-    if n_cols * n_rows > _MAX_GRID_CELLS:
-        raise ValueError(
-            f"Grid too large: {n_cols} x {n_rows} = {n_cols*n_rows:,} cells. "
-            "Increase cell_size or reduce slab extent."
-        )
-    return u_min, u_max, v_min, v_max, n_cols, n_rows
+    return u_min, u_max, v_min, v_max, n_cols, n_rows, cell_size
 
 
 def _update_axis_hist(hist: dict[int, int], x: np.ndarray, bin_size: float) -> None:
@@ -431,7 +485,7 @@ def _grid_bounds_from_hist(
     clip_percentile: float,
     padding_m: float,
     bin_size: float = _TRIM_BIN_M,
-) -> tuple[float, float, float, float, int, int]:
+) -> tuple[float, float, float, float, int, int, float]:
     """Streaming equivalent of `_compute_grid_bounds`: same union-of-
     percentile-and-connected-extent logic, sourced from exact running
     histograms/min/max instead of one resident (u, v) array — see
@@ -519,7 +573,7 @@ def generate_xray(
     v_clip: tuple[float, float] | None = None,
     transparent: bool = False,
     dark_background: bool = False,
-) -> tuple[Image.Image, float, float, float, float]:
+) -> tuple[Image.Image, float, float, float, float, float]:
     """
     Generate an X-ray orthographic image from a point cloud projection.
 
@@ -562,9 +616,13 @@ def generate_xray(
                         `transparent`. Row 0 = top of image = maximum v (up or north)
         u_min, u_max  : extent of the image in u direction (metres)
         v_min, v_max  : extent of the image in v direction (metres)
+        cell_size     : the effective pixel size used -- the requested one,
+                        or coarser if the grid hit _MAX_GRID_CELLS (see
+                        fit_cell_size)
 
     Raises:
-        ValueError if no points are found in the slab.
+        ValueError if no points are found in the slab, or the grid is too
+        large even after auto-coarsening.
     """
     # --- Chunked project + slab filter (RAM-bounded, see _project_filter) ---
     u_f, v_f, w_f, _, _ = _project_filter(
@@ -578,7 +636,7 @@ def generate_xray(
         )
 
     # --- Grid bounds (outlier clip + proportional margin) ---
-    u_min, u_max, v_min, v_max, n_cols, n_rows = _compute_grid_bounds(
+    u_min, u_max, v_min, v_max, n_cols, n_rows, cell_size = _compute_grid_bounds(
         u_f, v_f, cell_size, clip_percentile, padding_m
     )
 
@@ -616,7 +674,7 @@ def generate_xray(
     accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
 
     img = _tonemap_xray(accumulation, transparent, dark_background)
-    return img, u_min, u_max, v_min, v_max
+    return img, u_min, u_max, v_min, v_max, cell_size
 
 
 def _tonemap_xray(
@@ -673,7 +731,7 @@ def generate_xray_plan_regions(
     clip_percentile: float = 0.001,
     transparent: bool = False,
     dark_background: bool = False,
-) -> tuple[Image.Image, float, float, float, float]:
+) -> tuple[Image.Image, float, float, float, float, float]:
     """Plan xray render where one or more rectangular XY sub-regions each
     carry their OWN z_bottom/z_top, overriding the plan's global range just
     within that rectangle -- lets one floor plan span mixed ceiling/floor
@@ -705,6 +763,9 @@ def generate_xray_plan_regions(
     remains the path for every facade/section render and every plan with
     no regions -- this exists purely to add region support without risking
     that existing, golden-tested path.
+
+    Returns `(img, u_min, u_max, v_min, v_max, cell_size)`, same as
+    generate_xray (`cell_size` = the effective one, see `fit_cell_size`).
     """
     if not regions:
         raise ValueError("generate_xray_plan_regions requires at least one region")
@@ -749,7 +810,7 @@ def generate_xray_plan_regions(
     w_max_f = np.concatenate(wmax_parts) if len(wmax_parts) > 1 else wmax_parts[0]
     del u_parts, v_parts, w_parts, wmin_parts, wmax_parts
 
-    u_min, u_max, v_min, v_max, n_cols, n_rows = _compute_grid_bounds(
+    u_min, u_max, v_min, v_max, n_cols, n_rows, cell_size = _compute_grid_bounds(
         u_f, v_f, cell_size, clip_percentile, padding_m
     )
 
@@ -765,7 +826,7 @@ def generate_xray_plan_regions(
     accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
 
     img = _tonemap_xray(accumulation, transparent, dark_background)
-    return img, u_min, u_max, v_min, v_max
+    return img, u_min, u_max, v_min, v_max, cell_size
 
 
 def render_top_view(
@@ -780,7 +841,7 @@ def render_top_view(
     n_hat  = np.array([0.0, 0.0, 1.0])
     z_min  = float(points[:, 2].min())
     z_max  = float(points[:, 2].max())
-    img, u_min, u_max, v_min, v_max = generate_xray(
+    img, u_min, u_max, v_min, v_max, _cell = generate_xray(
         points, origin, u_hat, v_hat, n_hat, cell_size, z_min, z_max, n_voxel_layers
     )
     return img, u_min, u_max, v_min, v_max
@@ -840,7 +901,7 @@ def generate_xray_streaming(
     transparent: bool = False,
     dark_background: bool = False,
     progress_cb=None,
-) -> tuple[Image.Image, float, float, float, float, np.ndarray | None]:
+) -> tuple[Image.Image, float, float, float, float, float, np.ndarray | None]:
     """Full-resolution streaming equivalent of `generate_xray`/
     `generate_xray_plan_regions`, for a cloud too large to hold resident in
     RAM. Reads `units` (see `cli._stream_units`) one at a time via
@@ -873,7 +934,8 @@ def generate_xray_streaming(
         `dark_background` match the in-memory path exactly (the preview's
         `_tonemap_streamed_voxels` is opaque/light-background only).
 
-    Returns `(img, u_min, u_max, v_min, v_max, cut_pixels)`. `cut_pixels`,
+    Returns `(img, u_min, u_max, v_min, v_max, cell_size, cut_pixels)`
+    (`cell_size` = the effective one, see `fit_cell_size`). `cut_pixels`,
     when `cut_half_width` was given, is a deduped array of row-flipped,
     image-space pixel ids ready for `_paint_cut_pixels` -- `None` otherwise.
 
@@ -923,7 +985,7 @@ def generate_xray_streaming(
             f"No points found in slab (w_min={w_min:.3f}, w_max={w_max:.3f}). "
             "Check slab_depth and section placement."
         )
-    u_min, u_max, v_min, v_max, n_cols, n_rows = _grid_bounds_from_hist(
+    u_min, u_max, v_min, v_max, n_cols, n_rows, cell_size = _grid_bounds_from_hist(
         u_hist, v_hist, u_min_exact, u_max_exact, v_min_exact, v_max_exact,
         total_n, cell_size, clip_percentile, padding_m,
     )
@@ -1012,7 +1074,7 @@ def generate_xray_streaming(
 
     if progress_cb:
         progress_cb(2 * n_units, 2 * n_units)
-    return img, u_min, u_max, v_min, v_max, cut_pixels
+    return img, u_min, u_max, v_min, v_max, cell_size, cut_pixels
 
 
 def _stream_reservoir_sample(u: np.ndarray, v: np.ndarray, cap: int) -> tuple[np.ndarray, np.ndarray]:
@@ -1098,7 +1160,7 @@ def _generate_xray_streaming(
     u_res = u_res_parts[0] if len(u_res_parts) == 1 else np.concatenate(u_res_parts)
     v_res = v_res_parts[0] if len(v_res_parts) == 1 else np.concatenate(v_res_parts)
     del u_res_parts, v_res_parts
-    u_min, u_max, v_min, v_max, n_cols, n_rows = _compute_grid_bounds(
+    u_min, u_max, v_min, v_max, n_cols, n_rows, cell_size = _compute_grid_bounds(
         u_res, v_res, cell_size, clip_percentile, padding_m
     )
     del u_res, v_res
@@ -1242,10 +1304,10 @@ def render_top_and_side_streaming(
     y_res = y_res_parts[0] if len(y_res_parts) == 1 else np.concatenate(y_res_parts)
     z_res = z_res_parts[0] if len(z_res_parts) == 1 else np.concatenate(z_res_parts)
     del x_res_parts, y_res_parts, z_res_parts
-    tu_min, tu_max, tv_min, tv_max, t_cols, t_rows = _compute_grid_bounds(
+    tu_min, tu_max, tv_min, tv_max, t_cols, t_rows, t_cell = _compute_grid_bounds(
         x_res, y_res, cell_size, clip_percentile, padding_m
     )
-    su_min, su_max, sv_min, sv_max, s_cols, s_rows = _compute_grid_bounds(
+    su_min, su_max, sv_min, sv_max, s_cols, s_rows, s_cell = _compute_grid_bounds(
         x_res, z_res, cell_size, clip_percentile, padding_m
     )
     del x_res, y_res, z_res
@@ -1275,7 +1337,7 @@ def render_top_and_side_streaming(
             xs = x_f[s:s + chunk]
 
             col, row = _project_to_pixels(
-                xs, y_f[s:s + chunk], tu_min, tv_min, cell_size, t_cols, t_rows,
+                xs, y_f[s:s + chunk], tu_min, tv_min, t_cell, t_cols, t_rows,
             )
             vox = row.astype(np.int64) * t_cols + col
             vox *= n_voxel_layers
@@ -1288,7 +1350,7 @@ def render_top_and_side_streaming(
             top_parts.append(np.unique(vox))
 
             col2, row2 = _project_to_pixels(
-                xs, z_f[s:s + chunk], su_min, sv_min, cell_size, s_cols, s_rows,
+                xs, z_f[s:s + chunk], su_min, sv_min, s_cell, s_cols, s_rows,
             )
             vox2 = row2.astype(np.int64) * s_cols + col2
             vox2 *= n_voxel_layers
@@ -1339,7 +1401,7 @@ def render_side_view(
     z_conn = _connected_range(points[:, 2])
     z_lo = min(float(np.quantile(points[:, 2], 0.0001)), z_conn[0])
     z_hi = max(float(np.quantile(points[:, 2], 0.9999)), z_conn[1])
-    img, u_min, u_max, v_min, v_max = generate_xray(
+    img, u_min, u_max, v_min, v_max, _cell = generate_xray(
         points, origin, u_hat, v_hat, n_hat, cell_size, y_min, y_max,
         n_voxel_layers, v_clip=(z_lo, z_hi),
     )
@@ -1604,7 +1666,7 @@ def generate_surface(
     if auto_cell:
         cell_size = _auto_cell_size(u_f, v_f, cell_size)
 
-    u_min, u_max, v_min, v_max, n_cols, n_rows = _compute_grid_bounds(
+    u_min, u_max, v_min, v_max, n_cols, n_rows, cell_size = _compute_grid_bounds(
         u_f, v_f, cell_size, clip_percentile, padding_m
     )
 
@@ -1823,7 +1885,7 @@ def generate_surface_streaming(
             total_n, u_max_exact - u_min_exact, v_max_exact - v_min_exact, cell_size,
         )
 
-    u_min, u_max, v_min, v_max, n_cols, n_rows = _grid_bounds_from_hist(
+    u_min, u_max, v_min, v_max, n_cols, n_rows, cell_size = _grid_bounds_from_hist(
         u_hist, v_hist, u_min_exact, u_max_exact, v_min_exact, v_max_exact,
         total_n, cell_size, clip_percentile, padding_m,
     )

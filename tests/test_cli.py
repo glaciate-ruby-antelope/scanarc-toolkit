@@ -1134,3 +1134,22 @@ def test_stream_progress_echo_throttles_to_percent_changes(capsys):
     assert lines[-1] == "    elem: streaming 100%"
 
 
+
+
+def test_warn_if_coarsened_only_for_grid_limit(capsys):
+    """[WARNING] only when the grid limit forced the coarser cell -- not for
+    a surface render's routine density-based auto_cell coarsening."""
+    from cloud2section.cli import _warn_if_coarsened
+    # Real report's EG plan extent: 5 mm doesn't fit, 6.5 mm does.
+    w, h = 30647 * 0.005, 21992 * 0.005
+    _warn_if_coarsened("EG", 0.005, 0.0065, w, h)
+    err = capsys.readouterr().err
+    assert "[WARNING] EG" in err and "auto-coarsened to 6.5 mm/px" in err
+    # Small extent coarsened by auto_cell only: silent.
+    _warn_if_coarsened("Nord", 0.005, 0.009, 20.0, 10.0)
+    assert capsys.readouterr().err == ""
+    # Huge sparse surface render density-coarsened to 100 mm: fits at the
+    # used cell; must warn (grid limit was hit at 5 mm) but never raise,
+    # even though 5 mm -> fit would exceed fit_cell_size's ceiling.
+    _warn_if_coarsened("site", 0.005, 0.10, 1200.0, 1200.0)
+    assert "[WARNING] site" in capsys.readouterr().err

@@ -76,7 +76,8 @@ one-shot snapshot artifact was redundant maintenance surface.
 A lossless alternative to lossy single-sidecar downsampling, shared by all
 three exporters, **opt-in** via `[project] tile_big_png = true` (default
 `false`, project-level only; GUI: Project settings > Settings tab "Create
-tiles for PNG").
+tiles for PNG"). The GUI offers to turn it on when a render first
+exceeds a budget -- see @gui-behavior.md's "Too big for CAD" prompt.
 
 Two independent CAD-compatibility ceilings apply to every rendered PNG:
 - `_CAD_DECODE_BUDGET = 96 MB` — decoded-byte allocation ceiling

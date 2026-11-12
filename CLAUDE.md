@@ -209,6 +209,15 @@ override) plus the project-level `transparent_background`/`dark_background`
 ink/paper booleans are documented in full, with constants and rationale, in
 @docs/xray-algorithm.md.
 
+`cell_size` GUI presets: 2/3/4/5/7/10 mm (`project.CELL_SIZE_OPTIONS_MM`).
+An element whose image would exceed the 400M-pixel grid guard at its
+`cell_size` (e.g. a whole street-scan floor plan at 5 mm) is **auto-
+coarsened** to the smallest 0.1 mm step that fits (`projection.
+fit_cell_size`) instead of being skipped, with a `[WARNING]` in the log and
+the effective value recorded in sections.json; only an absurd extent (needs
+> max(10x the cell, 50 mm) — almost always a coordinate-frame mixup) still
+fails with "Grid too large". See @docs/xray-algorithm.md.
+
 ## Plan regions
 
 A plan can carry one or more rectangular XY **regions**
@@ -280,7 +289,10 @@ visibility from the tree (Space key).
 `cloud2section export dxf|ifc|macro|images <toml>` — all are pure transforms
 of the existing `sections.json` (no cloud access). DXF/IFC emitters, CAD
 tiling (for oversized renders), and the `export images` raw-PNG dump are
-documented in @docs/exports.md. TechDraw print pages (opt-in per element via
+documented in @docs/exports.md. While tiling (`tile_big_png`) is off, the
+GUI detects renders too big for CAD after Process / before an export,
+explains the lossy-downsample problem, and asks whether to enable "Create
+tiles for PNG" (see @docs/gui-behavior.md). TechDraw print pages (opt-in per element via
 `page_template` + `include_layout`), the title-block SVG, georeference, and
 plan numbering are documented in @docs/print-pages.md.
 
@@ -372,7 +384,7 @@ the same three-part plan in parallel.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.62.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.63.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

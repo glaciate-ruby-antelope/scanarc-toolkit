@@ -132,11 +132,24 @@ for typing. Arrow keys on a blank field seed from the shown default.
 
 **Cell size / transparent PNG / dark background PNG / create tiles for
 PNG**: moved to Project settings > Settings tab (see @print-pages.md and
-@xray-algorithm.md). Cell size combo (`CELL_SIZE_OPTIONS_MM = (2,3,4,5)`)
+@xray-algorithm.md). Cell size combo (`CELL_SIZE_OPTIONS_MM = (2,3,4,5,7,10)`)
 displays the **closest** preset but does **not** sync that value back to
 `_pending` on refresh — the one exception among this dialog's fields, so
 opening the dialog never silently coerces a legacy/hand-edited non-preset
 value.
+
+**"Too big for CAD -- enable tiles?" prompt** (`MainWindow._maybe_offer_tiling`):
+while `tile_big_png` is off, after a successful foreground Process run and
+before every macro/DXF/IFC export (not `images`, which copies raw PNGs),
+the GUI checks the rendered images (`layout.images_needing_tiles` -- over a
+CAD budget AND bigger than one 5 m tile, i.e. exactly the ones that would
+otherwise get the lossy `_cadview` downsample, see @exports.md) and, if any,
+explains the problem and asks whether to enable "Create tiles for PNG".
+Yes sets it, saves the TOML (the export subprocess reads it from disk),
+ticks the Settings checkbox if that dialog is open, and -- after a Process
+run, whose macro was already written untiled -- re-exports the macro. No
+is remembered per (project, image) for the session, so only a newly
+oversized image asks again. Never asked from the silent background queue.
 
 **Re-linking a missing cloud**: red row; right-click → Re-link… (see
 "Clouds panel" below). `_ensure_clouds_present()` prompts before any

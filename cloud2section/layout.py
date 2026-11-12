@@ -438,7 +438,7 @@ def compute_layout(meta: dict) -> Layout:
 # fixed 5x5 m real-world tiles and returns one placement per tile — a
 # predictable, human-meaningful grid, not one sized to just clear the
 # budget — each comfortably under both budgets at any cell_size in the
-# GUI's normal 2-5 mm/px range. A tile that still exceeds a budget at the
+# GUI's normal 2-10 mm/px range. A tile that still exceeds a budget at the
 # fixed 5 m size (only reachable with an unusually fine manual cell_size,
 # e.g. sub-2mm in RGBA surface mode) is emitted anyway with a warning
 # rather than further subdivided — the grid size is fixed by design.
@@ -548,6 +548,33 @@ def _downsample_whole_tile(img: ImagePlacement, src: Path, size: tuple[int, int]
                      cx=img.cx, cy=img.cy, cz=img.cz,
                      xsize=img.xsize, ysize=img.ysize,
                      px_w=new_size[0], px_h=new_size[1])
+
+
+def images_needing_tiles(images: list[dict]) -> list[str]:
+    """Names of the `sections.json` image entries that are too big for CAD
+    (exceed a `_fits_cad_budget` budget) AND would actually be split by
+    `tile_big_png` -- i.e. the ones that, with tiling off, get the lossy
+    single `_cadview` downsample instead. An image already narrower than
+    one 5 m tile on both axes is left out: tiling can't help it (see
+    `compute_image_tiles`). Reads only each PNG's header (cheap); a missing/
+    unreadable file is skipped. Used by the GUI to offer turning tiling on."""
+    names: list[str] = []
+    for entry in images:
+        path = entry.get("filepath")
+        if not path:
+            continue
+        try:
+            with Image.open(path) as im:
+                size, mode = im.size, im.mode
+        except OSError:
+            continue
+        if _fits_cad_budget(size, mode):
+            continue
+        if (float(entry.get("xsize_mm", 0.0)) <= _CAD_TILE_SIZE_MM
+                and float(entry.get("ysize_mm", 0.0)) <= _CAD_TILE_SIZE_MM):
+            continue
+        names.append(str(entry.get("name", Path(path).stem)))
+    return names
 
 
 def compute_image_tiles(img: ImagePlacement, warnings: list[str],

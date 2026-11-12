@@ -12,6 +12,21 @@
 
 All numpy, no Python loop over points.
 
+**Grid-limit auto-coarsening** (`fit_cell_size`, called from
+`_finalize_grid_bounds` so every render path -- xray, plan regions,
+surface, streaming or not, and the previews -- shares it): if the image's
+margined extent at the requested `cell_size` exceeds `_MAX_GRID_CELLS`
+(400M px), the cell is coarsened to the smallest 0.1 mm step that fits
+instead of failing the element (real report: a 153 x 110 m street-scan
+floor plan at 5 mm used to be silently skipped -- it now renders at
+6.5 mm). Every full-resolution generator returns the effective
+`cell_size`, which the CLI records in sections.json and logs, with a
+`[WARNING]` (`cli._warn_if_coarsened`) only when the grid limit -- not
+surface mode's density `auto_cell` -- caused it. Past 10x the requested
+cell AND past 50 mm (the larger of the two) it still raises "Grid too large": an extent that big is
+almost always a coordinate-frame bug (see `cli._cloud_frame_mismatch`)
+and must fail loudly.
+
 ## projection.py — generate_surface()
 
 Depth-buffer render — outermost surface only, not the interior.

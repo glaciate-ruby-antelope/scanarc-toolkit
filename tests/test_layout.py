@@ -533,3 +533,24 @@ def test_compute_image_tiles_stable_under_growing_render(tmp_path, monkeypatch):
     assert tb.cy == pytest.approx(ta.cy, abs=1e-6)
     assert tb.xsize == pytest.approx(ta.xsize, abs=1e-6)
     assert tb.ysize == pytest.approx(ta.ysize, abs=1e-6)
+
+
+def test_images_needing_tiles(tmp_path, monkeypatch):
+    """Only images over a CAD budget AND bigger than one 5 m tile are
+    offered tiling; missing files are skipped."""
+    import cloud2section.layout as layout_mod
+    from cloud2section.layout import images_needing_tiles
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 50 * 50)
+    big = tmp_path / "big.png"
+    Image.new("L", (100, 100)).save(big)
+    small = tmp_path / "small.png"
+    Image.new("L", (40, 40)).save(small)
+    images = [
+        {"name": "EG", "filepath": str(big), "xsize_mm": 20000, "ysize_mm": 20000},
+        {"name": "tiny_but_fine_cell", "filepath": str(big),
+         "xsize_mm": 4000, "ysize_mm": 4000},     # < one tile: tiling can't help
+        {"name": "ok", "filepath": str(small), "xsize_mm": 20000, "ysize_mm": 20000},
+        {"name": "gone", "filepath": str(tmp_path / "nope.png"),
+         "xsize_mm": 20000, "ysize_mm": 20000},
+    ]
+    assert images_needing_tiles(images) == ["EG"]

@@ -30,6 +30,7 @@ from .project import (
 from .projection import (
     generate_xray, generate_surface, generate_xray_plan_regions, overlay_section_cut,
     generate_xray_streaming, generate_surface_streaming, _paint_cut_pixels,
+    _MAX_GRID_CELLS,
 )
 
 
@@ -845,6 +846,34 @@ def _resolve_job_clouds(
     return [cd for cd in proj_clouds if cd.name in names]
 
 
+def _warn_if_coarsened(name: str, requested: float, used: float,
+                       width_m: float, height_m: float) -> None:
+    """Print a visible [WARNING] when this render's grid hit
+    projection._MAX_GRID_CELLS at the requested cell size and was
+    auto-coarsened (see projection.fit_cell_size). Re-derives the condition
+    from the final (margined) extent the image was rendered at, so a
+    surface render coarsened only by its density-based `auto_cell` -- an
+    expected, silent adjustment -- never triggers it."""
+    # Test the limit directly -- NOT via fit_cell_size, which raises past
+    # its ceiling: a sparse surface render density-coarsened to e.g. 100 mm
+    # over a huge extent would otherwise raise here, after img.save(),
+    # dropping an already-successful element from sections.json.
+    if used <= requested:
+        return
+    n_cols = max(1, int(np.ceil(width_m / requested)))
+    n_rows = max(1, int(np.ceil(height_m / requested)))
+    if n_cols * n_rows <= _MAX_GRID_CELLS:
+        return
+    click.echo(
+        f"    [WARNING] {name}: {width_m:.1f} x {height_m:.1f} m at "
+        f"{requested * 1000:.1f} mm/px exceeds the "
+        f"{_MAX_GRID_CELLS // 1_000_000}M-pixel limit -- auto-coarsened to "
+        f"{used * 1000:.1f} mm/px. Choose a coarser cell size (e.g. 7 or "
+        "10 mm) to silence this.",
+        err=True,
+    )
+
+
 def _job_can_stream(render_mode: str, cloud_defs: list[CloudDef]) -> bool:
     """Whether a job is even eligible for the streaming render path --
     xray or surface mode (both have a streaming implementation --
@@ -1233,6 +1262,7 @@ def _process_vertical(
     origin, u_hat, v_hat, n_hat, _length = define_vertical_plane(
         points_xy[0], points_xy[1]
     )
+    requested_cell = cell_size
 
     if stream_clouds is not None:
         assert render_mode in ("xray", "surface"), \
@@ -1268,7 +1298,8 @@ def _process_vertical(
                     )
             else:
                 units = _stream_units([cd.path for cd in stream_clouds])
-                img, u_min_m, u_max_m, v_min_m, v_max_m, cut_pixels = generate_xray_streaming(
+                img, u_min_m, u_max_m, v_min_m, v_max_m, cell_size, cut_pixels = \
+                    generate_xray_streaming(
                     reader.load_xyz, units, origin, u_hat, v_hat, n_hat,
                     cell_size=cell_size,
                     w_min=w_min,
@@ -1310,7 +1341,7 @@ def _process_vertical(
                 dark_background=dark_background,
             )
         else:
-            img, u_min_m, u_max_m, v_min_m, v_max_m = generate_xray(
+            img, u_min_m, u_max_m, v_min_m, v_max_m, cell_size = generate_xray(
                 cloud,
                 origin, u_hat, v_hat, n_hat,
                 cell_size=cell_size,
@@ -1335,6 +1366,7 @@ def _process_vertical(
 
     width_m  = u_max_m - u_min_m
     height_m = v_max_m - v_min_m
+    _warn_if_coarsened(name, requested_cell, cell_size, width_m, height_m)
 
     cx = origin[0] + (u_min_m + width_m / 2) * u_hat[0]
     cy = origin[1] + (u_min_m + width_m / 2) * u_hat[1]
@@ -1408,6 +1440,7 @@ def _process_plan(
 
     Returns metadata dict for sections.json.
     """
+    requested_cell = cell_size
     origin = np.zeros(3)
     u_hat  = np.array([1.0, 0.0, 0.0])   # world X (Easting)
     v_hat  = np.array([0.0, 1.0, 0.0])   # world Y (Northing)
@@ -1462,7 +1495,8 @@ def _process_plan(
                     for r in plan.regions
                 ] if plan.regions else None
                 units = _stream_units([cd.path for cd in stream_clouds])
-                img, u_min, u_max, v_min, v_max, _cut_pixels = generate_xray_streaming(
+                img, u_min, u_max, v_min, v_max, cell_size, _cut_pixels = \
+                    generate_xray_streaming(
                     reader.load_xyz, units, origin, u_hat, v_hat, n_hat,
                     cell_size=cell_size,
                     w_min=plan.z_bottom,
@@ -1508,7 +1542,7 @@ def _process_plan(
             dark_background=dark_background,
         )
     elif plan.regions:
-        img, u_min, u_max, v_min, v_max = generate_xray_plan_regions(
+        img, u_min, u_max, v_min, v_max, cell_size = generate_xray_plan_regions(
             cloud,
             z_bottom=plan.z_bottom,
             z_top=plan.z_top,
@@ -1527,7 +1561,7 @@ def _process_plan(
             dark_background=dark_background,
         )
     else:
-        img, u_min, u_max, v_min, v_max = generate_xray(
+        img, u_min, u_max, v_min, v_max, cell_size = generate_xray(
             cloud,
             origin, u_hat, v_hat, n_hat,
             cell_size=cell_size,
@@ -1544,6 +1578,7 @@ def _process_plan(
 
     width_m  = u_max - u_min
     height_m = v_max - v_min
+    _warn_if_coarsened(plan.name, requested_cell, cell_size, width_m, height_m)
     cx = (u_min + u_max) / 2
     cy = (v_min + v_max) / 2
     cz = plan.z_bottom  # plan sits at its floor elevation

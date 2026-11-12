@@ -151,7 +151,7 @@ def bundled_template_path(paper_size: str = PAPER_SIZE_OPTIONS[0]) -> Path:
 # just the convenience choices offered in the Clouds panel; a hand-edited or
 # legacy value that isn't one of these still loads and renders normally, the
 # GUI just shows the closest preset for it (see gui.py's cell-size combo).
-CELL_SIZE_OPTIONS_MM = (2, 3, 4, 5)
+CELL_SIZE_OPTIONS_MM = (2, 3, 4, 5, 7, 10)
 
 
 @dataclass

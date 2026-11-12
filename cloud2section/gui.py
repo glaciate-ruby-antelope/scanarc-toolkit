@@ -45,6 +45,7 @@ from .project import (
     BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, OWNER_LABEL_OPTIONS, PAPER_SIZE_OPTIONS,
     PLAN_TYPES, SCALE_OPTIONS, compute_drawing_numbers_from_lists,
 )
+from .layout import images_needing_tiles
 from .projection import _DEFAULT_SURFACE_POINT_SIZE
 from .theme import ThemeManager
 
@@ -2737,6 +2738,10 @@ class MainWindow(QMainWindow):
         # Export kind waiting for a foreground render to finish (chained from
         # _on_proc_done when the user accepted the "render first" prompt).
         self._pending_export: Optional[str] = None
+        # (toml path, image name) pairs the user already said "No" to in the
+        # "too big for CAD -- enable tiles?" prompt (_maybe_offer_tiling), so
+        # it doesn't nag on every export; a NEW oversized image asks again.
+        self._tiling_declined: set[tuple[str, str]] = set()
         # Background render queue (see the "background render queue" section):
         # names whose PNG is out of date / being rendered / failed-and-held,
         # plus the queue's own proc handle and debounce timer (a few seconds
@@ -5069,6 +5074,10 @@ class MainWindow(QMainWindow):
         pending, self._pending_export = self._pending_export, None
         if pending is not None and code == 0:
             self._run_export(pending, precheck_done=True)
+        elif code == 0 and self._maybe_offer_tiling():
+            # This run already wrote the .FCMacro without tiles -- rewrite
+            # it now that tiling is on (pure sections.json transform, fast).
+            self._run_export("macro", precheck_done=True)
         # Resume the background queue for anything still dirty.
         if self._bg_dirty:
             self._bg_maybe_start()
@@ -5405,6 +5414,66 @@ class MainWindow(QMainWindow):
         self._run_generate(extra)
         return False
 
+    def _maybe_offer_tiling(self) -> bool:
+        """If any rendered image is too big for CAD while "Create tiles for
+        PNG" (`tile_big_png`) is off, explain the problem and ask whether to
+        turn tiling on. Without it those images are exported as one LOSSY
+        downsampled `_cadview` copy (see layout.py's module note); with it
+        they're split into lossless 5x5 m tiles.
+
+        On Yes: sets `tile_big_png`, saves the TOML (the export subprocess
+        reads it from disk) and returns True. Returns False when nothing is
+        oversized, tiling is already on, or the user declines -- a decline is
+        remembered per image (`_tiling_declined`), so only a newly oversized
+        image asks again."""
+        proj = self._state.get("project", {})
+        if proj.get("tile_big_png") or self._toml_path is None:
+            return False
+        out_dir = self._output_dir()
+        meta_path = out_dir / "sections.json" if out_dir else None
+        if meta_path is None or not meta_path.is_file():
+            return False
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                images = json.load(f).get("images", [])
+        except (OSError, json.JSONDecodeError):
+            return False
+        key = str(self._toml_path)
+        big = [n for n in images_needing_tiles(images)
+               if (key, n) not in self._tiling_declined]
+        if not big:
+            return False
+        listed = "\n".join(f"  • {n}" for n in big[:8])
+        if len(big) > 8:
+            listed += f"\n  … and {len(big) - 8} more"
+        r = QMessageBox.question(
+            self, "Images too big for CAD",
+            f"{len(big)} rendered image(s) are too large for FreeCAD and most "
+            f"CAD programs to display reliably:\n\n{listed}\n\n"
+            "With \"Create tiles for PNG\" off, each is exported as one "
+            "downsampled copy, which loses detail. With it on, they are "
+            "split into lossless 5 x 5 m tiles instead.\n\n"
+            "Enable \"Create tiles for PNG\" for this project? (You can "
+            "change it later in Project settings > Settings.)",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if r != QMessageBox.StandardButton.Yes:
+            self._tiling_declined.update((key, n) for n in big)
+            return False
+        proj = self._state.setdefault("project", {})
+        proj["tile_big_png"] = True
+        self._mark_dirty()
+        self._save()
+        # An open Project settings dialog would otherwise re-save its stale
+        # unchecked box over this on its own Save; setChecked also stages it
+        # in the dialog's _pending, without discarding any other edit there.
+        self._settings_dlg._tile_big_png_cb.setChecked(True)
+        self._status.showMessage(
+            "\"Create tiles for PNG\" enabled -- oversized images will be "
+            "exported as lossless 5 x 5 m tiles.", 6000)
+        return True
+
     def _run_export(self, kind: str, precheck_done: bool = False):
         if self._export_proc and \
                 self._export_proc.state() != QProcess.ProcessState.NotRunning:
@@ -5415,6 +5484,10 @@ class MainWindow(QMainWindow):
             return
         if self._toml_path is None:
             return
+
+        # Raw PNG dump copies the originals as-is -- tiling never applies.
+        if kind != "images":
+            self._maybe_offer_tiling()
 
         label, suffix = self._EXPORT_KINDS[kind]
         proj_name = (self._state.get("project", {}).get("name")

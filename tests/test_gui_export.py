@@ -297,3 +297,61 @@ def test_cancel_export_disconnects_before_killing(win, monkeypatch):
         # anyway?" confirmation dialog, which hangs forever under offscreen
         # with no user to click it (see test_gui_cancel.py's equivalent note).
         win._export_proc = None
+
+
+# ── "too big for CAD -- enable tiles?" prompt (_maybe_offer_tiling) ──────────
+
+def _ask(monkeypatch, answer):
+    asked = []
+
+    def q(*a, **k):
+        asked.append(a)
+        return answer
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(q))
+    return asked
+
+
+def test_offer_tiling_yes_enables_and_saves(win, monkeypatch):
+    _write_sections_json(win, ["nord", "EG"])
+    monkeypatch.setattr(gui, "images_needing_tiles", lambda imgs: ["EG"])
+    asked = _ask(monkeypatch, QMessageBox.StandardButton.Yes)
+    assert win._maybe_offer_tiling() is True
+    assert len(asked) == 1 and "EG" in asked[0][2]
+    assert win._state["project"]["tile_big_png"] is True
+    assert "tile_big_png = true" in win._toml_path.read_text(encoding="utf-8")
+    assert win._settings_dlg._tile_big_png_cb.isChecked()
+    # Already on: never asks again.
+    assert win._maybe_offer_tiling() is False
+    assert len(asked) == 1
+
+
+def test_offer_tiling_no_is_remembered_until_new_image(win, monkeypatch):
+    _write_sections_json(win, ["nord", "EG"])
+    big = ["EG"]
+    monkeypatch.setattr(gui, "images_needing_tiles", lambda imgs: list(big))
+    asked = _ask(monkeypatch, QMessageBox.StandardButton.No)
+    assert win._maybe_offer_tiling() is False
+    assert not win._state["project"].get("tile_big_png")
+    assert win._maybe_offer_tiling() is False
+    assert len(asked) == 1                      # declined once, not nagged
+    big.append("nord")                          # a newly oversized image
+    win._maybe_offer_tiling()
+    assert len(asked) == 2 and "nord" in asked[1][2] and "EG" not in asked[1][2]
+
+
+def test_offer_tiling_silent_when_nothing_oversized(win, monkeypatch):
+    _write_sections_json(win, ["nord", "EG"])
+
+    def boom(*a, **k):
+        raise AssertionError("must not prompt")
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(boom))
+    assert win._maybe_offer_tiling() is False   # real fixture PNGs are tiny
+
+
+def test_export_offers_tiling_before_running(win, record_proc, monkeypatch):
+    _write_sections_json(win, ["nord", "EG"])
+    monkeypatch.setattr(gui, "images_needing_tiles", lambda imgs: ["EG"])
+    _ask(monkeypatch, QMessageBox.StandardButton.Yes)
+    win._run_export("macro")
+    assert len(record_proc) == 1
+    assert "tile_big_png = true" in win._toml_path.read_text(encoding="utf-8")

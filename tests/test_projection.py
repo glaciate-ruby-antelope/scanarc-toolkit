@@ -26,7 +26,7 @@ def _plane():
 
 def test_xray_renders_wall():
     origin, u_hat, v_hat, n_hat, _ = _plane()
-    img, u_min, u_max, v_min, v_max = generate_xray(
+    img, u_min, u_max, v_min, v_max, _cell = generate_xray(
         _wall_cloud(), origin, u_hat, v_hat, n_hat,
         cell_size=0.05, w_min=-1.0, w_max=1.0,
     )
@@ -312,7 +312,7 @@ def test_dilate_points_uses_disk_above_circle_threshold():
 def test_overlay_section_cut_marks_plane_points():
     origin, u_hat, v_hat, n_hat, _ = _plane()
     cloud = _wall_cloud()
-    img, u_min, _, v_min, _ = generate_xray(
+    img, u_min, _, v_min, _, _ = generate_xray(
         cloud, origin, u_hat, v_hat, n_hat,
         cell_size=0.05, w_min=-1.0, w_max=1.0,
     )
@@ -328,7 +328,7 @@ def test_overlay_section_cut_stays_opaque_on_transparent_image():
     overlay that only nudges alpha up would be an easy-to-miss regression."""
     origin, u_hat, v_hat, n_hat, _ = _plane()
     cloud = _wall_cloud()
-    img, u_min, _, v_min, _ = generate_xray(
+    img, u_min, _, v_min, _, _ = generate_xray(
         cloud, origin, u_hat, v_hat, n_hat,
         cell_size=0.05, w_min=-1.0, w_max=1.0, transparent=True,
     )
@@ -350,7 +350,7 @@ def test_overlay_section_cut_uses_white_ink_on_dark_background():
     transparent render's own ink is no longer always white."""
     origin, u_hat, v_hat, n_hat, _ = _plane()
     cloud = _wall_cloud()
-    img, u_min, _, v_min, _ = generate_xray(
+    img, u_min, _, v_min, _, _ = generate_xray(
         cloud, origin, u_hat, v_hat, n_hat,
         cell_size=0.05, w_min=-1.0, w_max=1.0,
         transparent=True, dark_background=True,
@@ -409,7 +409,7 @@ def test_xray_bounds_include_sparse_connected_chimney():
     tiny point count treated as outliers); the union with the gap-connected
     extent must keep it."""
     origin, u_hat, v_hat, n_hat, _ = _plane()
-    img, u_min, u_max, v_min, v_max = generate_xray(
+    img, u_min, u_max, v_min, v_max, _cell = generate_xray(
         _chimney_cloud(), origin, u_hat, v_hat, n_hat,
         cell_size=0.05, w_min=-1.0, w_max=1.0,
     )
@@ -609,7 +609,7 @@ def test_plan_regions_extends_bounds_to_cover_the_region():
     """Room B's points only exist in z=[3,4] -- without its region they'd
     all be excluded, and the computed image bounds would only cover room A
     (x up to ~5, not the full 0-10)."""
-    img, u_min, u_max, v_min, v_max = generate_xray_plan_regions(
+    img, u_min, u_max, v_min, v_max, _cell = generate_xray_plan_regions(
         _two_room_cloud(), z_bottom=0.0, z_top=3.0,
         regions=[(5.0, 0.0, 10.0, 10.0, 0.0, 3.0, 4.0)],
         cell_size=0.1, n_voxel_layers=32,
@@ -622,7 +622,7 @@ def test_plan_regions_without_matching_region_excludes_that_area():
     """Baseline sanity check: the SAME cloud without a region for room B
     never sees its points (all outside the global z range), so the
     computed bounds stop well short of the full width."""
-    img, u_min, u_max, v_min, v_max = generate_xray_plan_regions(
+    img, u_min, u_max, v_min, v_max, _cell = generate_xray_plan_regions(
         _two_room_cloud(), z_bottom=0.0, z_top=3.0,
         # A region that does NOT extend room B's range -- its points still
         # fail the (now-redundant) z-test, same outcome as no region at all.
@@ -793,7 +793,7 @@ def test_generate_xray_streaming_matches_in_memory_with_cut_overlay():
     w_min, w_max = -0.05, 2.0
     cut_half_width, cut_point_size = 0.05, 3
 
-    img_mem, u_min, u_max, v_min, v_max = generate_xray(
+    img_mem, u_min, u_max, v_min, v_max, _cell = generate_xray(
         cloud, origin, u_hat, v_hat, n_hat,
         cell_size=0.05, w_min=w_min, w_max=w_max, clip_percentile=0.0,
     )
@@ -802,7 +802,7 @@ def test_generate_xray_streaming_matches_in_memory_with_cut_overlay():
         cut_half_width=cut_half_width, point_size=cut_point_size,
     )
 
-    img_s, su_min, su_max, sv_min, sv_max, cut_pixels = generate_xray_streaming(
+    img_s, su_min, su_max, sv_min, sv_max, _cell_s, cut_pixels = generate_xray_streaming(
         lambda i: parts[i], list(range(6)), origin, u_hat, v_hat, n_hat,
         cell_size=0.05, w_min=w_min, w_max=w_max, clip_percentile=0.0,
         cut_half_width=cut_half_width,
@@ -828,10 +828,10 @@ def test_streaming_bounds_include_sparse_connected_chimney():
     cloud = _chimney_cloud()
     parts = np.array_split(cloud, 5)
 
-    _img_mem, u_min_mem, u_max_mem, v_min_mem, v_max_mem = generate_xray(
+    _img_mem, u_min_mem, u_max_mem, v_min_mem, v_max_mem, _c = generate_xray(
         cloud, origin, u_hat, v_hat, n_hat, cell_size=0.05, w_min=-1.0, w_max=1.0,
     )
-    _img_s, u_min_s, u_max_s, v_min_s, v_max_s, _cut = generate_xray_streaming(
+    _img_s, u_min_s, u_max_s, v_min_s, v_max_s, _cs, _cut = generate_xray_streaming(
         lambda i: parts[i], list(range(5)), origin, u_hat, v_hat, n_hat,
         cell_size=0.05, w_min=-1.0, w_max=1.0,
     )
@@ -1065,3 +1065,61 @@ def test_generate_surface_streaming_requires_contiguous_groups():
             cell_size=0.05, w_min=-1.0, w_max=1.0,
             point_size_overrides={0: 5, 1: 3},
         )
+
+
+# ── Grid-limit auto-coarsening (projection.fit_cell_size) ────────────────────
+# Real report: a 128 x 92 m floor plan (street scan) at 5 mm hit the
+# 400M-cell guard and was silently skipped. It now renders at the smallest
+# coarser cell that fits, unless that would be absurdly coarse (frame bug).
+
+def test_fit_cell_size_unchanged_when_grid_fits():
+    from cloud2section.projection import fit_cell_size
+    assert fit_cell_size(10.0, 3.0, 0.005) == 0.005
+
+
+def test_fit_cell_size_coarsens_real_plan_extent():
+    from cloud2section.projection import _MAX_GRID_CELLS, fit_cell_size
+    w, h = 30647 * 0.005, 21992 * 0.005    # the reported EG plan's grid
+    c = fit_cell_size(w, h, 0.005)
+    assert 0.005 < c <= 0.0070
+    assert round(c / 0.0001, 6) == round(c / 0.0001)    # clean 0.1 mm step
+    assert np.ceil(w / c) * np.ceil(h / c) <= _MAX_GRID_CELLS
+
+
+def test_fit_cell_size_still_raises_for_frame_mixup_extent():
+    from cloud2section.projection import fit_cell_size
+    # LV95-vs-local mixup: an extent in the millions of metres
+    with pytest.raises(ValueError, match="Grid too large"):
+        fit_cell_size(2_700_000.0, 1_200_000.0, 0.005)
+
+
+def test_generate_xray_auto_coarsens_and_returns_effective_cell(monkeypatch):
+    import cloud2section.projection as proj
+    monkeypatch.setattr(proj, "_MAX_GRID_CELLS", 20_000)
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    img, u_min, u_max, v_min, v_max, cell = generate_xray(
+        _wall_cloud(), origin, u_hat, v_hat, n_hat,
+        cell_size=0.02, w_min=-0.5, w_max=0.5,
+    )
+    assert cell > 0.02
+    assert img.width * img.height <= 20_000
+    assert img.width == int(np.ceil((u_max - u_min) / cell))
+    assert img.height == int(np.ceil((v_max - v_min) / cell))
+
+
+def test_streaming_matches_in_memory_when_coarsened(monkeypatch):
+    import cloud2section.projection as proj
+    monkeypatch.setattr(proj, "_MAX_GRID_CELLS", 20_000)
+    origin, u_hat, v_hat, n_hat, _ = _plane()
+    cloud = _wall_cloud()
+    parts = np.array_split(cloud, 3)
+    img_mem, *rest_mem = generate_xray(
+        cloud, origin, u_hat, v_hat, n_hat,
+        cell_size=0.02, w_min=-0.5, w_max=0.5, clip_percentile=0.0,
+    )
+    img_s, *rest_s, _cut = generate_xray_streaming(
+        lambda i: parts[i], list(range(3)), origin, u_hat, v_hat, n_hat,
+        cell_size=0.02, w_min=-0.5, w_max=0.5, clip_percentile=0.0,
+    )
+    assert rest_mem[-1] == rest_s[-1] > 0.02
+    assert img_mem.size == img_s.size
