@@ -19,14 +19,31 @@ Full algorithm/rasterizer detail: @docs/xray-algorithm.md.
 
 ## Environment
 
-- **Python**: 3.14 in `.venv/`
-- **Activate**: `source .venv/bin/activate`
-- **Run CLI**: `.venv/bin/python -m cloud2section` (the `.venv/bin/*` console
-  scripts have stale shebangs from before the repo folder was moved — always go
-  through `.venv/bin/python -m …`)
-- **Install/update**: `.venv/bin/python -m pip install -e .`
-- **Run tests**: `.venv/bin/python -m pytest tests/`
+- **Python**: 3.14 in `.venv/`, built on a **uv-managed standalone
+  CPython** (`~/.local/share/uv/python/cpython-3.14-*/`), deliberately NOT
+  the system Python: a Fedora release upgrade replaces `/usr/bin/python3.X`
+  and silently breaks any venv built on it (happened on the Fedora 45
+  upgrade, 3.14 -> 3.15), and `pye57` has no wheel for the newest Python
+  for a while after each release (it would need `gcc-c++` to compile).
+- **Rebuild the venv** (if it ever breaks, or on a new machine — `uv` is
+  installed inside the venv itself, so bootstrap it with any Python first):
+  ```bash
+  python3 -m venv /tmp/boot && /tmp/boot/bin/pip install uv
+  /tmp/boot/bin/uv python install 3.14
+  rm -rf .venv && ~/.local/share/uv/python/cpython-3.14-*/bin/python3.14 -m venv .venv
+  .venv/bin/python -m pip install -e ".[gui,dev]"
+  ```
+- **Run the GUI from source** (no Flatpak build needed — seconds instead of
+  minutes): `.venv/bin/python -m cloud2section.gui`
+- **Run CLI**: `.venv/bin/python -m cloud2section`
+- **Install/update deps**: `.venv/bin/python -m pip install -e ".[gui,dev]"`
+  (editable: code edits are live, re-run only when dependencies change)
+- **Run tests**: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/`
+  (full suite ~7 s; run it before every Flatpak build / commit)
 - **Platform**: Fedora Linux
+- The day-to-day install the user actually runs is the **Flatpak**
+  (`bash packaging/flatpak/build-flatpak.sh`, see Packaging) — the venv is
+  for tests and quick from-source runs.
 
 ## Repository layout
 
@@ -175,6 +192,8 @@ points = [[x1, y1], [x2, y2]]      # XY only; pick left-to-right facing facade
 # clouds = ["lidar"]   # optional: render this facade from a subset of clouds
 # include_layout = true   # optional: give this facade a numbered TechDraw print page
 # drawing_number = 210    # optional: override the auto-assigned drawing number
+# building = "Haus A"     # optional: title-block "Building" field on this element's
+                          # print page (facades/sections/plans); absent/"" = blank
 
 [[sections]]
 name       = "schnitt_AA"
@@ -278,6 +297,11 @@ datum-cross merging, standard `Draft::Layer` set, bundled utility macros
 `ScanArcSurfaceToSpace`), per-machine path remap:
 @docs/freecad-macro.md.
 
+Element names must be unique across facades, sections and plans (they
+share PNG filenames and FreeCAD object names — compared alphanumerics-only,
+so "EG 1" = "EG_1"); the GUI warns/refuses and `run` prints a `[WARNING]`
+on a duplicate (see @docs/gui-behavior.md#duplicate-element-names).
+
 **Workflow**: run the macro → work in Top view (numpad 2) → double-click an
 element's Level in the tree to activate it (draws file into it
 automatically) → double-click the document root when done. The
@@ -348,6 +372,8 @@ chunked-projection internals: @docs/concurrency-memory.md.
 
 Distribution is via **Flatpak** (`packaging/flatpak/`), App ID
 `com.scanarc.Cloud2Section`, built against `org.freedesktop.Platform//24.08`
+(end-of-life upstream since late 2026 — move to `25.08` in the manifest +
+`RUNTIME_VERSION` in the script, then do one full test build)
 via `build-flatpak.sh` (also syncs AppStream release metadata — see
 @docs/packaging.md). For local dev use an editable venv install
 (`pip install -e ".[gui]"`).
@@ -384,7 +410,7 @@ the same three-part plan in parallel.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.63.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.64.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

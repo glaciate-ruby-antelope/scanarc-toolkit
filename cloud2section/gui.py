@@ -43,7 +43,7 @@ from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform, preview_light
 from .geometry import rotated_rect_aabb
 from .project import (
     BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, OWNER_LABEL_OPTIONS, PAPER_SIZE_OPTIONS,
-    PLAN_TYPES, SCALE_OPTIONS, compute_drawing_numbers_from_lists,
+    PLAN_TYPES, SCALE_OPTIONS, compute_drawing_numbers_from_lists, name_key,
 )
 from .layout import images_needing_tiles
 from .projection import _DEFAULT_SURFACE_POINT_SIZE
@@ -399,6 +399,8 @@ def _write_toml(state: dict, path: Path) -> None:
             lines.append("include_layout = true")
         if plan.get("drawing_number") is not None:
             lines.append(f"drawing_number = {int(plan['drawing_number'])}")
+        if plan.get("building"):
+            lines.append(f"building       = {repr(plan['building'])}")
         lines += _clouds_line(plan.get("clouds"))
         lines += _cloud_point_sizes_line(plan.get("cloud_point_sizes"))
         lines.append("")
@@ -450,6 +452,8 @@ def _sec_lines(sec: dict, table: str) -> list[str]:
         lines.append("include_layout = true")
     if sec.get("drawing_number") is not None:
         lines.append(f"drawing_number = {int(sec['drawing_number'])}")
+    if sec.get("building"):
+        lines.append(f"building       = {repr(sec['building'])}")
     lines += _clouds_line(sec.get("clouds"))
     lines += _cloud_point_sizes_line(sec.get("cloud_point_sizes"))
     lines.append("")
@@ -491,6 +495,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "cloud_point_sizes": _cloud_point_sizes(s),
             "include_layout": bool(s.get("include_layout", False)),
             "drawing_number": (int(s["drawing_number"]) if "drawing_number" in s else None),
+            "building":       str(s.get("building", "")),
         }
 
     def _regions(p: dict) -> list:
@@ -518,6 +523,7 @@ def _load_state_from_toml(path: Path) -> dict:
             "cloud_point_sizes": _cloud_point_sizes(p),
             "include_layout": bool(p.get("include_layout", False)),
             "drawing_number": (int(p["drawing_number"]) if "drawing_number" in p else None),
+            "building":       str(p.get("building", "")),
             "regions":        _regions(p),
         }
 
@@ -1232,6 +1238,12 @@ class ProjectSettingsDialog(QDialog):
             ("project_town",   "Project town:"),
         ):
             _text_field(project_form, key, label)
+        # v0.64.0: the print page's Building field is per element now
+        # (Parameters panel); this one only names the FreeCAD BIM Building.
+        self._fields["building_name"].setToolTip(
+            "Name stored on the FreeCAD BIM Building object (TOML: building_name).\n"
+            "Not printed on layout pages -- the title block's Building field is\n"
+            "set per facade/section/plan in the Parameters panel (\"Building:\").")
 
         # Owner: the client's name + address (may differ from the project's).
         owner_form = _tab("Owner")
@@ -1633,11 +1645,55 @@ class _PropsBase(QWidget):
         super().__init__(parent)
         self._row_labels: list[QLabel] = []
 
+    # Emitted when the user finishes editing the Name field (Enter / focus
+    # out) -- MainWindow checks it for a duplicate then, not per keystroke.
+    name_committed = pyqtSignal()
+    # Building is print-page annotation only: its own signal (not `changed`)
+    # so MainWindow can store it without enqueuing a re-render.
+    building_changed = pyqtSignal()
+
     def _mk_label(self, text: str) -> QLabel:
         lbl = QLabel(text)
         lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._row_labels.append(lbl)
         return lbl
+
+    def _add_building_name_rows(self, form: QFormLayout):
+        """Building + Name rows (Building above Name, matching the title
+        block) plus the hidden inline duplicate-name warning under Name."""
+        self.building_edit = _std_field(QLineEdit())
+        self.building_edit.setPlaceholderText("(blank on print page)")
+        self.building_edit.setToolTip(
+            "Printed in the title block's \"Building\" field on this element's\n"
+            "layout page (TOML: building). Leave empty to print nothing there.")
+        form.addRow(self._mk_label("Building:"), self.building_edit)
+        self.name_edit = _std_field(QLineEdit())
+        form.addRow(self._mk_label("Name:"), self.name_edit)
+        self.name_warn = QLabel()
+        self.name_warn.setWordWrap(True)
+        self.name_warn.setStyleSheet("color: #d32f2f;")
+        self.name_warn.hide()
+        form.addRow(self.name_warn)
+        self.building_edit.textChanged.connect(self.building_changed)
+        self.name_edit.textChanged.connect(self.changed)
+        self.name_edit.editingFinished.connect(self.name_committed)
+
+    def _load_building_name(self, d: dict):
+        for w, key in ((self.name_edit, "name"), (self.building_edit, "building")):
+            w.blockSignals(True)
+            w.setText(d.get(key, "") or "")
+            w.blockSignals(False)
+
+    def set_name_conflict(self, others: "list[str]"):
+        """Show/hide the inline duplicate warning; `others` = descriptions of
+        the elements this name collides with (empty = no conflict)."""
+        if others:
+            self.name_warn.setText(
+                "⚠ Name already used by " + ", ".join(others)
+                + " — only one of them will be rendered/imported.")
+            self.name_warn.show()
+        else:
+            self.name_warn.hide()
 
 
 def _finalize_labels_shared(widgets: "list[_PropsBase]"):
@@ -1844,8 +1900,7 @@ class FacadePropsWidget(_PropsBase):
         layout.setContentsMargins(4, 4, 4, 4)
 
         form = _make_form()
-        self.name_edit = _std_field(QLineEdit())
-        form.addRow(self._mk_label("Name:"), self.name_edit)
+        self._add_building_name_rows(form)
 
         for attr, prefix in (("p1_x","X"), ("p1_y","Y"), ("p2_x","X"), ("p2_y","Y")):
             w = QDoubleSpinBox(); w.setRange(-99999, 99999)
@@ -1921,7 +1976,6 @@ class FacadePropsWidget(_PropsBase):
         layout.addWidget(grp)
         layout.addWidget(self.cloud_row)
 
-        self.name_edit.textChanged.connect(self.changed)
         for w in (self.p1_x, self.p1_y, self.p2_x, self.p2_y,
                   self.w_front_spin, self.w_back_spin, self.cutsize_spin):
             w.valueChanged.connect(self.changed)
@@ -1940,9 +1994,7 @@ class FacadePropsWidget(_PropsBase):
         self._sync_sizes_visible()
 
     def load(self, d: dict, render_default: str = "xray"):
-        self.name_edit.blockSignals(True)
-        self.name_edit.setText(d.get("name", ""))
-        self.name_edit.blockSignals(False)
+        self._load_building_name(d)
         p1 = d.get("p1", [0.0, 0.0]); p2 = d.get("p2", [0.0, 0.0])
         self.p1_x.setValue(p1[0]); self.p1_y.setValue(p1[1])
         self.p2_x.setValue(p2[0]); self.p2_y.setValue(p2[1])
@@ -1960,6 +2012,7 @@ class FacadePropsWidget(_PropsBase):
     def get_state(self) -> dict:
         return {
             "name":           self.name_edit.text(),
+            "building":       self.building_edit.text().strip(),
             "p1":             [self.p1_x.value(), self.p1_y.value()],
             "p2":             [self.p2_x.value(), self.p2_y.value()],
             "w_front":        self.w_front_spin.get_optional(),
@@ -1992,8 +2045,7 @@ class PlanPropsWidget(_PropsBase):
         layout.setContentsMargins(4, 4, 4, 4)
 
         form = _make_form()
-        self.name_edit = _std_field(QLineEdit())
-        form.addRow(self._mk_label("Name:"), self.name_edit)
+        self._add_building_name_rows(form)
         self.z_bottom = _std_field(QDoubleSpinBox())
         self.z_bottom.setRange(-999, 999); self.z_bottom.setDecimals(_SPIN_DECIMALS); self.z_bottom.setSuffix(" m")
         self.z_bottom.setToolTip("Floor elevation of the plan slice in metres (TOML: z_bottom).")
@@ -2027,7 +2079,6 @@ class PlanPropsWidget(_PropsBase):
         layout.addWidget(grp)
         layout.addWidget(self.cloud_row)
 
-        self.name_edit.textChanged.connect(self.changed)
         self.z_bottom.valueChanged.connect(self.changed)
         self.z_top.valueChanged.connect(self.changed)
         # Without this, switching a plan's render mode never marked the project
@@ -2047,9 +2098,7 @@ class PlanPropsWidget(_PropsBase):
         self._sync_sizes_visible()
 
     def load(self, d: dict, render_default: str = "xray"):
-        self.name_edit.blockSignals(True)
-        self.name_edit.setText(d.get("name", ""))
-        self.name_edit.blockSignals(False)
+        self._load_building_name(d)
         self.z_bottom.setValue(d.get("z_bottom", 0.0))
         self.z_top.setValue(d.get("z_top", 1.0))
         self.render_combo.set_value(d.get("render_mode"), render_default)
@@ -2059,6 +2108,7 @@ class PlanPropsWidget(_PropsBase):
     def get_state(self) -> dict:
         return {
             "name":           self.name_edit.text(),
+            "building":       self.building_edit.text().strip(),
             "z_bottom":       self.z_bottom.value(),
             "z_top":          self.z_top.value(),
             # Removed from the UI; cleared so the project default applies.
@@ -2679,6 +2729,17 @@ class MainWindow(QMainWindow):
         self._facade_props.changed.connect(lambda: self._on_props_changed("facade"))
         self._section_props.changed.connect(lambda: self._on_props_changed("section"))
         self._plan_props.changed.connect(lambda: self._on_props_changed("plan"))
+        # Duplicate-name check: modal warning once the Name edit is committed
+        # (inline label updates live from _on_props_changed). Last-warned
+        # (type, index, name) so Enter + the following focus-out don't pop it
+        # twice for the same name.
+        self._last_dup_warned = None
+        for _t in ("facade", "section", "plan"):
+            self._props_for(_t)[0].building_changed.connect(
+                lambda t=_t: self._on_building_changed(t))
+        self._facade_props.name_committed.connect(lambda: self._on_name_committed("facade"))
+        self._section_props.name_committed.connect(lambda: self._on_name_committed("section"))
+        self._plan_props.name_committed.connect(lambda: self._on_name_committed("plan"))
         self._region_props.changed.connect(self._on_region_props_changed)
 
         params_scroll = QScrollArea()
@@ -2936,7 +2997,14 @@ class MainWindow(QMainWindow):
             self, "Rename", f"Rename '{current_name}':", text=current_name
         )
         if ok and new_name.strip():
-            self._rename_item(sec_type, index, new_name.strip())
+            new_name = new_name.strip()
+            others = self._name_conflicts(sec_type, index, new_name)
+            if others:
+                # Refused outright: a duplicate means only one of the two
+                # elements would ever be rendered/imported.
+                self._warn_duplicate_name(new_name, others, refused=True)
+                return
+            self._rename_item(sec_type, index, new_name)
 
     def _on_tree_context_menu(self, pos):
         """Right-click on a facade/section/plan/region: 'Remove' (the only
@@ -3535,6 +3603,68 @@ class MainWindow(QMainWindow):
         default = self._state.get("project", {}).get("render_mode", "xray")
         self._props_for(sec_type)[0].load(item, default)
         self._block_prop_signals = False
+        self._refresh_name_warning()
+
+    # ── duplicate element names ───────────────────────────────────────────────
+
+    _KIND_LABEL = {"facade": "facade", "section": "section", "plan": "plan"}
+
+    def _name_conflicts(self, sec_type: str, index: int, name: str) -> list[str]:
+        """Other facades/sections/plans whose name collides with `name`
+        (project.name_key -- shared PNG / FreeCAD object namespace across
+        all three kinds), as "facade 'nord'"-style descriptions."""
+        if not name:
+            return []
+        key = name_key(name)
+        out = []
+        for kind in ("facade", "section", "plan"):
+            for i, it in enumerate(self._state.get(kind + "s", [])):
+                if (kind, i) == (sec_type, index):
+                    continue
+                other = it.get("name", "")
+                if other and name_key(other) == key:
+                    out.append(f"{self._KIND_LABEL[kind]} '{other}'")
+        return out
+
+    def _name_in_use_elsewhere(self, sec_type: str, index: int, name: str) -> bool:
+        return bool(self._name_conflicts(sec_type, index, name))
+
+    def _refresh_name_warning(self):
+        if self._selected_key is None:
+            return
+        sec_type, index = self._selected_key
+        if sec_type not in ("facade", "section", "plan"):
+            return
+        items = self._state.get(sec_type + "s", [])
+        if not (0 <= index < len(items)):
+            return
+        self._props_for(sec_type)[0].set_name_conflict(
+            self._name_conflicts(sec_type, index, items[index].get("name", "")))
+
+    def _on_name_committed(self, sec_type: str):
+        """Name field edit finished: pop a one-off warning if the new name
+        duplicates another element's (the inline label stays up meanwhile)."""
+        if self._selected_key is None or self._selected_key[0] != sec_type:
+            return
+        _, index = self._selected_key
+        items = self._state.get(sec_type + "s", [])
+        if not (0 <= index < len(items)):
+            return
+        name = items[index].get("name", "")
+        others = self._name_conflicts(sec_type, index, name)
+        if not others or self._last_dup_warned == (sec_type, index, name):
+            return
+        self._last_dup_warned = (sec_type, index, name)
+        self._warn_duplicate_name(name, others)
+
+    def _warn_duplicate_name(self, name: str, others: "list[str]", refused: bool = False):
+        QMessageBox.warning(
+            self, "Duplicate name",
+            f"The name '{name}' is already used by " + ", ".join(others) + ".\n\n"
+            "Facades, sections and plans share one namespace (image files and "
+            "FreeCAD objects), so only one of them would be rendered/imported.\n"
+            + ("The element was not renamed." if refused
+               else "Please give this element a unique name."))
 
     def _load_region_props(self, region: dict):
         self._block_prop_signals = True
@@ -3709,6 +3839,18 @@ class MainWindow(QMainWindow):
 
     # ── properties callbacks ──────────────────────────────────────────────────
 
+    def _on_building_changed(self, sec_type: str):
+        """Title-block Building field edited: pure print-page annotation,
+        read from the TOML at macro-export time -- store it, no re-render."""
+        if self._block_prop_signals or self._selected_key is None:
+            return
+        sel_type, index = self._selected_key
+        items = self._state.get(sec_type + "s", [])
+        if sel_type != sec_type or not (0 <= index < len(items)):
+            return
+        items[index]["building"] = self._props_for(sec_type)[0].building_edit.text().strip()
+        self._mark_dirty()
+
     def _on_props_changed(self, sec_type: str):
         if self._block_prop_signals or self._selected_key is None:
             return
@@ -3746,9 +3888,16 @@ class MainWindow(QMainWindow):
                 self._update_tree_label("plan", index, d["name"])
         self._mark_dirty()
         new_name = d.get("name", "")
+        self._refresh_name_warning()
         if old_name and old_name != new_name:
-            self._bg_discard(old_name)     # renamed: old PNG name is obsolete
-        self._bg_enqueue(new_name)
+            # Renamed: old PNG name is obsolete -- unless another element
+            # still carries that name (renaming one of a duplicate pair).
+            if not self._name_in_use_elsewhere(sec_type, index, old_name):
+                self._bg_discard(old_name)
+        # Never render under a name another element already owns: the PNG
+        # (and its sections.json entry) would overwrite that element's.
+        if not self._name_in_use_elsewhere(sec_type, index, new_name):
+            self._bg_enqueue(new_name)
         # Toggling include_layout shifts the drawing numbers of every element
         # after this one (and the 900+ shelf) — reconcile their cached PNG
         # filenames without re-rendering them (same bug class as a reorder;

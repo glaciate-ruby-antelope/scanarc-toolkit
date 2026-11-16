@@ -556,3 +556,24 @@ def test_origin_text_lines_formatting():
     empty = SimpleNamespace(origin_e=None, origin_n=None, origin_elevation=None)
     assert origin_text_lines(empty) == []
     assert z0_altitude_text(empty) is None
+
+
+def test_duplicate_names_across_kinds_and_ident_collisions():
+    from cloud2section.project import duplicate_names
+    groups = duplicate_names([
+        ("facade", "nord"), ("plan", "EG"), ("section", "EG"),
+        ("plan", "1. OG"), ("plan", "1 OG"), ("facade", "sud"),
+    ])
+    # Same name across kinds collides (shared PNG/FreeCAD namespace), and
+    # names equal after FreeCAD's alphanumerics-only sanitising do too.
+    assert groups == [[("plan", "EG"), ("section", "EG")],
+                      [("plan", "1. OG"), ("plan", "1 OG")]]
+    assert duplicate_names([("facade", "a"), ("plan", "b")]) == []
+
+
+def test_building_field_loads_per_element(tmp_path):
+    _touch_cloud(tmp_path)
+    body = BASIC.replace('name = "nord"\n', 'name = "nord"\nbuilding = "Haus A"\n')
+    proj = load_project(_write(tmp_path, body))
+    assert proj.facades[0].building == "Haus A"
+    assert proj.sections[0].building == ""

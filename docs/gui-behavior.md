@@ -168,8 +168,21 @@ swallows drag events otherwise.
 
 **Window geometry** persisted via `QSettings`; 1400×860 on first run.
 
-**Zoom is clamped** (`_CloudCanvas._clamp_zoom_factor`, applied in
-`wheelEvent`) to `[fit_view()'s own scale × 0.15, × 40]` — relative to the
+**Zoom: mouse wheel + trackpad pinch** (both canvases, `_CloudCanvas`).
+The mouse wheel zooms around the cursor (1.15× per 120-unit notch,
+proportional for high-resolution wheels). A trackpad pinch arrives as a Qt
+native `ZoomNativeGesture` (Wayland pointer-gestures / X11 XInput 2.4),
+caught in `viewportEvent` (and `event`, as a fallback) and zoomed by the
+gesture's incremental scale delta. Mouse wheel vs. two-finger trackpad
+scroll is decided by `_is_trackpad_scroll` — the event's scroll **phase**
+(trackpads report Begin/Update/End/Momentum, a wheel `NoScrollPhase`) or a
+`TouchPad` source device — never by whether `pixelDelta` is present: a
+high-resolution mouse wheel on Wayland can carry a `pixelDelta` too, and
+the old "pixelDelta = trackpad" rule would make such a wheel pan instead
+of zoom (defensive choice, v0.64.0).
+
+**Zoom is clamped** (`_CloudCanvas._clamp_zoom_factor`, applied by
+`_zoom_by` for both wheel and pinch) to `[fit_view()'s own scale × 0.15, × 40]` — relative to the
 last `fit_view()` call, not an absolute number, since that's meaningless
 across wildly different project sizes. Below the floor the whole building
 would be squeezed toward the middle of the viewport with everything
@@ -352,11 +365,11 @@ cursor keeps Shift for its own meaning (draw axis-snap, handle angle-lock).
 Shares `_pan_last` state; release triggers on either RightButton or
 LeftButton while `_pan_last is not None`.
 
-A plain two-finger trackpad scroll also pans directly, via `wheelEvent`'s
-`pixelDelta` branch — Ctrl+scroll still zooms (still subject to the zoom
-clamp above) for a trackpad user who wants that instead. A real mouse wheel
-has no `pixelDelta` at all and is unaffected (its `angleDelta` branch
-always zooms).
+A plain two-finger trackpad scroll also pans directly (see
+`_is_trackpad_scroll` above for how it's told apart from a mouse wheel);
+pinch zooms, and Ctrl+two-finger-scroll still zooms too (both subject to
+the zoom clamp above), for a trackpad/compositor without pinch support.
+The mouse wheel always zooms.
 
 ## Progress indicator — non-modal, one shared pair
 
@@ -728,3 +741,32 @@ check converge automatically; manual generation is Process menu
 `main()` sets `QT_QPA_PLATFORMTHEME=xdgdesktopportal` before
 `QApplication` so file dialogs use the modern GNOME (GTK4) chooser. Save
 dialogs auto-append `.toml`. Last-used folder remembered via `QSettings`.
+
+
+## Duplicate element names
+
+Facades, sections and plans share ONE namespace — PNG filenames,
+`sections.json` entries and FreeCAD object names (`layout._ident`, which
+keeps only alphanumerics, so "EG 1" and "EG_1" collide too) — so two
+elements with the same name means only one is ever rendered/imported.
+`project.name_key`/`duplicate_names` define the collision; the GUI
+(`MainWindow._name_conflicts`) checks it across all three kinds:
+
+- **Props-panel Name field**: an inline red warning under Name updates
+  live; a one-off `QMessageBox` warning pops when the edit is committed
+  (Enter / focus-out, de-duplicated per name). While the name collides,
+  `_on_props_changed` does NOT enqueue a background render (it would
+  overwrite the other element's PNG) and a rename away from a still-shared
+  name doesn't discard that name's queue entry.
+- **Tree double-click Rename dialog**: a duplicate is refused with a
+  warning (the element keeps its old name).
+- **CLI**: `cloud2section run` prints a `[WARNING] Duplicate element name`
+  line per colliding group (hand-edited TOMLs).
+
+## Per-element Building field
+
+Facade/section/plan props carry a **Building:** row above Name (TOML:
+`building`, written only when non-empty). It is pure print-page
+annotation — it feeds the title block's `BuildingName` field (see
+print-pages.md) and editing it never enqueues a re-render
+(the field has its own `building_changed` signal → `MainWindow._on_building_changed`, separate from `changed`).

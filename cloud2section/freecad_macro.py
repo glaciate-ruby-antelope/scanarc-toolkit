@@ -1298,10 +1298,19 @@ def render_macro(
             "facade":  {f.name: f.include_layout for f in proj.facades},
             "section": {s.name: s.include_layout for s in proj.sections},
         }
+        # Per-element title-block "Building" field -- read from the TOML
+        # definitions (like include_layout), not sections.json, so editing it
+        # takes effect on `export macro` without a re-render.
+        building_by_name = {
+            "plan":    {p.name: getattr(p, "building", "") for p in proj.plans},
+            "facade":  {f.name: getattr(f, "building", "") for f in proj.facades},
+            "section": {s.name: getattr(s, "building", "") for s in proj.sections},
+        }
         scale = getattr(proj, "scale", None) or _DEFAULT_SCALE
     else:
         numbers = {"plan": {}, "facade": {}, "section": {}}
         include_by_name = {"plan": {}, "facade": {}, "section": {}}
+        building_by_name = {"plan": {}, "facade": {}, "section": {}}
         scale = _DEFAULT_SCALE
     scale_denom = _scale_denominator(scale)
     line_width  = _DRAFT_LINE_WIDTH_BY_SCALE.get(scale, _DEFAULT_DRAFT_LINE_WIDTH)
@@ -1524,7 +1533,10 @@ def render_macro(
                 "OwnerName":      proj.owner_name,
                 "OwnerAddress1":  proj.owner_address1,
                 "OwnerAddress2":  proj.owner_address2,
-                "BuildingName":   proj.building_name,
+                # Per-element, deliberately NOT falling back to the
+                # project-level building_name (that one still feeds the Arch
+                # Building object): blank here = blank on the page.
+                "BuildingName":   building_by_name[el.kind].get(el.name, "") or "",
                 "PlanName":       el.name,
                 "PlanType":       proj.plan_type,
                 "DrawnInfo":      f"Gezeichnet von {proj.drawn_by} {proj.drawn_date}".strip(),

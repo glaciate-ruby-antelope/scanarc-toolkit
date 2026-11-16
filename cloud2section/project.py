@@ -35,7 +35,7 @@ page_template   = "<built-in>"    # any truthy value = pages on; always the bund
 paper_size      = "A3"            # one of PAPER_SIZE_OPTIONS ("A3", "A1")
 project_code    = "MYH"           # 3-letter code; short Building BIM object label + plan-number prefix
 project_title   = "My House"      # title-block "Project name" field (independent of `name` above)
-building_name   = "My House"      # title-block "Building name" field
+building_name   = "My House"      # FreeCAD BIM Building object name (the print page uses each element's own `building`)
 project_street  = "Bahnhofstrasse 1"
 project_town    = "8000 Zürich"
 owner_name      = "Jane Doe"
@@ -71,6 +71,7 @@ points = [[0.0, 0.0], [10.0, 0.0]]   # 2 XY picks from CloudCompare
 slab_depth  = 0.20                    # optional: override project default
 cell_size   = 0.005                   # optional: override project default
 include_layout = true                 # optional: give this facade a numbered TechDraw print page
+building = "Haus A"                   # optional: title-block "Building" field ("" / absent = blank)
 
 [[sections]]
 name   = "schnitt_A"
@@ -192,6 +193,9 @@ class SectionDef:
     # the override is used verbatim, with no collision checking against
     # auto-assigned or other overridden numbers.
     drawing_number: Optional[int] = None
+    # Title-block "Building" field (BuildingName) on this element's print
+    # page; "" = left blank on the page. Pure annotation -- no render impact.
+    building: str = ""
 
 
 @dataclass
@@ -232,6 +236,7 @@ class PlanDef:
     cloud_point_sizes: Optional[dict[str, int]] = None  # {cloud_name: pixels}; absent cloud = auto
     include_layout: bool = False
     drawing_number: Optional[int] = None  # manual override; None = auto (see SectionDef)
+    building:    str = ""   # title-block "Building" field; "" = blank (see SectionDef)
     # Rectangular XY sub-areas with their own Z range -- see PlanRegionDef.
     # Only affects xray rendering (projection.generate_xray_plan_regions);
     # a plan with no regions renders exactly as before this feature existed.
@@ -269,7 +274,7 @@ class Project:
                                     # -- title-block caption above owner_name/address; the
                                     # commissioning party isn't always the plot/building owner
     project_title:   str = ""              # title-block "Project name" field (independent of `name`)
-    building_name:   str = ""              # title-block "Building name" field
+    building_name:   str = ""              # Arch Building BuildingName (pages use per-element `building`)
     plan_type:       str = PLAN_TYPES[0]   # one of PLAN_TYPES; default "Gebäudeaufnahme"
     drawn_by:        str = ""
     drawn_date:      str = ""              # "DD/MM/YYYY", freeform display string
@@ -286,6 +291,32 @@ class Project:
     @property
     def cloud_names(self) -> list[str]:
         return [c.name for c in self.clouds]
+
+
+def name_key(name: str) -> str:
+    """The identity an element name collides on: FreeCAD object names keep
+    only alphanumerics (layout._ident), so "EG 1" and "EG_1" end up as the
+    same objects -- and plans/facades/sections share that one namespace
+    (and the output PNG folder), so the comparison is across all kinds."""
+    return "".join(ch for ch in name if ch.isalnum()) or "Item"
+
+
+def duplicate_names(named: "list[tuple[str, str]]") -> list[list[tuple[str, str]]]:
+    """Groups of colliding elements from `(kind, name)` pairs (kind =
+    "facade"/"section"/"plan"), each group 2+ long, in input order. Two
+    elements colliding means only one of them ends up rendered/imported."""
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for kind, name in named:
+        groups.setdefault(name_key(name), []).append((kind, name))
+    return [g for g in groups.values() if len(g) > 1]
+
+
+def project_duplicate_names(proj: "Project") -> list[list[tuple[str, str]]]:
+    return duplicate_names(
+        [("facade", f.name) for f in proj.facades]
+        + [("section", s.name) for s in proj.sections]
+        + [("plan", p.name) for p in proj.plans]
+    )
 
 
 def compute_drawing_numbers(proj: "Project") -> dict[str, dict[str, int]]:
@@ -557,6 +588,7 @@ def load_project(toml_path: Path) -> Project:
             cloud_point_sizes=parse_cloud_point_sizes(s, f"Section '{s['name']}'"),
             include_layout=bool(s.get("include_layout", False)),
             drawing_number=(int(s["drawing_number"]) if "drawing_number" in s else None),
+            building=str(s.get("building", "")),
         )
 
     def parse_plan_region(r: dict, plan_name: str) -> PlanRegionDef:
@@ -591,6 +623,7 @@ def load_project(toml_path: Path) -> Project:
             cloud_point_sizes=parse_cloud_point_sizes(p, f"Plan '{p['name']}'"),
             include_layout=bool(p.get("include_layout", False)),
             drawing_number=(int(p["drawing_number"]) if "drawing_number" in p else None),
+            building=str(p.get("building", "")),
             regions=[parse_plan_region(r, p["name"]) for r in p.get("regions", [])],
         )
 

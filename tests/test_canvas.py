@@ -401,12 +401,15 @@ def test_middle_click_no_longer_pans(app):
     assert canvas._pan_last is None
 
 
-def _wheel_event(dx, dy, modifiers=Qt.KeyboardModifier.NoModifier):
+def _wheel_event(dx, dy, modifiers=Qt.KeyboardModifier.NoModifier,
+                 phase=Qt.ScrollPhase.ScrollUpdate):
+    """A two-finger trackpad scroll by default: pixelDelta + a scroll
+    phase (what Wayland/X11 report for a touchpad gesture)."""
     from PyQt6.QtGui import QWheelEvent
     from PyQt6.QtCore import QPoint
     return QWheelEvent(
         QPointF(100, 100), QPointF(100, 100), QPoint(dx, dy), QPoint(0, 0),
-        Qt.MouseButton.NoButton, modifiers, Qt.ScrollPhase.NoScrollPhase, False,
+        Qt.MouseButton.NoButton, modifiers, phase, False,
     )
 
 
@@ -417,7 +420,7 @@ def test_two_finger_trackpad_scroll_pans_not_zooms(app):
     scale0 = canvas.transform().m11()
     h0 = canvas.horizontalScrollBar().value()
 
-    canvas.wheelEvent(_wheel_event(30, 0))   # pixelDelta present -> pan
+    canvas.wheelEvent(_wheel_event(30, 0))   # trackpad scroll phase -> pan
 
     assert canvas.transform().m11() == pytest.approx(scale0)   # unchanged
     assert canvas.horizontalScrollBar().value() != h0
@@ -450,3 +453,54 @@ def test_real_mouse_wheel_still_zooms(app):
     canvas.wheelEvent(event)
 
     assert canvas.transform().m11() != pytest.approx(scale0)
+
+
+def test_hires_mouse_wheel_with_pixel_delta_zooms(app):
+    """A high-resolution mouse wheel can carry a pixelDelta too (Wayland),
+    but with NoScrollPhase -- it must zoom, not pan (the old "pixelDelta
+    present = trackpad" rule would have panned)."""
+    from PyQt6.QtGui import QWheelEvent
+    from PyQt6.QtCore import QPoint
+    canvas = _canvas_with_image()
+    canvas.fit_view()
+    scale0 = canvas.transform().m11()
+
+    event = QWheelEvent(
+        QPointF(100, 100), QPointF(100, 100), QPoint(0, 15), QPoint(0, 120),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase, False,
+    )
+    canvas.wheelEvent(event)
+
+    assert canvas.transform().m11() == pytest.approx(scale0 * 1.15)
+
+
+def _pinch_event(value, gesture=Qt.NativeGestureType.ZoomNativeGesture):
+    from PyQt6.QtGui import QNativeGestureEvent, QPointingDevice
+    return QNativeGestureEvent(
+        gesture, QPointingDevice.primaryPointingDevice(),
+        1, QPointF(100, 100), QPointF(100, 100), QPointF(100, 100),
+        value, QPointF(0, 0),
+    )
+
+
+def test_trackpad_pinch_zooms(app):
+    canvas = _canvas_with_image()
+    canvas.fit_view()
+    scale0 = canvas.transform().m11()
+
+    assert canvas.viewportEvent(_pinch_event(0.0, Qt.NativeGestureType.BeginNativeGesture))
+    assert canvas.viewportEvent(_pinch_event(0.2))     # pinch out -> zoom in
+    assert canvas.transform().m11() == pytest.approx(scale0 * 1.2)
+    assert canvas.viewportEvent(_pinch_event(-0.1))    # pinch in -> zoom out
+    assert canvas.transform().m11() == pytest.approx(scale0 * 1.2 * 0.9)
+    assert canvas.viewportEvent(_pinch_event(0.0, Qt.NativeGestureType.EndNativeGesture))
+
+
+def test_trackpad_pinch_respects_zoom_clamp(app):
+    canvas = _canvas_with_image()
+    canvas.fit_view()
+    fit = canvas.transform().m11()
+    for _ in range(200):
+        canvas.viewportEvent(_pinch_event(-0.5))
+    assert canvas.transform().m11() == pytest.approx(fit * canvas._ZOOM_MIN_RATIO)

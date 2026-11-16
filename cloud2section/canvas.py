@@ -12,8 +12,9 @@ from typing import Callable
 
 import numpy as np
 from PIL import Image
-from PyQt6.QtCore import Qt, QPoint, QPointF, QRectF, pyqtSignal
+from PyQt6.QtCore import QEvent, Qt, QPoint, QPointF, QRectF, pyqtSignal
 from PyQt6.QtGui import (
+    QInputDevice,
     QBrush, QColor, QCursor, QFont, QPainter, QPen, QPixmap,
     QPolygonF, QImage,
 )
@@ -1461,47 +1462,88 @@ class _CloudCanvas(QGraphicsView):
         target = max(lo, min(hi, target))
         return target / current
 
-    def wheelEvent(self, event):
-        # Some platforms/compositors report trackpad two-finger scroll as
-        # true on-screen pixelDelta (angleDelta left at 0 there) instead of
-        # angleDelta -- prefer it when present. A plain two-finger scroll
-        # PANS the view (real user request, and the conventional trackpad
-        # gesture -- Qt reports pixelDelta in the same +right/+down sense
-        # the scrollbars use, so no sign flip is needed); holding Ctrl while
-        # scrolling still zooms, for a trackpad user who wants that instead.
-        # A real mouse wheel has no pixelDelta at all and falls through to
-        # the angleDelta branch below, unaffected.
-        pixel_delta = event.pixelDelta()
-        if not pixel_delta.isNull():
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                factor = 1.0 + max(-0.5, min(0.5, pixel_delta.y() * 0.002))
-                factor = self._clamp_zoom_factor(factor)
-                self.scale(factor, factor)
-            else:
-                self.horizontalScrollBar().setValue(
-                    self.horizontalScrollBar().value() - pixel_delta.x())
-                self.verticalScrollBar().setValue(
-                    self.verticalScrollBar().value() - pixel_delta.y())
-            event.accept()
+    @staticmethod
+    def _is_trackpad_scroll(event) -> bool:
+        """True for a two-finger trackpad scroll, False for a mouse wheel.
+
+        Decided by the event's scroll phase / source device, NOT by whether
+        pixelDelta is present: on Wayland a high-resolution mouse wheel can
+        carry a pixelDelta too, and keying on that would make such a wheel
+        pan instead of zoom. A trackpad gesture
+        always reports ScrollBegin/Update/End/Momentum phases (Wayland,
+        X11 XI2), a mouse wheel NoScrollPhase; the device type is a second
+        signal for platforms that report a TouchPad source without phases."""
+        if event.phase() != Qt.ScrollPhase.NoScrollPhase:
+            return True
+        dev = event.pointingDevice()
+        return dev is not None and dev.type() == QInputDevice.DeviceType.TouchPad
+
+    def _zoom_by(self, factor: float):
+        """Zoom by `factor` around the cursor (AnchorUnderMouse), clamped."""
+        if factor <= 0:
             return
-        # Otherwise angleDelta is the only channel -- true for every mouse
-        # wheel, and for trackpads on platforms with no pixelDelta support
-        # (this app's target, X11/Wayland on Fedora, generally included). A
-        # physical mouse wheel reports a fixed +-120 angleDelta per notch,
-        # so a flat 1.15x step per event felt right (real user feedback). A
-        # trackpad's two-finger scroll instead reports many SMALLER
-        # angleDelta events per gesture -- applying that same flat 1.15x to
-        # every one of them compounded into wildly oversensitive zoom (real
-        # user report). Scale proportionally to the actual delta so one
-        # mouse notch still reproduces the original 1.15x exactly, while a
-        # trackpad's smaller per-event deltas zoom by a proportionally
-        # smaller amount instead of the same fixed jump.
-        delta = event.angleDelta().y()
-        if delta == 0:
-            return
-        factor = 1.15 ** (delta / 120.0)
         factor = self._clamp_zoom_factor(factor)
         self.scale(factor, factor)
+
+    def wheelEvent(self, event):
+        # Mouse wheel ZOOMS; a plain two-finger trackpad scroll PANS (the
+        # conventional trackpad gesture -- Qt reports the delta in the same
+        # +right/+down sense the scrollbars use, so no sign flip); trackpad
+        # PINCH zooms via the native-gesture path in viewportEvent below.
+        # Ctrl + trackpad scroll still zooms, for a trackpad without pinch
+        # support (or a user who prefers that).
+        pixel_delta = event.pixelDelta()
+        angle_delta = event.angleDelta()
+        if self._is_trackpad_scroll(event):
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                dy = pixel_delta.y() if not pixel_delta.isNull() else angle_delta.y() / 4.0
+                self._zoom_by(1.0 + max(-0.5, min(0.5, dy * 0.002)))
+            else:
+                d = pixel_delta if not pixel_delta.isNull() else angle_delta / 4
+                self.horizontalScrollBar().setValue(
+                    self.horizontalScrollBar().value() - d.x())
+                self.verticalScrollBar().setValue(
+                    self.verticalScrollBar().value() - d.y())
+            event.accept()
+            return
+        # Mouse wheel. A physical notch reports a fixed +-120 angleDelta, so
+        # a flat 1.15x step per notch felt right (real user feedback); a
+        # high-resolution wheel reports SMALLER angleDelta events per notch,
+        # so scale proportionally to the actual delta -- one full notch still
+        # reproduces 1.15x exactly, without compounding into oversensitive
+        # zoom. pixelDelta is only a fallback for a wheel reporting nothing
+        # else (treated as 120 px = one notch).
+        delta = angle_delta.y()
+        if delta == 0:
+            delta = pixel_delta.y()
+        if delta == 0:
+            event.accept()
+            return
+        self._zoom_by(1.15 ** (delta / 120.0))
+        event.accept()
+
+    def _handle_native_gesture(self, event) -> bool:
+        """Trackpad pinch (Qt native ZoomNativeGesture -- delivered on Wayland
+        via pointer-gestures, on X11 via XInput 2.4): zoom by the gesture's
+        incremental scale delta. Returns True when the event was consumed."""
+        if event.type() != QEvent.Type.NativeGesture:
+            return False
+        if event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
+            self._zoom_by(1.0 + max(-0.5, min(0.5, event.value())))
+        # Begin/End (and any other gesture) are accepted too so a pinch
+        # never falls through to the scroll area as a stray scroll.
+        event.accept()
+        return True
+
+    def viewportEvent(self, event):
+        if self._handle_native_gesture(event):
+            return True
+        return super().viewportEvent(event)
+
+    def event(self, event):
+        if self._handle_native_gesture(event):
+            return True
+        return super().event(event)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.RightButton:

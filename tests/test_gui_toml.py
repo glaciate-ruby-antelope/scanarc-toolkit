@@ -104,7 +104,7 @@ def test_plan_region_roundtrips(tmp_path):
         "name": "EG", "z_bottom": 0.0, "z_top": 3.0,
         "cell_size": None, "n_voxel_layers": None, "render_mode": "xray",
         "point_size": None, "clouds": None, "cloud_point_sizes": None,
-        "include_layout": True, "drawing_number": None,
+        "include_layout": True, "drawing_number": None, "building": "Haus A",
         "regions": [{
             "name": "wing_a", "points": [[1.0, 2.0], [5.0, 8.0]],
             "z_bottom": 0.0, "z_top": 3.5, "angle_deg": 0.0,
@@ -112,6 +112,20 @@ def test_plan_region_roundtrips(tmp_path):
     }]
     out = _roundtrip(state, tmp_path)
     assert out["plans"] == state["plans"]
+
+
+def test_building_field_roundtrips_and_blank_is_omitted(tmp_path):
+    state = _default_state()
+    state["project"]["name"] = "X"
+    state["facades"] = [
+        {"name": "nord", "p1": [0.0, 0.0], "p2": [10.0, 0.0], "building": "Haus B"},
+        {"name": "sud",  "p1": [0.0, 5.0], "p2": [10.0, 5.0], "building": ""},
+    ]
+    out = _roundtrip(state, tmp_path)
+    assert out["facades"][0]["building"] == "Haus B"
+    assert out["facades"][1]["building"] == ""
+    lines = (tmp_path / "t.toml").read_text(encoding="utf-8").splitlines()
+    assert [l for l in lines if l.startswith("building")] == ["building       = 'Haus B'"]
 
 
 def test_plan_region_angle_deg_roundtrips(tmp_path):

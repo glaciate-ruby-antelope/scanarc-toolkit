@@ -218,7 +218,8 @@ macro emits).
   Bodenbelag, Deckenbelag, Wandbelag (floor/ceiling/wall covering) — are
   asked and, when given, both written to the Space's native
   `FinishFloor`/`FinishCeiling`/`FinishWalls` data properties and appended
-  as their own label lines, same "nothing when left blank" rule. The mode
+  as their own label line each — `B`/`D`/`W` (first letter only, so the
+  line stays short), same "nothing when left blank" rule. The mode
   prompt exists because FreeCAD's Space `Text` is a fixed list of strings
   with no native per-line visibility condition — an empty `FinishFloor`
   only blanks out a `$floor` placeholder mid-line, it doesn't drop the

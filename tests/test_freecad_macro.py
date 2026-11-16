@@ -33,11 +33,12 @@ def test_decoded_bytes_by_mode():
     assert _decoded_bytes((10, 10), "RGBA") == 400
 
 
-def _elem(name: str, include_layout: bool = True, drawing_number=None) -> SimpleNamespace:
+def _elem(name: str, include_layout: bool = True, drawing_number=None,
+          building: str = "") -> SimpleNamespace:
     """Minimal stand-in for a SectionDef/PlanDef -- render_macro's numbering
-    path only reads .name, .include_layout and .drawing_number."""
+    path only reads .name, .include_layout, .drawing_number and .building."""
     return SimpleNamespace(name=name, include_layout=include_layout,
-                            drawing_number=drawing_number)
+                            drawing_number=drawing_number, building=building)
 
 
 def _fake_proj(**overrides) -> SimpleNamespace:
@@ -233,6 +234,7 @@ def test_proj_with_page_template_emits_page_and_toprint_group(project_dir):
         owner_name="Jane Doe", owner_address1="Seestrasse 2",
         owner_address2="8001 Zürich",
         plan_type="Vorstudien", drawn_by="LC", drawn_date="07/07/2026",
+        facades=[_elem("nord", building="Haus A")],
     )
     text = render_macro(layout, proj=proj)
 
@@ -253,10 +255,16 @@ def test_proj_with_page_template_emits_page_and_toprint_group(project_dir):
     assert "_upsert_draft_view('nordDraftView', _page, _toprint, 0.01, 0.05)" in text
 
     # Editable-text values threaded through correctly for one element.
-    # ProjectName/BuildingName come from the dedicated project_title/
-    # building_name fields, decoupled from proj.name (v0.14.1).
+    # ProjectName comes from the dedicated project_title field, decoupled
+    # from proj.name (v0.14.1). BuildingName is per element (v0.64.0): the
+    # element's own `building`, blank when unset -- never the project-level
+    # building_name (which only feeds the Arch Building object).
     assert "'ProjectName': 'Test House Title'" in text
-    assert "'BuildingName': 'Test Building'" in text
+    assert "'BuildingName': 'Haus A'" in text
+    # The project-level building_name only feeds the Arch Building object.
+    assert text.count("'BuildingName': 'Test Building'") == 1
+    assert "_building = _upsert_building(" in text.split("'BuildingName': 'Test Building'")[0].rsplit("\n", 1)[-1]
+    assert "'BuildingName': ''" in text   # the other elements: no building set
     assert "'ProjectStreet': 'Bahnhofstrasse 1'" in text
     assert "'ProjectTown': '8000 Zürich'" in text
     assert "'OwnerName': 'Jane Doe'" in text

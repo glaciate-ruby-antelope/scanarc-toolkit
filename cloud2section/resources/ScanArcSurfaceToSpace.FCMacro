@@ -15,8 +15,9 @@
 #                "OK. Boden" label line.
 # Bodenbelag / Deckenbelag / Wandbelag (floor/ceiling/wall covering) ->
 #                Arch::Space's native FinishFloor/FinishCeiling/FinishWalls
-#                data properties, and a matching label line each -- only
-#                asked at all in "with materials" mode (see below).
+#                data properties, and a matching "B"/"D"/"W" label line each
+#                (first letter only, so the line stays short) -- only asked
+#                at all in "with materials" mode (see below).
 #
 # Room height, Floor level, and (in materials mode) each of the three
 # covering fields are all optional: leave any one of them blank to skip it
@@ -38,9 +39,9 @@
 # Setting them on the Data object silently does nothing.
 #
 # Text: up to 8 left-aligned lines (Room Number / Long Name / Area in m2 /
-# Raumhöhe / OK. Boden / Bodenbelag / Deckenbelag / Wandbelag -- all but the
-# first three only when given, and the last three only asked for at all in
-# "with materials" mode).
+# Raumhöhe / OK. Boden / B / D / W -- all but the first three only when
+# given, and the last three (Bodenbelag/Deckenbelag/Wandbelag, first letter
+# only) only asked for at all in "with materials" mode).
 
 import json
 import FreeCAD as App
@@ -295,11 +296,11 @@ def main():
         if floor_level_m is not None:
             lines.append("OK. Boden {}".format(fmt_ok_boden(floor_level_m)))
         if bodenbelag is not None:
-            lines.append("Bodenbelag {}".format(bodenbelag))
+            lines.append("B {}".format(bodenbelag))
         if deckenbelag is not None:
-            lines.append("Deckenbelag {}".format(deckenbelag))
+            lines.append("D {}".format(deckenbelag))
         if wandbelag is not None:
-            lines.append("Wandbelag {}".format(wandbelag))
+            lines.append("W {}".format(wandbelag))
         vobj.Text = lines
     else:
         App.Console.PrintWarning("This version's Space ViewObject has no Text property.\n")

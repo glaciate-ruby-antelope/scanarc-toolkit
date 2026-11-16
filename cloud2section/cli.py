@@ -25,7 +25,7 @@ from .freecad_macro import generate_macro
 from .geometry import define_vertical_plane, facade_alpha_degrees
 from .project import (
     CloudDef, Project, SectionDef, PlanDef, Transform, compute_drawing_numbers,
-    is_georeferenced, load_project, resolve_world_transform,
+    is_georeferenced, load_project, project_duplicate_names, resolve_world_transform,
 )
 from .projection import (
     generate_xray, generate_surface, generate_xray_plan_regions, overlay_section_cut,
@@ -35,6 +35,19 @@ from .projection import (
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
+
+def _warn_duplicate_names(proj: Project) -> None:
+    """Visible [WARNING] for facades/sections/plans sharing a name (see
+    project.name_key) -- they share one PNG / FreeCAD object namespace, so
+    only one of each colliding group would survive the render/import."""
+    for group in project_duplicate_names(proj):
+        listed = ", ".join(f"{kind} '{name}'" for kind, name in group)
+        click.echo(
+            f"    [WARNING] Duplicate element name: {listed} -- only one of "
+            "these will be rendered/imported; rename them to be unique.",
+            err=True,
+        )
+
 
 _INF_DEPTH = 10_000.0  # practical "infinity" — further than any real building
 
@@ -1663,6 +1676,7 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
 
     proj = load_project(project_file)
     proj.output_dir.mkdir(parents=True, exist_ok=True)
+    _warn_duplicate_names(proj)
 
     # Georeference detection + the resulting world->local transform (see
     # project.is_georeferenced/resolve_world_transform): a project whose

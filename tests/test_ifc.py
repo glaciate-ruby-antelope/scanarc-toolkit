@@ -196,8 +196,8 @@ def _model_context(f):
 
 def test_no_proj_stays_ungeoreferenced(project_dir):
     f = ifcopenshell.open(_write(project_dir))
-    assert f.by_type("IfcMapConversion") == []
-    assert f.by_type("IfcProjectedCRS") == []
+    assert list(f.by_type("IfcMapConversion")) == []
+    assert list(f.by_type("IfcProjectedCRS")) == []
     site = f.by_type("IfcSite")[0]
     assert site.RefElevation is None and site.RefLatitude is None
 
