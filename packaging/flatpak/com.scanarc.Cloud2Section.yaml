@@ -1,6 +1,6 @@
 app-id: com.scanarc.Cloud2Section
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: cloud2section-ui
 
@@ -20,12 +20,16 @@ modules:
     buildsystem: simple
     # Build-time network so pip can fetch manylinux wheels (numpy, Pillow, PyQt6,
     # laspy[lazrs], pye57) instead of compiling native code inside the sandbox.
-    # Fine for a private/local bundle; drop for a reproducible Flathub build.
+    # Every dependency is pinned to an exact version + sha256 in
+    # requirements.lock (--require-hashes: pip refuses anything else), so a
+    # build is repeatable and can't silently pick up a tampered/new release.
+    # Refresh the pins with tools/update.sh.
     build-options:
       build-args:
         - --share=network
     build-commands:
-      - pip3 install --prefix=/app --no-warn-script-location .[gui]
+      - "pip3 install --prefix=/app --no-warn-script-location --require-hashes --only-binary=:all: -r requirements.lock"
+      - pip3 install --prefix=/app --no-warn-script-location --no-deps .
       - install -Dm644 packaging/cloud2section.svg
         /app/share/icons/hicolor/scalable/apps/com.scanarc.Cloud2Section.svg
       - install -Dm644 packaging/flatpak/com.scanarc.Cloud2Section.desktop

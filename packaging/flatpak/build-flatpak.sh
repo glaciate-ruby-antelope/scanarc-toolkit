@@ -13,7 +13,7 @@ APP_ID="com.scanarc.Cloud2Section"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 MANIFEST="$SCRIPT_DIR/$APP_ID.yaml"
-RUNTIME_VERSION="24.08"
+RUNTIME_VERSION="26.08"   # keep equal to runtime-version in the manifest
 
 cd "$PROJECT_ROOT"
 
@@ -22,6 +22,20 @@ VERSION="$(python3 -c 'import re,pathlib; print(re.search(r"__version__ = \"([^\
 BUNDLE="$PROJECT_ROOT/cloud2section-$VERSION.flatpak"
 
 echo "=== cloud2section Flatpak builder (v$VERSION) ==="
+
+# Never ship a build the tests reject (takes ~7 s). Skipped only when there
+# is no dev venv on this machine (e.g. building on a second computer).
+if [ -x .venv/bin/python ]; then
+    echo "--- Running tests ---"
+    QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/ -q -W ignore::DeprecationWarning \
+        || { echo "ERROR: tests failed -- not building."; exit 1; }
+fi
+
+# Gentle reminder when the pinned libraries haven't been refreshed for a while.
+LOCK_AGE_DAYS=$(( ( $(date +%s) - $(stat -c %Y requirements.lock) ) / 86400 ))
+if [ "$LOCK_AGE_DAYS" -gt 60 ]; then
+    echo "NOTE: libraries were last updated $LOCK_AGE_DAYS days ago -- consider: bash tools/update.sh"
+fi
 
 # Keep the AppStream <releases> list (what `flatpak list`/GNOME Software show
 # as "the version") in sync with __version__ -- otherwise every rebuild keeps

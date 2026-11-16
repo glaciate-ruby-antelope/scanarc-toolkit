@@ -11,6 +11,7 @@ from time import monotonic
 from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtGui import QFont, QTextCursor
 from PyQt6.QtWidgets import (
+    QHBoxLayout,
     QCheckBox,
     QComboBox,
     QDateEdit,
@@ -148,7 +149,7 @@ class AboutDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("About cloud2section")
-        self.setFixedSize(360, 200)
+        self.setFixedSize(380, 280)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 16)
         layout.setSpacing(6)
@@ -174,11 +175,48 @@ class AboutDialog(QDialog):
         desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(desc)
 
+        lic = QLabel(
+            "Free software, licensed under the\n"
+            "GNU Affero General Public License v3.0 or later.\n"
+            "Built on open-source libraries — see the list below."
+        )
+        lic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(lic)
+
         layout.addStretch()
 
+        row = QHBoxLayout()
+        third_btn = QPushButton("Third-party licences…")
+        third_btn.clicked.connect(self._show_third_party)
+        row.addWidget(third_btn)
+        row.addStretch()
         close_btn = QPushButton("Close")
         close_btn.clicked.connect(self.accept)
-        layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignRight)
+        row.addWidget(close_btn)
+        layout.addLayout(row)
+
+    def _show_third_party(self):
+        """The bundled THIRD_PARTY_LICENSES.md (generated from
+        requirements.lock by tools/gen_licenses.py), rendered read-only."""
+        from importlib import resources
+        from PyQt6.QtWidgets import QTextBrowser
+        try:
+            text = (resources.files("cloud2section") / "resources"
+                    / "THIRD_PARTY_LICENSES.md").read_text(encoding="utf-8")
+        except OSError:
+            text = "The third-party licence list is missing from this install."
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Third-party licences")
+        dlg.resize(760, 520)
+        lay = QVBoxLayout(dlg)
+        view = QTextBrowser()
+        view.setOpenExternalLinks(True)
+        view.setMarkdown(text)
+        lay.addWidget(view)
+        btn = QPushButton("Close")
+        btn.clicked.connect(dlg.accept)
+        lay.addWidget(btn, alignment=Qt.AlignmentFlag.AlignRight)
+        dlg.exec()
 
 
 # ── Project Information dialog ──────────────────────────────────────────────

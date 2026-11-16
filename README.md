@@ -441,4 +441,12 @@ No GDAL, no rasterio, no heavy system dependencies.
 
 ## Licence
 
-[GNU AGPL v3.0](LICENSE)
+[GNU AGPL v3.0 or later](LICENSE)
+
+## Credits
+
+cloud2section stands on open-source work by others — laspy, pye57
+(libE57Format), NumPy, Pillow, click, ezdxf, IfcOpenShell, PyQt6 / Qt, and
+their dependencies. The full list with versions, licences and links is in
+[THIRD_PARTY_LICENSES.md](cloud2section/resources/THIRD_PARTY_LICENSES.md)
+(also in the app: Window → About cloud2section → Third-party licences).
