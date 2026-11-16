@@ -116,6 +116,7 @@ def test_splitter_state_restored_from_settings(app, monkeypatch):
 
     fake = _FakeSettings({"h_split_state": saved})
     monkeypatch.setattr(gui, "_settings", lambda: fake)
+    monkeypatch.setattr("cloud2section.gui_common._settings", lambda: fake)
     w2 = MainWindow()
     assert bytes(w2._h_split.saveState()) == bytes(saved)
     w2.close()
@@ -124,6 +125,7 @@ def test_splitter_state_restored_from_settings(app, monkeypatch):
 def test_close_event_saves_splitter_state(app, monkeypatch):
     fake = _FakeSettings({})
     monkeypatch.setattr(gui, "_settings", lambda: fake)
+    monkeypatch.setattr("cloud2section.gui_common._settings", lambda: fake)
     w = MainWindow()
     w._h_split.setSizes([444, 888])
     w.close()
@@ -188,6 +190,7 @@ def test_preview_load_progress_shows_in_status_bar_not_a_dialog(win, monkeypatch
             pass
 
     monkeypatch.setattr("cloud2section.gui.CloudLoader", FakeLoader)
+    monkeypatch.setattr("cloud2section.gui_clouds.CloudLoader", FakeLoader)
     (win._toml_path.parent / "cloud").mkdir(exist_ok=True)
     cloud_file = win._toml_path.parent / "cloud" / "lidar.laz"
     cloud_file.touch()

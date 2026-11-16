@@ -103,6 +103,7 @@ def test_cancel_generate_uses_kill_process_tree(win, monkeypatch):
     from PyQt6.QtCore import QProcess
     calls = []
     monkeypatch.setattr(gui, "_kill_process_tree", lambda proc: calls.append(proc))
+    monkeypatch.setattr("cloud2section.gui_render._kill_process_tree", lambda proc: calls.append(proc))
 
     class FakeQProc:
         def state(self):
@@ -128,6 +129,7 @@ def test_bg_cancel_uses_kill_process_tree(win, monkeypatch):
     from PyQt6.QtCore import QProcess
     calls = []
     monkeypatch.setattr(gui, "_kill_process_tree", lambda proc: calls.append(proc))
+    monkeypatch.setattr("cloud2section.gui_render._kill_process_tree", lambda proc: calls.append(proc))
 
     class FakeBgProc:
         def state(self):

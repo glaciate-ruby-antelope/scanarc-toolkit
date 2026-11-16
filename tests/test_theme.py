@@ -66,6 +66,7 @@ def test_dark_palette_readable(app):
 def test_ghost_spinbox_follows_live_switch(app, monkeypatch):
     tm = ThemeManager(app, "dark")
     monkeypatch.setattr(gui, "_THEME", tm)
+    monkeypatch.setattr("cloud2section.gui_common._THEME", tm)
     try:
         box = gui._OptSpin(suffix="m")
         assert box._blank

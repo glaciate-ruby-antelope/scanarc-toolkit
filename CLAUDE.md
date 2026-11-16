@@ -62,7 +62,15 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── template_svg.py  per-page-kind SVG template variants (north sign / scale bars)
 │   ├── dxf_export.py    DXF emitter (ezdxf; combined sheet + per-element split)
 │   ├── ifc_export.py    IFC4 emitter (ifcopenshell; storey per element)
-│   ├── gui.py           PyQt6 main window, TOML I/O, cloud loader thread
+│   ├── gui.py           PyQt6 MainWindow (menus, tree, canvas wiring, undo) + main()
+│   ├── gui_clouds.py    MainWindow mixin: clouds panel, preview cache, cloud loading
+│   ├── gui_render.py    MainWindow mixin: Process, background render queue, exports
+│   ├── gui_props.py     Parameters-panel forms (facade/section/plan/region)
+│   ├── gui_dialogs.py   Log window, About, Project info/settings dialogs
+│   ├── gui_toml.py      GUI state <-> TOML (write/load/default state)
+│   ├── gui_loader.py    cloud preview loader + point-count threads
+│   ├── gui_widgets.py   small input widgets (optional spin boxes, combos)
+│   ├── gui_common.py    settings/path/subprocess/parsing helpers
 │   ├── theme.py         light/dark UI palette following the system scheme
 │   ├── canvas.py        QGraphicsView canvases + interactive items
 │   └── resources/       bundled title-block SVG + utility .FCMacro files (package data)
@@ -338,7 +346,12 @@ system, an unscanned exterior wall, or wrong XY picks.
 
 ## GUI
 
-PyQt6 (`gui.py` + `canvas.py`): left sidebar (Clouds panel / Sections tree /
+PyQt6 (`gui.py` + its `gui_*.py` modules + `canvas.py` — `gui.py` was
+split in v0.65.0; it re-exports every moved name, so "`gui.X`" references
+in the docs still resolve, but the code lives in the module listed under
+Repository layout, and a test that monkeypatches a moved helper must patch
+it in the module that USES it, e.g. `cloud2section.gui_render.QProcess`):
+left sidebar (Clouds panel / Sections tree /
 Parameters props panel), right side a tabbed Elevation View (side/XZ) and
 Plan View (top/XY) X-ray canvas. A background render queue debounce-renders
 dirty elements ~3s after an edit so images stay (mostly) ready at export

@@ -201,6 +201,7 @@ class RecordingProc(QProcess):
 def record_proc(monkeypatch):
     RecordingProc.calls = []
     monkeypatch.setattr(gui, "QProcess", RecordingProc)
+    monkeypatch.setattr("cloud2section.gui_render.QProcess", RecordingProc)
     return RecordingProc.calls
 
 
@@ -275,6 +276,7 @@ def test_cancel_export_disconnects_before_killing(win, monkeypatch):
 
     calls = []
     monkeypatch.setattr(gui, "_kill_process_tree", lambda proc: calls.append(proc))
+    monkeypatch.setattr("cloud2section.gui_render._kill_process_tree", lambda proc: calls.append(proc))
 
     class FakeExportProc:
         def state(self):
@@ -314,6 +316,7 @@ def _ask(monkeypatch, answer):
 def test_offer_tiling_yes_enables_and_saves(win, monkeypatch):
     _write_sections_json(win, ["nord", "EG"])
     monkeypatch.setattr(gui, "images_needing_tiles", lambda imgs: ["EG"])
+    monkeypatch.setattr("cloud2section.gui_render.images_needing_tiles", lambda imgs: ["EG"])
     asked = _ask(monkeypatch, QMessageBox.StandardButton.Yes)
     assert win._maybe_offer_tiling() is True
     assert len(asked) == 1 and "EG" in asked[0][2]
@@ -329,6 +332,7 @@ def test_offer_tiling_no_is_remembered_until_new_image(win, monkeypatch):
     _write_sections_json(win, ["nord", "EG"])
     big = ["EG"]
     monkeypatch.setattr(gui, "images_needing_tiles", lambda imgs: list(big))
+    monkeypatch.setattr("cloud2section.gui_render.images_needing_tiles", lambda imgs: list(big))
     asked = _ask(monkeypatch, QMessageBox.StandardButton.No)
     assert win._maybe_offer_tiling() is False
     assert not win._state["project"].get("tile_big_png")
@@ -351,6 +355,7 @@ def test_offer_tiling_silent_when_nothing_oversized(win, monkeypatch):
 def test_export_offers_tiling_before_running(win, record_proc, monkeypatch):
     _write_sections_json(win, ["nord", "EG"])
     monkeypatch.setattr(gui, "images_needing_tiles", lambda imgs: ["EG"])
+    monkeypatch.setattr("cloud2section.gui_render.images_needing_tiles", lambda imgs: ["EG"])
     _ask(monkeypatch, QMessageBox.StandardButton.Yes)
     win._run_export("macro")
     assert len(record_proc) == 1
