@@ -33,6 +33,33 @@ Falls back to flat `min(cpu_count, 4)` when `/proc/meminfo` can't be read.
    A flat budget once crashed a real 20-core/64 GB desktop under
    concurrent workers; the split formula fixed it.
 
+**The flat 3/10 GB figures are only floors (v0.66.1).** A worker's real
+render cost grows with the cloud's point count, so each job's budget is
+`max(flat floor, bytes/pt × that job's header point count)`
+(`cli._job_render_gb`: `_RAM_BYTES_PER_PT_RENDER_SURFACE = 72`,
+`_RAM_BYTES_PER_PT_RENDER_XRAY = 24`), and `--jobs 0` sizes the pool off the
+batch's largest one. Measured on a real 246M-point, 3-cloud E57 project
+(peak RSS minus the ~7 GB shared cloud, each job run alone): full-depth
+surface facade ~17 GB, xray plan-with-regions/section ~5.5 GB. The flat
+budget picked 5 workers on a 64 GB desktop there (5 × ~17 GB + the cloud)
+and the kernel OOM-killed the run at a 57 GB peak; the scaled budget picks
+2. Small projects keep their old worker counts (the floor wins). The pool
+is sized AFTER the shared cloud is loaded, so `MemAvailable` already
+excludes it (fork shares it copy-on-write — paid once, not per worker).
+
+The same render estimate feeds the **streaming decision** (see "Streaming
+render" below): a job streams when resident cloud + its render cost would
+exceed `_STREAM_RAM_FRACTION` of available RAM — not the resident size
+alone, which let that same surface facade (~24 GB real peak) run resident on
+a 32 GB laptop and get OOM-killed even sequentially.
+
+**Multi-cloud load writes E57s straight into the shared buffer**
+(`cli._fill_e57_into`, v0.66.1): `_load_all_clouds` used to load each cloud
+into its own arrays and then copy them into the concatenation buffer,
+briefly holding the biggest cloud twice — on that project a plain xray
+section peaked at 16.2 GB, now 12.3 GB. LAS/LAZ clouds still go through the
+old load-then-copy (no chunked LAS reader yet).
+
 This is a rough heuristic, not a guarantee — unusually fine `cell_size`,
 very dense/large clouds, or several huge surface facades landing on workers
 simultaneously can still exceed budget; pass an explicit lower `--jobs N`

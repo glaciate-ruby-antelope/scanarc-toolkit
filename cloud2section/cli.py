@@ -66,6 +66,19 @@ _INF_DEPTH = 10_000.0  # practical "infinity" — further than any real building
 # or fewer than this picks.
 _RAM_GB_PER_JOB_XRAY = 3.0
 _RAM_GB_PER_JOB_SURFACE = 10.0
+# ...but those flat figures are only FLOORS now: a worker's real render-time
+# cost grows with the cloud's point count, and a flat budget sized on a
+# ~100M-point project OOM-killed a real 246M-point, 3-cloud project (64 GB
+# desktop, `--jobs 0` picked 5 workers at 10 GB each; each surface facade
+# actually needed ~17 GB on top of the shared cloud -> 57 GB scope peak,
+# killed). Measured on that project, run alone (peak RSS minus the ~7 GB
+# resident cloud): full-depth surface facade ~17 GB (~70 B/pt), xray
+# plan-with-regions/section ~5.5 GB (~23 B/pt; mostly projection's
+# chunk-sized transients). Rounded up. The per-job budget is
+# max(flat floor, bytes/pt x that job's point count) -- see
+# `_job_render_gb` -- so small projects keep their old worker counts.
+_RAM_BYTES_PER_PT_RENDER_XRAY = 24
+_RAM_BYTES_PER_PT_RENDER_SURFACE = 72
 # Reserved for the OS, the GUI process itself, and everything else running,
 # on top of _available_ram_gb() already excluding memory actively in use.
 _RAM_GB_RESERVED = 4.0
@@ -102,7 +115,7 @@ def _available_ram_gb() -> float | None:
     return None
 
 
-def _default_auto_jobs(has_surface: bool = False) -> int:
+def _default_auto_jobs(has_surface: bool = False, per_job_gb: float = 0.0) -> int:
     """Worker count for `--jobs 0` (auto): the largest of (cores, a rough RAM
     budget) that still respects both, so the same default scales sensibly
     between e.g. a 32 GB laptop and a 64 GB desktop instead of a flat cap
@@ -114,9 +127,15 @@ def _default_auto_jobs(has_surface: bool = False) -> int:
     rate, since the pool's scheduler doesn't know in advance which worker
     will pull which job (any of them could land a large surface render), so
     sizing off the cheaper xray rate while surface jobs are in the mix would
-    silently reintroduce the OOM risk this function exists to prevent."""
+    silently reintroduce the OOM risk this function exists to prevent.
+
+    `per_job_gb`: the batch's largest point-count-based render estimate
+    (`_job_render_gb`); the flat per-mode figure is only a floor under it.
+    Must be called AFTER the shared cloud is loaded -- `MemAvailable` then
+    already excludes it (fork shares it copy-on-write, so it's paid once,
+    not per worker)."""
     per_job = _RAM_GB_PER_JOB_SURFACE if has_surface else _RAM_GB_PER_JOB_XRAY
-    return _auto_jobs_for_budget(per_job)
+    return _auto_jobs_for_budget(max(per_job, per_job_gb))
 
 
 def _auto_jobs_for_budget(per_job_gb: float) -> int:
@@ -173,6 +192,7 @@ def _run_vertical_job(kw: dict) -> dict:
     `run()`'s per-job streaming decision), skips the forked cloud globals
     entirely -- the job streams its own clouds from disk instead."""
     sel = kw.pop("clouds")
+    kw.pop("_n_points", None)   # run()'s RAM-budget bookkeeping only
     stream_clouds = kw.pop("stream_clouds", None)
     if stream_clouds is not None:
         return _process_vertical(
@@ -192,6 +212,7 @@ def _run_plan_job(kw: dict) -> dict:
     per-job streaming decision), skips the forked cloud globals entirely --
     the job streams its own clouds from disk instead."""
     sel = kw.pop("clouds")
+    kw.pop("_n_points", None)   # run()'s RAM-budget bookkeeping only
     stream_clouds = kw.pop("stream_clouds", None)
     if stream_clouds is not None:
         return _process_plan(
@@ -823,6 +844,59 @@ def _load_e57(path: Path) -> tuple[np.ndarray, np.ndarray | None]:
         e57.close()
 
 
+class _BufferOverflow(Exception):
+    """A cloud delivered more points than its header declared (see
+    `_fill_e57_into`) -- the caller falls back to load-then-concatenate."""
+
+
+def _fill_e57_into(
+    path: Path, xyz_out: np.ndarray, rgb_out: np.ndarray,
+    transform: Transform | None = None,
+) -> tuple[int, bool]:
+    """Read an E57 straight into caller-owned buffers (leading rows of
+    `xyz_out` (M,3) float64 / `rgb_out` (M,3) uint8), chunk by chunk, with no
+    per-cloud intermediate array -- `_load_all_clouds`'s multi-cloud path,
+    which used to hold the whole cloud twice (its own array + the shared
+    concatenation buffer). Same points, pose, invalid-point filtering,
+    `transform` and colour rules as `_load_points` -> `_load_e57` (bit-
+    identical: every step is per-point, so chunking can't change a value).
+
+    Returns (n_points_written, has_rgb). `has_rgb` False means the caller
+    must treat this cloud as colourless (a scan without colour fields, or
+    all-zero colour = scanner without a camera, exactly like `_load_e57`);
+    `rgb_out[:n]` then holds garbage. Raises `_BufferOverflow` if the file
+    holds more points than the buffer (header undercount)."""
+    import pye57
+    click.echo(f"  Loading {path.name} ...")
+    e57 = pye57.E57(str(path))
+    off = 0
+    has_rgb = True
+    cap = len(xyz_out)
+    try:
+        for i in range(e57.scan_count):
+            for xyz_chunk, rgb_chunk in _iter_e57_scan_chunks(
+                e57, i, colors=has_rgb, transform=transform,
+            ):
+                n = len(xyz_chunk)
+                if n == 0:
+                    continue
+                if off + n > cap:
+                    raise _BufferOverflow(path)
+                xyz_out[off:off + n] = xyz_chunk
+                if has_rgb:
+                    if rgb_chunk is not None:
+                        rgb_out[off:off + n] = rgb_chunk
+                    else:
+                        has_rgb = False
+                off += n
+    finally:
+        e57.close()
+    if has_rgb and (off == 0 or int(rgb_out[:off].max()) < 5):
+        has_rgb = False
+    click.echo(f"  {off:,} points loaded" + ("  (RGB)" if has_rgb else "  (no RGB)"))
+    return off, has_rgb
+
+
 def _cloud_point_count(path: Path) -> int | None:
     """Best-effort point count from the file header (no point data read)."""
     try:
@@ -907,10 +981,30 @@ def _estimate_job_gb(cloud_defs: list[CloudDef]) -> float | None:
     former whole-project preflight estimate. `None` if any cloud's header
     count can't be read (caller treats that as 'can't tell, don't switch
     modes')."""
+    n = _job_point_count(cloud_defs)
+    if n is None:
+        return None
+    return n * _BYTES_PER_POINT_ESTIMATE / (1024 ** 3)
+
+
+def _job_point_count(cloud_defs: list[CloudDef]) -> int | None:
+    """Header-only total point count of a job's clouds, or None if any
+    header can't be read."""
     counts = [_cloud_point_count(cd.path) for cd in cloud_defs]
     if any(n is None for n in counts):
         return None
-    return sum(counts) * _BYTES_PER_POINT_ESTIMATE / (1024 ** 3)
+    return sum(counts)
+
+
+def _job_render_gb(render_mode: str, n_points: int) -> float:
+    """Estimated RENDER-time memory of one job ON TOP of the resident cloud
+    (`_estimate_job_gb`), from its clouds' point count -- see
+    `_RAM_BYTES_PER_PT_RENDER_*`. Pure per-point estimate, no floor (the
+    `--jobs 0` worker budget applies the old flat figures as a floor
+    itself, see `_default_auto_jobs`)."""
+    bpp = (_RAM_BYTES_PER_PT_RENDER_SURFACE if render_mode == "surface"
+           else _RAM_BYTES_PER_PT_RENDER_XRAY)
+    return n_points * bpp / (1024 ** 3)
 
 
 # Target chunk size (points) for a large E57 scan's streaming units -- see
@@ -1177,8 +1271,32 @@ def _load_all_clouds(
     source = np.empty(n_total, dtype=np.uint16)
     colors: np.ndarray | None = None   # allocated lazily on the first RGB cloud
 
+    rgb_lazy = False
     off = 0
     for i, cd in enumerate(clouds):
+        if cd.path.suffix.lower() == ".e57":
+            # Stream an E57 straight into the shared buffers, chunk by chunk
+            # -- the old "load the cloud into its own arrays, then copy them
+            # in" briefly held every cloud TWICE, which on a real 246M-point
+            # multi-cloud project put a plain xray plan/section at 16 GB
+            # peak RSS just for loading (see _fill_e57_into).
+            if colors is None:
+                colors = np.empty((n_total, 3), dtype=np.uint8)
+                colors[:off] = 128                  # earlier (no-RGB) clouds → grey
+                rgb_lazy = True                     # nothing real in it yet
+            try:
+                n, has_rgb = _fill_e57_into(
+                    cd.path, points[off:], colors[off:], transform=transform,
+                )
+            except _BufferOverflow:
+                return _load_all_clouds_fallback(clouds, name_to_idx, transform=transform)
+            source[off:off + n] = i
+            if has_rgb:
+                rgb_lazy = False
+            else:
+                colors[off:off + n] = 128
+            off += n
+            continue
         xyz, rgb = _load_points(cd.path, transform=transform)
         n = len(xyz)
         if off + n > n_total:
@@ -1191,7 +1309,15 @@ def _load_all_clouds(
             colors[:off] = 128                      # earlier (no-RGB) clouds → grey
         if colors is not None:
             colors[off:off + n] = rgb if rgb is not None else 128
+            if rgb is not None:
+                rgb_lazy = False
         off += n
+        del xyz, rgb
+
+    if colors is not None and rgb_lazy:
+        # Only allocated eagerly for an E57 read -- no cloud actually had
+        # usable colour, so match the old "no RGB anywhere -> None".
+        colors = None
 
     if off != n_total:                              # header overcounted — trim
         points = points[:off]
@@ -1811,9 +1937,18 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
     avail_gb = _available_ram_gb()
     for _fn, kw, name in jobs_list:
         cloud_defs = _resolve_job_clouds(kw["clouds"], proj.clouds)
-        est_gb = _estimate_job_gb(cloud_defs)
-        if est_gb is None or avail_gb is None:
+        n_pts = _job_point_count(cloud_defs)
+        if n_pts is None:
             continue
+        kw["_n_points"] = n_pts
+        if avail_gb is None:
+            continue
+        # Resident cloud PLUS this job's own render-time cost: comparing the
+        # resident size alone let a 246M-point surface facade (~7 GB cloud,
+        # ~24 GB real peak) run resident on a 32 GB laptop and get
+        # OOM-killed even sequentially.
+        est_gb = (n_pts * _BYTES_PER_POINT_ESTIMATE / (1024 ** 3)
+                  + _job_render_gb(kw["render_mode"], n_pts))
         if est_gb <= _STREAM_RAM_FRACTION * avail_gb:
             continue
         if _job_can_stream(kw["render_mode"], cloud_defs):
@@ -1881,7 +2016,12 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
             )
     elif jobs <= 0:
         has_surface = any(kw.get("render_mode") == "surface" for _, kw, _ in jobs_list)
-        n_jobs = _default_auto_jobs(has_surface=has_surface)
+        per_job_gb = max(
+            (_job_render_gb(kw["render_mode"], kw["_n_points"])
+             for _, kw, _ in jobs_list if "_n_points" in kw),
+            default=0.0,
+        )
+        n_jobs = _default_auto_jobs(has_surface=has_surface, per_job_gb=per_job_gb)
     else:
         n_jobs = jobs
     n_jobs = max(1, min(n_jobs, len(jobs_list)))

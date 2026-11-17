@@ -391,7 +391,12 @@ per-section arrays. `--jobs 0` auto-sizes worker count from available RAM
 and job mix, budgeting **3 GB/worker for xray, 10 GB/worker for surface**
 mode (surface's sort-based rasterize is far more memory-hungry — do not
 flatten this split into one number, it caused a real OOM crash on a 20-core
-desktop). GUI "Process all" uses `--jobs 0`; "Process selected" and the
+desktop). Those flat figures are only **floors**: each job's
+budget scales with its cloud's point count (`cli._job_render_gb`, 72 B/pt
+surface, 24 B/pt xray -- a flat budget OOM-killed a 246M-point project on
+the 64 GB desktop), and the same estimate decides when a job streams from
+disk instead (resident cloud + render cost vs. RAM), which is what keeps a
+32 GB laptop alive on such a cloud. GUI "Process all" uses `--jobs 0`; "Process selected" and the
 background queue stay sequential. Tuning constants and the RAM-bounded
 chunked-projection internals: @docs/concurrency-memory.md.
 
@@ -476,7 +481,7 @@ as long as it is current, open source, and everything works.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.66.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.66.1** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 
