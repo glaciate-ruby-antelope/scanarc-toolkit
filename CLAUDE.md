@@ -320,7 +320,9 @@ name repeats, each element with a `building` set gets the identity
 "<building> <name>" (`project.qualified_names`: "house North" /
 "barn North" — PNG, sections.json, `--only`, FreeCAD objects and Level
 label), while its print page still shows the plain name. A name used only
-once keeps its plain identity regardless of `building`.
+once keeps its plain identity regardless of `building`. The GUI's Sections
+list is display-only and ALWAYS shows "<building> <name>" when a Building
+is set (shared name or not) — do not confuse that label with the identity.
 
 **Workflow**: run the macro → work in Top view (numpad 2) → double-click an
 element's Level in the tree to activate it (draws file into it

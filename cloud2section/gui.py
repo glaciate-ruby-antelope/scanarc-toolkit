@@ -812,14 +812,15 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         self._block_tree_signals = False
 
     def _tree_text(self, item: dict, sec_type: str, index: int) -> str:
-        """Tree row label: the element's name, plus its building in brackets
-        when the name is shared with another element -- two "North" facades
-        would otherwise be indistinguishable in the list."""
+        """Tree row label: "<building> <name>" whenever the element has a
+        Building set, else just the name -- ALWAYS, not only when the name is
+        shared with another element (user request: showing the building on
+        some rows and not others read as a bug). Display only: the element's
+        identity (`_render_ids`) still gains the building prefix only for a
+        shared name, so existing files/FreeCAD objects aren't renamed."""
         name = item.get("name", "") or f"{sec_type}_{index+1}"
         building = (item.get("building") or "").strip()
-        if building and self._rid(item) != item.get("name", ""):
-            return f"{name}  ({building})"
-        return name
+        return f"{building} {name}" if building else name
 
     def _refresh_tree_labels(self):
         """Re-label every facade/section/plan row in place (selection kept)

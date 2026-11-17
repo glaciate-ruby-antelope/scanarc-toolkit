@@ -773,8 +773,9 @@ when a name repeats, every element of that group with a Building set
 becomes `"<building> <name>"`. That identity is what the render queue,
 `--only`, sections.json, PNG filenames, drawing-number tables and FreeCAD
 object keys/Level labels use; the bare name stays in the TOML/canvas
-and on the print page; the Sections tree shows such a shared name as
-"North  (house)" (`_tree_text`, display only) (`SectionDef.title` → `PlanName`). Only a group that
+and on the print page; the Sections tree shows EVERY element with a
+Building as "<building> <name>" ("House Northfassade"), shared name or
+not (`_tree_text`, display only) (`SectionDef.title` → `PlanName`). Only a group that
 still collides afterwards (same building, or several with none) warns.
 
 Identities are *derived*, so an edit to one element can change another's:

@@ -159,12 +159,25 @@ def test_same_name_on_two_buildings_is_not_a_conflict(win, warnings):
     assert win._render_ids() == ["house North", "barn North"]
     assert "barn North" in win._bg_dirty         # rendered under its own identity
     root = win._tree_roots["facade"]             # told apart in the list
-    assert [root.child(i).text(0) for i in range(2)] == ["North  (house)", "North  (barn)"]
+    assert [root.child(i).text(0) for i in range(2)] == ["house North", "barn North"]
     assert "North" not in win._bg_dirty
 
     win._bg_maybe_start()
     argv = win._spawned[0]
     assert "barn North" in argv and "North" not in argv
+
+
+def test_list_always_shows_building_before_name(win):
+    # Also for a name used only once (where the identity stays the bare name).
+    _select(win, "facade", 0)
+    win._facade_props.building_edit.setText("House")
+    root = win._tree_roots["facade"]
+    assert [root.child(i).text(0) for i in range(2)] == ["House nord", "sud"]
+    assert win._render_ids() == ["nord", "sud"]
+    win._facade_props.name_edit.setText("Nordfassade")
+    assert root.child(0).text(0) == "House Nordfassade"
+    win._populate_tree()
+    assert win._tree_roots["facade"].child(0).text(0) == "House Nordfassade"
 
 
 def test_same_name_same_building_still_warns(win, warnings):
