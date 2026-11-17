@@ -194,8 +194,16 @@ class SectionDef:
     # auto-assigned or other overridden numbers.
     drawing_number: Optional[int] = None
     # Title-block "Building" field (BuildingName) on this element's print
-    # page; "" = left blank on the page. Pure annotation -- no render impact.
+    # page; "" = left blank on the page. No render impact -- but it does
+    # become part of the element's identity when two elements share a name
+    # (see `qualified_names`).
     building: str = ""
+    # The name exactly as written in the TOML / shown on the print page's
+    # big "plan name" field. `name` is the unique IDENTITY (`qualified_names`:
+    # "<building> <name>" when the bare name is shared with another element),
+    # which is what PNG filenames, sections.json, `--only` and FreeCAD object
+    # names key off. "" = same as `name` (a hand-built SectionDef).
+    title: str = ""
 
 
 @dataclass
@@ -237,6 +245,7 @@ class PlanDef:
     include_layout: bool = False
     drawing_number: Optional[int] = None  # manual override; None = auto (see SectionDef)
     building:    str = ""   # title-block "Building" field; "" = blank (see SectionDef)
+    title:       str = ""   # bare display name; `name` is the identity (see SectionDef)
     # Rectangular XY sub-areas with their own Z range -- see PlanRegionDef.
     # Only affects xray rendering (projection.generate_xray_plan_regions);
     # a plan with no regions renders exactly as before this feature existed.
@@ -309,6 +318,33 @@ def duplicate_names(named: "list[tuple[str, str]]") -> list[list[tuple[str, str]
     for kind, name in named:
         groups.setdefault(name_key(name), []).append((kind, name))
     return [g for g in groups.values() if len(g) > 1]
+
+
+def qualified_names(elems: "list[tuple[str, str]]") -> list[str]:
+    """Unique identities for `(name, building)` pairs, in input order (pass
+    facades + sections + plans together -- they share one namespace).
+
+    A name used by only one element IS its identity, unchanged -- so every
+    project without repeated names behaves exactly as before. When two or
+    more elements share a name (per `name_key`), each of them that has a
+    `building` set becomes "<building> <name>" instead: a "North" facade on
+    building "house" and another on "barn" render to separate PNGs and get
+    separate FreeCAD objects ("house North" / "barn North"), while both
+    still print plain "North" on their page. Members with no building keep
+    the bare name; whatever still collides afterwards (same building + same
+    name, or several with no building) is a real duplicate -- run
+    `duplicate_names` on the result.
+
+    Shared by `load_project` and the GUI so both always agree on the
+    identity of every element."""
+    counts: dict[str, int] = {}
+    for name, _b in elems:
+        counts[name_key(name)] = counts.get(name_key(name), 0) + 1
+    out = []
+    for name, building in elems:
+        b = (building or "").strip()
+        out.append(f"{b} {name}" if b and name and counts[name_key(name)] > 1 else name)
+    return out
 
 
 def project_duplicate_names(proj: "Project") -> list[list[tuple[str, str]]]:
@@ -653,6 +689,12 @@ def load_project(toml_path: Path) -> Project:
     facades = [parse_section(s) for s in data.get("facades", [])]
     sections = [parse_section(s) for s in data.get("sections", [])]
     plans = [parse_plan(p) for p in data.get("plans", [])]
+    # Identity pass: keep the TOML name as `title`, make `name` unique by
+    # folding in the building where a bare name repeats (qualified_names).
+    _elems = facades + sections + plans
+    for _el, _uid in zip(_elems, qualified_names([(e.name, e.building) for e in _elems])):
+        _el.title = _el.name
+        _el.name = _uid
 
     known = set(names)
     for item in (*facades, *sections, *plans):

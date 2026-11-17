@@ -315,6 +315,12 @@ Element names must be unique across facades, sections and plans (they
 share PNG filenames and FreeCAD object names — compared alphanumerics-only,
 so "EG 1" = "EG_1"); the GUI warns/refuses and `run` prints a `[WARNING]`
 on a duplicate (see @docs/gui-behavior.md#duplicate-element-names).
+**Exception: the same name on different buildings is allowed** — when a
+name repeats, each element with a `building` set gets the identity
+"<building> <name>" (`project.qualified_names`: "house North" /
+"barn North" — PNG, sections.json, `--only`, FreeCAD objects and Level
+label), while its print page still shows the plain name. A name used only
+once keeps its plain identity regardless of `building`.
 
 **Workflow**: run the macro → work in Top view (numpad 2) → double-click an
 element's Level in the tree to activate it (draws file into it
@@ -468,7 +474,7 @@ as long as it is current, open source, and everything works.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.65.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.66.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

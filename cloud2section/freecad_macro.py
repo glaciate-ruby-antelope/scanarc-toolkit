@@ -1306,8 +1306,18 @@ def render_macro(
             "facade":  {f.name: getattr(f, "building", "") for f in proj.facades},
             "section": {s.name: getattr(s, "building", "") for s in proj.sections},
         }
+        # Bare display name per element: `name` is the unique identity and
+        # may carry a "<building> " prefix when two elements share a name
+        # (project.qualified_names) -- the page's big plan-name field prints
+        # the name as the user typed it, the Building field carries the rest.
+        title_by_name = {
+            "plan":    {p.name: getattr(p, "title", "") for p in proj.plans},
+            "facade":  {f.name: getattr(f, "title", "") for f in proj.facades},
+            "section": {s.name: getattr(s, "title", "") for s in proj.sections},
+        }
         scale = getattr(proj, "scale", None) or _DEFAULT_SCALE
     else:
+        title_by_name = {"plan": {}, "facade": {}, "section": {}}
         numbers = {"plan": {}, "facade": {}, "section": {}}
         include_by_name = {"plan": {}, "facade": {}, "section": {}}
         building_by_name = {"plan": {}, "facade": {}, "section": {}}
@@ -1449,6 +1459,7 @@ def render_macro(
         # its Level label or PlanNr field (see compute_drawing_numbers).
         number = numbers[el.kind].get(el.name) if include_layout else None
         level_label = f"{number} {el.name}" if number is not None else el.name
+        title = title_by_name[el.kind].get(el.name) or el.name
 
         lines.append(f"# ── {el.name}")
         lines.append(
@@ -1460,7 +1471,7 @@ def render_macro(
         lines.append(
             f"_level, _level_created = _upsert_level({repr(base)}, {repr(level_label)}, "
             f"{repr(el.name)}, storey={el.kind == 'plan'}, "
-            f"plan_number={number!r}, plan_name={repr(el.name)})"
+            f"plan_number={number!r}, plan_name={repr(title)})"
         )
         tiles = compute_image_tiles(img, warnings, tile=tile_big_png)
         tiles_literal = ", ".join(
@@ -1537,7 +1548,7 @@ def render_macro(
                 # project-level building_name (that one still feeds the Arch
                 # Building object): blank here = blank on the page.
                 "BuildingName":   building_by_name[el.kind].get(el.name, "") or "",
-                "PlanName":       el.name,
+                "PlanName":       title,
                 "PlanType":       proj.plan_type,
                 "DrawnInfo":      f"Gezeichnet von {proj.drawn_by} {proj.drawn_date}".strip(),
                 "Scale":          scale,

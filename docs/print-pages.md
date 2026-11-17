@@ -118,7 +118,7 @@ against `TechDraw::DrawSVGTemplate.EditableTexts`):
 | "Bauherr" caption | `OwnerLabel` | `proj.owner_label` (one of `project.OWNER_LABEL_OPTIONS`) |
 | Bauherr name/address×2 | `OwnerName`/`OwnerAddress1/2` | owner fields |
 | Building name | `BuildingName` | the element's own `building` (TOML per facade/section/plan, GUI "Building:" field); blank when unset — deliberately NO fallback to `proj.building_name` |
-| Plan name (big) | `PlanName` | the element's own name (never the number) |
+| Plan name (big) | `PlanName` | the element's own bare name as typed (never the number, never the "<building> " identity prefix a shared name gets) |
 | Gebäudeaufnahme caption | `PlanType` | `proj.plan_type` |
 | Gezeichnet von… | `DrawnInfo` | `f"Gezeichnet von {drawn_by} {drawn_date}"` |
 | Masstab | `Scale` | `proj.scale` |

@@ -58,7 +58,7 @@ class _RenderMixin:
         st, idx = self._selected_key
         items = self._state.get(st + "s", [])
         if 0 <= idx < len(items):
-            name = items[idx].get("name", "")
+            name = self._rid(items[idx])
             if name:
                 self._run_generate(["--only", name])
 
@@ -433,10 +433,9 @@ class _RenderMixin:
     }
 
     def _element_names(self) -> list[str]:
-        return [d.get("name", "")
-                for key in ("facades", "sections", "plans")
-                for d in self._state.get(key, [])
-                if d.get("name")]
+        # Identities, not bare names: two same-named elements on different
+        # buildings are separate renders (see MainWindow._render_ids).
+        return [uid for uid in self._render_ids() if uid]
 
     @staticmethod
     def _geometry_matches(item: dict, sec_type: str, img: dict) -> bool:
@@ -486,7 +485,7 @@ class _RenderMixin:
         for key, sec_type in (("facades", "facade"), ("sections", "section"),
                               ("plans", "plan")):
             for item in self._state.get(key, []):
-                n = item.get("name")
+                n = self._rid(item) if item.get("name") else ""
                 if not n:
                     continue
                 img = images.get(n)

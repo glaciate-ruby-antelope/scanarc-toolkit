@@ -69,7 +69,9 @@ class _PropsBase(QWidget):
         self.building_edit.setPlaceholderText("(blank on print page)")
         self.building_edit.setToolTip(
             "Printed in the title block's \"Building\" field on this element's\n"
-            "layout page (TOML: building). Leave empty to print nothing there.")
+            "layout page (TOML: building). Leave empty to print nothing there.\n"
+            "Two elements may share a name (e.g. \"North\") if their "
+            "buildings differ.")
         form.addRow(self._mk_label("Building:"), self.building_edit)
         self.name_edit = _std_field(QLineEdit())
         form.addRow(self._mk_label("Name:"), self.name_edit)
@@ -94,7 +96,8 @@ class _PropsBase(QWidget):
         if others:
             self.name_warn.setText(
                 "⚠ Name already used by " + ", ".join(others)
-                + " — only one of them will be rendered/imported.")
+                + " — only one of them will be rendered/imported. "
+                "Rename it, or give each its own Building.")
             self.name_warn.show()
         else:
             self.name_warn.hide()

@@ -763,10 +763,37 @@ elements with the same name means only one is ever rendered/imported.
 - **CLI**: `cloud2section run` prints a `[WARNING] Duplicate element name`
   line per colliding group (hand-edited TOMLs).
 
+### Same name on different buildings
+
+Two buildings can each have e.g. a "North" facade. The collision above is
+checked on each element's **identity**, not its bare name
+(`project.qualified_names`, shared by `load_project` and the GUI's
+`MainWindow._render_ids`/`_rid`): a name used once is its own identity;
+when a name repeats, every element of that group with a Building set
+becomes `"<building> <name>"`. That identity is what the render queue,
+`--only`, sections.json, PNG filenames, drawing-number tables and FreeCAD
+object keys/Level labels use; the bare name stays in the TOML/canvas
+and on the print page; the Sections tree shows such a shared name as
+"North  (house)" (`_tree_text`, display only) (`SectionDef.title` → `PlanName`). Only a group that
+still collides afterwards (same building, or several with none) warns.
+
+Identities are *derived*, so an edit to one element can change another's:
+naming the barn's facade "North" turns the house's existing "North" into
+"house North" (and deleting it turns that back). Every name/building edit
+and delete therefore snapshots identities first (`_ids_snapshot`) and
+calls `_reconcile_ids` after, which renames the affected cached PNG +
+sections.json entry in place (`_try_rename_metadata_only`), falling back
+to drop + re-render. Consequence in FreeCAD: an identity change is a
+rename there too — the old "North" Level stays behind as an orphan (see
+known-issues.md), so set names/buildings up before tracing.
+
 ## Per-element Building field
 
 Facade/section/plan props carry a **Building:** row above Name (TOML:
-`building`, written only when non-empty). It is pure print-page
+`building`, written only when non-empty). It is print-page
 annotation — it feeds the title block's `BuildingName` field (see
-print-pages.md) and editing it never enqueues a re-render
+print-pages.md) — plus, only for an element whose name is shared with
+another, part of its identity (see "Same name on different buildings");
+editing it never enqueues a re-render unless that identity rename can't
+be done metadata-only
 (the field has its own `building_changed` signal → `MainWindow._on_building_changed`, separate from `changed`).

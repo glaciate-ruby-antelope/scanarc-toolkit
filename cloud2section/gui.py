@@ -45,7 +45,7 @@ from .canvas import SideViewCanvas, TopViewCanvas, WorldTransform, preview_light
 from .geometry import rotated_rect_aabb
 from .project import (
     BUILTIN_TEMPLATE_SENTINEL, CELL_SIZE_OPTIONS_MM, OWNER_LABEL_OPTIONS, PAPER_SIZE_OPTIONS,
-    PLAN_TYPES, SCALE_OPTIONS, compute_drawing_numbers_from_lists, name_key,
+    PLAN_TYPES, SCALE_OPTIONS, compute_drawing_numbers_from_lists, name_key, qualified_names,
 )
 from .layout import images_needing_tiles
 from .projection import _DEFAULT_SURFACE_POINT_SIZE
@@ -811,17 +811,40 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
             self._tree_roots[key] = item
         self._block_tree_signals = False
 
+    def _tree_text(self, item: dict, sec_type: str, index: int) -> str:
+        """Tree row label: the element's name, plus its building in brackets
+        when the name is shared with another element -- two "North" facades
+        would otherwise be indistinguishable in the list."""
+        name = item.get("name", "") or f"{sec_type}_{index+1}"
+        building = (item.get("building") or "").strip()
+        if building and self._rid(item) != item.get("name", ""):
+            return f"{name}  ({building})"
+        return name
+
+    def _refresh_tree_labels(self):
+        """Re-label every facade/section/plan row in place (selection kept)
+        -- an edit to one element can add/remove another's building suffix."""
+        self._block_tree_signals = True
+        for sec_type in ("facade", "section", "plan"):
+            root = self._tree_roots.get(sec_type)
+            items = self._state.get(sec_type + "s", [])
+            if root is None or root.childCount() != len(items):
+                continue      # tree mid-rebuild; _populate_tree relabels anyway
+            for i, d in enumerate(items):
+                root.child(i).setText(0, self._tree_text(d, sec_type, i))
+        self._block_tree_signals = False
+
     def _populate_tree(self):
         self._block_tree_signals = True
         self._build_tree_roots()
         for i, sec in enumerate(self._state.get("facades", [])):
-            ch = QTreeWidgetItem(self._tree_roots["facade"], [sec["name"] or f"facade_{i+1}"])
+            ch = QTreeWidgetItem(self._tree_roots["facade"], [self._tree_text(sec, "facade", i)])
             ch.setData(0, Qt.ItemDataRole.UserRole, ("facade", i))
         for i, sec in enumerate(self._state.get("sections", [])):
-            ch = QTreeWidgetItem(self._tree_roots["section"], [sec["name"] or f"section_{i+1}"])
+            ch = QTreeWidgetItem(self._tree_roots["section"], [self._tree_text(sec, "section", i)])
             ch.setData(0, Qt.ItemDataRole.UserRole, ("section", i))
         for i, plan in enumerate(self._state.get("plans", [])):
-            ch = QTreeWidgetItem(self._tree_roots["plan"], [plan["name"] or f"plan_{i+1}"])
+            ch = QTreeWidgetItem(self._tree_roots["plan"], [self._tree_text(plan, "plan", i)])
             ch.setData(0, Qt.ItemDataRole.UserRole, ("plan", i))
             # Regions nest under their plan -- lets "this new rectangle" be
             # selected directly from the tree even when several regions
@@ -968,15 +991,12 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         items = self._state.get(sec_type + "s", [])
         if not (0 <= index < len(items)):
             return
-        old_name = items[index].get("name", "")
+        before = self._ids_snapshot()
         items[index]["name"] = new_name
-        if old_name and old_name != new_name:
-            if not self._try_rename_metadata_only(sec_type, old_name, new_name):
-                # Full re-render path: the old name's PNG is now outdated —
-                # drop it (entry + file) instead of leaving an orphan behind.
-                self._drop_render_metadata(sec_type, old_name)
-                self._bg_discard(old_name)
-                self._bg_enqueue(new_name)
+        # Metadata-only where possible, else drop the outdated PNG + re-render
+        # -- for this element AND any other whose identity the rename shifted
+        # (a same-named element on another building, see _render_ids).
+        self._reconcile_ids(before)
         ci = self._canvas_items.get((sec_type, index))
         if ci:
             ci.set_name(new_name)
@@ -1177,7 +1197,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
             return None
 
         def pairs(key):
-            return [(d.get("name", ""), bool(d.get("include_layout")), d.get("drawing_number"))
+            return [(self._rid(d), bool(d.get("include_layout")), d.get("drawing_number"))
                     for d in self._state.get(key, [])]
 
         return compute_drawing_numbers_from_lists(
@@ -1341,9 +1361,9 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         # the end (they're dropped by the next real run, same as before).
         by_key = {(img.get("type"), img.get("name")): img for img in images}
         ordered_keys = (
-            [("facade", d.get("name")) for d in self._state.get("facades", [])]
-            + [("section", d.get("name")) for d in self._state.get("sections", [])]
-            + [("plan", d.get("name")) for d in self._state.get("plans", [])]
+            [("facade", self._rid(d)) for d in self._state.get("facades", [])]
+            + [("section", self._rid(d)) for d in self._state.get("sections", [])]
+            + [("plan", self._rid(d)) for d in self._state.get("plans", [])]
         )
         reordered = [by_key[k] for k in ordered_keys if k in by_key]
         keyset = set(ordered_keys)
@@ -1504,7 +1524,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
             _, band_item = items
             band_item.set_x_range(self._region_world_x_range(regions[r_index]))
         self._mark_dirty()
-        self._bg_enqueue(plans[plan_index].get("name", ""))
+        self._bg_enqueue(self._rid(plans[plan_index]))
 
     def _canvas_region_band_changed(self, key: tuple[int, int], z_bottom: float, z_top: float):
         plan_index, r_index = key
@@ -1519,7 +1539,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         if self._selected_region == key:
             self._load_region_props(regions[r_index])
         self._mark_dirty()
-        self._bg_enqueue(plans[plan_index].get("name", ""))
+        self._bg_enqueue(self._rid(plans[plan_index]))
 
     # ── selection ─────────────────────────────────────────────────────────────
 
@@ -1545,25 +1565,100 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
 
     _KIND_LABEL = {"facade": "facade", "section": "section", "plan": "plan"}
 
+    def _elements(self) -> "list[tuple[str, dict]]":
+        """Every facade/section/plan as (kind, state dict), in the one fixed
+        order every identity helper below shares."""
+        return [(kind, d) for kind in ("facade", "section", "plan")
+                for d in self._state.get(kind + "s", [])]
+
+    def _render_ids(self) -> list[str]:
+        """Each element's unique identity, aligned with `_elements()` --
+        project.qualified_names, the same rule `cloud2section run` applies:
+        the plain name, or "<building> <name>" when that name is shared with
+        another element (two buildings each having a "North" facade). This,
+        not the bare name, is what the render queue, `--only`, sections.json
+        and the PNG filenames are keyed by."""
+        return qualified_names([(d.get("name", ""), d.get("building", ""))
+                                for _k, d in self._elements()])
+
+    def _rid(self, item: dict) -> str:
+        """Identity (see `_render_ids`) of one element's state dict."""
+        for (_k, d), uid in zip(self._elements(), self._render_ids()):
+            if d is item:
+                return uid
+        return item.get("name", "")
+
+    def _ids_snapshot(self) -> "list[tuple[str, dict, str]]":
+        """(kind, state dict, identity) for every element -- take one BEFORE
+        a name/building edit or a delete, hand it to `_reconcile_ids` after."""
+        return [(k, d, uid) for (k, d), uid in zip(self._elements(), self._render_ids())]
+
+    def _reconcile_ids(self, before, skip: "dict | None" = None):
+        """Bring the cached renders / render queue in line after an edit that
+        may have changed element identities -- including those of elements
+        the user didn't touch: naming a second facade "North" turns the
+        existing one into "house North", deleting it turns that one back.
+
+        Per element whose identity changed (deleted ones are the caller's
+        job; `skip` = one element the caller handles itself): rename its
+        cached PNG + sections.json entry in place when possible, otherwise
+        drop the outdated render and queue a re-render under the new
+        identity. Never touches a cached render another element now answers
+        to, and never queues a render under an identity two elements share
+        (it would overwrite the other's PNG)."""
+        now = {id(d): uid for (_k, d), uid in zip(self._elements(), self._render_ids())}
+        owned = list(now.values())
+        for kind, d, old in before:
+            new = now.get(id(d))
+            if d is skip or new is None or new == old:
+                continue
+            new_ok = bool(new) and owned.count(new) == 1
+            if old in owned:
+                # Another element answers to the old identity now, so the
+                # cached render under it can't be told apart from this one's
+                # -- leave it, render this element fresh, and re-render the
+                # other too if what's cached isn't actually its geometry.
+                if new_ok:
+                    self._bg_enqueue(new)
+                if old in self._stale_export_names():
+                    self._bg_enqueue(old)
+                continue
+            if not new_ok:
+                self._bg_discard(old)
+                continue
+            was_dirty = old in self._bg_dirty
+            if old and self._try_rename_metadata_only(kind, old, new):
+                self._bg_discard(old)
+                if was_dirty:
+                    self._bg_enqueue(new)
+            else:
+                self._drop_render_metadata(kind, old)
+                self._bg_discard(old)
+                self._bg_enqueue(new)
+        self._refresh_tree_labels()
+
     def _name_conflicts(self, sec_type: str, index: int, name: str) -> list[str]:
-        """Other facades/sections/plans whose name collides with `name`
-        (project.name_key -- shared PNG / FreeCAD object namespace across
-        all three kinds), as "facade 'nord'"-style descriptions."""
+        """Other facades/sections/plans this element would collide with if
+        it were called `name` -- same identity (see `_render_ids`; compared
+        with project.name_key, the shared PNG / FreeCAD object namespace
+        across all three kinds), as "facade 'nord'"-style descriptions. Two
+        elements sharing a name on DIFFERENT buildings don't collide."""
         if not name:
             return []
-        key = name_key(name)
-        out = []
-        for kind in ("facade", "section", "plan"):
-            for i, it in enumerate(self._state.get(kind + "s", [])):
-                if (kind, i) == (sec_type, index):
-                    continue
-                other = it.get("name", "")
-                if other and name_key(other) == key:
-                    out.append(f"{self._KIND_LABEL[kind]} '{other}'")
-        return out
-
-    def _name_in_use_elsewhere(self, sec_type: str, index: int, name: str) -> bool:
-        return bool(self._name_conflicts(sec_type, index, name))
+        elems = self._elements()
+        pairs = [(d.get("name", ""), d.get("building", "")) for _k, d in elems]
+        items = self._state.get(sec_type + "s", [])
+        if not (0 <= index < len(items)):
+            return []
+        me = next((j for j, (_k, d) in enumerate(elems) if d is items[index]), None)
+        if me is None:
+            return []
+        pairs[me] = (name, pairs[me][1])
+        uids = qualified_names(pairs)
+        key = name_key(uids[me])
+        return [f"{self._KIND_LABEL[kind]} '{uids[j]}'"
+                for j, (kind, _d) in enumerate(elems)
+                if j != me and pairs[j][0] and name_key(uids[j]) == key]
 
     def _refresh_name_warning(self):
         if self._selected_key is None:
@@ -1599,8 +1694,10 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
             f"The name '{name}' is already used by " + ", ".join(others) + ".\n\n"
             "Facades, sections and plans share one namespace (image files and "
             "FreeCAD objects), so only one of them would be rendered/imported.\n"
+            "The same name is fine on different buildings: fill in a "
+            "different \"Building\" for each of them.\n\n"
             + ("The element was not renamed." if refused
-               else "Please give this element a unique name."))
+               else "Please give this element a unique name or its own Building."))
 
     def _load_region_props(self, region: dict):
         self._block_prop_signals = True
@@ -1635,7 +1732,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
             band_item.set_x_range(self._region_world_x_range(regions[r_index]))
         self._update_tree_region_label(plan_index, r_index, d["name"])
         self._mark_dirty()
-        self._bg_enqueue(plans[plan_index].get("name", ""))
+        self._bg_enqueue(self._rid(plans[plan_index]))
 
     def _select_item(self, sec_type: str, index: int,
                      from_tree=False, from_canvas=False):
@@ -1738,7 +1835,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
             ci.set_geometry(sec["p1"], sec["p2"], ci.w_front, ci.w_back)
         self._select_item(sec_type, index)
         self._mark_dirty()
-        self._bg_enqueue(sec.get("name", ""))
+        self._bg_enqueue(self._rid(sec))
 
     # ── canvas geometry callbacks ─────────────────────────────────────────────
 
@@ -1759,7 +1856,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         if self._selected_key == key:
             self._load_props(sec_type, items[index])
         self._mark_dirty()
-        self._bg_enqueue(items[index].get("name", ""))
+        self._bg_enqueue(self._rid(items[index]))
 
     def _canvas_plan_changed(self, key, z_bottom, z_top):
         _, index = key
@@ -1771,20 +1868,27 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         if self._selected_key == key:
             self._load_props("plan", plans[index])
         self._mark_dirty()
-        self._bg_enqueue(plans[index].get("name", ""))
+        self._bg_enqueue(self._rid(plans[index]))
 
     # ── properties callbacks ──────────────────────────────────────────────────
 
     def _on_building_changed(self, sec_type: str):
-        """Title-block Building field edited: pure print-page annotation,
-        read from the TOML at macro-export time -- store it, no re-render."""
+        """Title-block Building field edited: print-page annotation, read
+        from the TOML at macro-export time -- store it, no re-render. The one
+        exception is an element sharing its name with another: there the
+        building is part of the identity (see `_render_ids`), so the cached
+        render is renamed to follow it (re-rendered only if that fails)."""
         if self._block_prop_signals or self._selected_key is None:
             return
         sel_type, index = self._selected_key
         items = self._state.get(sec_type + "s", [])
         if sel_type != sec_type or not (0 <= index < len(items)):
             return
+        before = self._ids_snapshot()
         items[index]["building"] = self._props_for(sec_type)[0].building_edit.text().strip()
+        self._reconcile_ids(before)
+        self._update_tree_label(sec_type, index, items[index].get("name", ""))
+        self._refresh_name_warning()
         self._mark_dirty()
 
     def _on_props_changed(self, sec_type: str):
@@ -1793,13 +1897,13 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         sel_type, index = self._selected_key
         if sel_type != sec_type:
             return
-        old_name = ""
         old_include = False
+        before = self._ids_snapshot()
         if sec_type in ("facade", "section"):
             items = self._state.get(sec_type + "s", [])
             if not (0 <= index < len(items)):
                 return
-            old_name = items[index].get("name", "")
+            me = items[index]
             old_include = bool(items[index].get("include_layout"))
             d = self._props_for(sec_type)[0].get_state()
             items[index].update(d)
@@ -1813,7 +1917,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
             plans = self._state.get("plans", [])
             if not (0 <= index < len(plans)):
                 return
-            old_name = plans[index].get("name", "")
+            me = plans[index]
             old_include = bool(plans[index].get("include_layout"))
             d = self._plan_props.get_state()
             plans[index].update(d)
@@ -1825,15 +1929,21 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         self._mark_dirty()
         new_name = d.get("name", "")
         self._refresh_name_warning()
-        if old_name and old_name != new_name:
+        # The queue is keyed by identity (see _render_ids), not the bare name.
+        old_id = next((uid for _k, it, uid in before if it is me), "")
+        new_id = self._rid(me)
+        # A rename can shift OTHER elements' identities too (a same-named
+        # element on another building gains/loses its building prefix).
+        self._reconcile_ids(before, skip=me)
+        if old_id and old_id != new_id:
             # Renamed: old PNG name is obsolete -- unless another element
-            # still carries that name (renaming one of a duplicate pair).
-            if not self._name_in_use_elsewhere(sec_type, index, old_name):
-                self._bg_discard(old_name)
-        # Never render under a name another element already owns: the PNG
-        # (and its sections.json entry) would overwrite that element's.
-        if not self._name_in_use_elsewhere(sec_type, index, new_name):
-            self._bg_enqueue(new_name)
+            # still carries that identity (renaming one of a duplicate pair).
+            if old_id not in self._render_ids():
+                self._bg_discard(old_id)
+        # Never render under an identity another element already owns: the
+        # PNG (and its sections.json entry) would overwrite that element's.
+        if not self._name_conflicts(sec_type, index, new_name):
+            self._bg_enqueue(new_id)
         # Toggling include_layout shifts the drawing numbers of every element
         # after this one (and the 900+ shelf) — reconcile their cached PNG
         # filenames without re-rendering them (same bug class as a reorder;
@@ -1843,9 +1953,10 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
 
     def _update_tree_label(self, sec_type: str, index: int, name: str):
         root = self._tree_roots.get(sec_type)
-        if root and 0 <= index < root.childCount():
+        items = self._state.get(sec_type + "s", [])
+        if root and 0 <= index < root.childCount() and index < len(items):
             self._block_tree_signals = True
-            root.child(index).setText(0, name or f"{sec_type}_{index+1}")
+            root.child(index).setText(0, self._tree_text(items[index], sec_type, index))
             self._block_tree_signals = False
 
     def _update_tree_region_label(self, plan_index: int, region_index: int, name: str):
@@ -1907,13 +2018,17 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
                     regions.pop(r_index)
             touched_plans.add(plan_index)
         for plan_index in touched_plans:
-            self._bg_enqueue(plans[plan_index].get("name", ""))
+            self._bg_enqueue(self._rid(plans[plan_index]))
 
         # Group by type and delete each type's indices in descending order so
         # removing one doesn't shift the meaning of the others still queued.
         by_type: dict[str, list[int]] = {}
         for sec_type, index in other_keys:
             by_type.setdefault(sec_type, []).append(index)
+        # Identities as of BEFORE any pop: removing one of two same-named
+        # elements changes the survivor's identity (see _render_ids).
+        before = self._ids_snapshot()
+        id_of = {id(d): uid for _k, d, uid in before}
 
         for sec_type, indices in by_type.items():
             items = self._state.get(sec_type + "s", [])
@@ -1921,7 +2036,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
             for index in sorted(set(indices), reverse=True):
                 if not (0 <= index < len(items)):
                     continue
-                name = items[index].get("name", "")
+                name = id_of.get(id(items[index]), "")
                 self._bg_discard(name)
                 # Drop the cached render too — a deleted element's PNG must
                 # not linger on disk or in sections.json (it would otherwise
@@ -1939,6 +2054,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
                         new_items[(st, idx)] = item
                 self._canvas_items = new_items
 
+        self._reconcile_ids(before)   # survivors whose identity just changed
         # Removing an element with a print page shifts every later element's
         # drawing number: reconcile the cached PNG filenames right away.
         self._renumber_metadata_only()
@@ -2006,7 +2122,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         self._add_facade_canvas_item(sec_type, index, new_item)
         self._populate_tree()
         self._mark_dirty()
-        self._bg_enqueue(new_item["name"])
+        self._bg_enqueue(self._rid(new_item))
         self._select_item(sec_type, index)
 
     def _on_plan_drawn(self, z_bottom: float, z_top: float):
@@ -2024,7 +2140,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         self._add_plan_canvas_item(index, new_plan)
         self._populate_tree()
         self._mark_dirty()
-        self._bg_enqueue(new_plan["name"])
+        self._bg_enqueue(self._rid(new_plan))
         self._select_item("plan", index)
 
     def _unique_region_name(self, plan: dict, base: str) -> str:
@@ -2064,7 +2180,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         r_index = len(plan["regions"]) - 1
         self._populate_tree()
         self._mark_dirty()
-        self._bg_enqueue(plan.get("name", ""))
+        self._bg_enqueue(self._rid(plan))
         self._select_region(plan_index, r_index)
 
     # ── "Align to Building Axes" ─────────────────────────────────────────────

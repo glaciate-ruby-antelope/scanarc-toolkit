@@ -44,7 +44,8 @@ def _warn_duplicate_names(proj: Project) -> None:
         listed = ", ".join(f"{kind} '{name}'" for kind, name in group)
         click.echo(
             f"    [WARNING] Duplicate element name: {listed} -- only one of "
-            "these will be rendered/imported; rename them to be unique.",
+            "these will be rendered/imported; rename them to be unique, or "
+            "give them different `building` values.",
             err=True,
         )
 
@@ -1706,6 +1707,14 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
 
     # Filter by --only if given
     filter_names = set(only) if only else None
+    if filter_names:
+        # `--only North` also selects elements whose identity got a building
+        # prefix ("house North", see project.qualified_names) by their bare
+        # TOML name -- unless that exact identity exists too.
+        _all = proj.facades + proj.sections + proj.plans
+        _ids = {e.name for e in _all}
+        for _n in [n for n in filter_names if n not in _ids]:
+            filter_names |= {e.name for e in _all if e.title == _n}
 
     def should_process(name: str) -> bool:
         return filter_names is None or name in filter_names
@@ -2284,7 +2293,8 @@ def probe(project_file: Path, section_name: str):
 
     all_secs = [(s, "facade") for s in proj.facades] + \
                [(s, "section") for s in proj.sections]
-    match = next(((s, t) for s, t in all_secs if s.name == section_name), None)
+    match = (next(((s, t) for s, t in all_secs if s.name == section_name), None)
+             or next(((s, t) for s, t in all_secs if s.title == section_name), None))
     if match is None:
         raise click.ClickException(
             f"No facade or section named '{section_name}'. "
