@@ -428,7 +428,7 @@ def test_compute_image_tiles_sweeps_all_when_back_under_budget(tmp_path, monkeyp
 
 def test_compute_image_tiles_tile_false_downsamples_instead(tmp_path, monkeypatch):
     """tile_big_png=False (project opt-out) restores the old lossy
-    single-sidecar LANCZOS downsample instead of the tile grid."""
+    single-sidecar downsample instead of the tile grid."""
     import cloud2section.layout as layout_mod
     monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 1)
     png = tmp_path / "el.png"
@@ -445,6 +445,63 @@ def test_compute_image_tiles_tile_false_downsamples_instead(tmp_path, monkeypatc
         assert im.size[0] < 100 and im.size[1] < 100   # downscaled, not cropped
     assert any("downsampled copy" in w for w in warnings)
     assert not list(tmp_path.glob("el_cadtile_*"))
+
+
+def test_cadview_xray_keeps_source_grey_levels(tmp_path, monkeypatch):
+    """An X-ray (L) render's cadview must only contain grey levels the
+    source already has (BOX + snap) -- LANCZOS's in-between greys made the
+    downsampled sidecar bigger on disk than the full-res original."""
+    import numpy as np
+    import cloud2section.layout as layout_mod
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 60 * 60)
+    rng = np.random.default_rng(0)
+    levels = np.array([0, 40, 90, 200, 255], dtype=np.uint8)
+    arr = levels[rng.integers(0, len(levels), (100, 100))]
+    arr[:, :50] = 0                                   # big flat area + hard edge
+    png = tmp_path / "el.png"
+    Image.fromarray(arr, "L").save(png)
+    tiles = compute_image_tiles(_img_placement(png, 10000.0, 10000.0), [], tile=False)
+    with Image.open(tiles[0].filepath) as im:
+        out = np.asarray(im)
+        assert im.mode == "L"
+        assert im.text.get("c2s-cadview") == layout_mod._CADVIEW_METHOD
+    assert set(np.unique(out)) <= set(levels.tolist())
+
+
+def test_cadview_transparent_xray_keeps_flat_ink_and_alpha_levels(tmp_path, monkeypatch):
+    """Transparent X-ray renders (LA: flat ink grey, density in alpha -- the
+    GUI default) keep one ink value and only the source's alpha levels."""
+    import numpy as np
+    import cloud2section.layout as layout_mod
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 60 * 60)
+    rng = np.random.default_rng(1)
+    alphas = np.array([0, 30, 120, 255], dtype=np.uint8)
+    arr = np.empty((100, 100, 2), dtype=np.uint8)
+    arr[..., 0] = 255
+    arr[..., 1] = alphas[rng.integers(0, len(alphas), (100, 100))]
+    png = tmp_path / "el.png"
+    Image.fromarray(arr, "LA").save(png)
+    tiles = compute_image_tiles(_img_placement(png, 10000.0, 10000.0), [], tile=False)
+    with Image.open(tiles[0].filepath) as im:
+        assert im.mode == "LA"
+        out = np.asarray(im)
+    assert set(np.unique(out[..., 0])) == {255}
+    assert set(np.unique(out[..., 1])) <= set(alphas.tolist())
+
+
+def test_cadview_regenerates_when_written_by_older_method(tmp_path, monkeypatch):
+    """A sidecar from an older downsample method (no method stamp) is rebuilt
+    even though its mtime is newer than the source."""
+    import cloud2section.layout as layout_mod
+    monkeypatch.setattr(layout_mod, "_CAD_TEXTURE_PIXEL_BUDGET", 1)
+    png = tmp_path / "el.png"
+    Image.new("L", (100, 100), 128).save(png)
+    sidecar = tmp_path / "el_cadview.png"
+    Image.new("L", (3, 3), 7).save(sidecar)            # stale, unstamped
+    compute_image_tiles(_img_placement(png, 10000.0, 10000.0), [], tile=False)
+    with Image.open(sidecar) as im:
+        assert im.text.get("c2s-cadview") == layout_mod._CADVIEW_METHOD
+        assert im.getpixel((0, 0)) == 128
 
 
 def test_compute_image_tiles_toggle_sweeps_the_other_modes_sidecar(tmp_path, monkeypatch):

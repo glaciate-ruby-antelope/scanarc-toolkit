@@ -338,7 +338,16 @@ tiling (for oversized renders), and the `export images` raw-PNG dump are
 documented in @docs/exports.md. While tiling (`tile_big_png`) is off, the
 GUI detects renders too big for CAD after Process / before an export,
 explains the lossy-downsample problem, and asks whether to enable "Create
-tiles for PNG" (see @docs/gui-behavior.md). TechDraw print pages (opt-in per element via
+tiles for PNG" (see @docs/gui-behavior.md). That untiled `_cadview.png`
+downsample (`layout._downsample`) uses **BOX + snap back to the source's
+own grey levels for X-ray (`L`/`LA`) renders** — do not switch it back to
+LANCZOS: an X-ray uses only ~33 greys in big flat areas, and LANCZOS's
+in-between greys made the smaller copy bigger on disk than the original
+(12 MB render → 17 MB cadview; box-snap gives 5.5 MB). Colour renders keep
+LANCZOS. Sidecars carry a `c2s-cadview` PNG text stamp
+(`_CADVIEW_METHOD`); bump it when the method changes so existing copies
+regenerate. Max PNG compression on full renders was measured and rejected
+(1–4% smaller, ~5x slower save). TechDraw print pages (opt-in per element via
 `page_template` + `include_layout`), the title-block SVG, georeference, and
 plan numbering are documented in @docs/print-pages.md.
 
@@ -481,7 +490,7 @@ as long as it is current, open source, and everything works.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.66.1** (pyproject.toml carries the same version — keep in sync)
+Current: **0.66.2** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

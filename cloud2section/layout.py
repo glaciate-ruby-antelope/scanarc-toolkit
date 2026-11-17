@@ -20,6 +20,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 # Our renders are large but trusted local files; PIL's decompression-bomb
@@ -428,7 +429,8 @@ def compute_layout(meta: dict) -> Layout:
 #
 # An oversized render is handled one of two ways. **Default (project
 # `tile_big_png = false`, off): downsample it into a single shared
-# `<stem>_cadview.png` sidecar** (LANCZOS-resized, `_downsample_whole_tile`)
+# `<stem>_cadview.png` sidecar** (BOX-resized, X-ray greys snapped back to
+# the source's own levels -- `_downsample`, `_downsample_whole_tile`)
 # — genuinely lossy: a facade traced at survey resolution loses that
 # resolution the moment it crosses either budget — but it stays one object,
 # faster to drag around a CAD viewport than many small ones. **Opt in
@@ -523,9 +525,68 @@ def _sweep_stale_cadview(src: Path) -> None:
         pass
 
 
+# How a `_cadview` sidecar is downsampled, stamped into the PNG as a text
+# chunk so a sidecar written by an older method is regenerated even when its
+# mtime is newer than the source (the mtime cache alone would keep it forever).
+_CADVIEW_METHOD = "box-snap-1"
+
+
+def _cadview_method(path: Path) -> str | None:
+    try:
+        with Image.open(path) as im:
+            return getattr(im, "text", {}).get("c2s-cadview")
+    except OSError:
+        return None
+
+
+def _cadview_pnginfo():
+    from PIL.PngImagePlugin import PngInfo
+    info = PngInfo()
+    info.add_text("c2s-cadview", _CADVIEW_METHOD)
+    return info
+
+
+def _snap_to_levels(resized: np.ndarray, source: np.ndarray) -> np.ndarray:
+    """Round every value of `resized` to the nearest value that actually
+    occurs in `source`, per channel."""
+    out = np.empty_like(resized)
+    r3 = resized.reshape(resized.shape[0], resized.shape[1], -1)
+    s3 = source.reshape(source.shape[0], source.shape[1], -1)
+    o3 = out.reshape(r3.shape)
+    for c in range(r3.shape[2]):
+        levels = np.unique(s3[..., c]).astype(np.int16)
+        vals = r3[..., c].astype(np.int16)
+        if len(levels) == 1:
+            o3[..., c] = levels[0]
+            continue
+        idx = np.clip(np.searchsorted(levels, vals), 1, len(levels) - 1)
+        lo, hi = levels[idx - 1], levels[idx]
+        o3[..., c] = np.where(vals - lo <= hi - vals, lo, hi)
+    return out
+
+
+def _downsample(im: Image.Image, new_size: tuple[int, int]) -> Image.Image:
+    """Shrink a render for the `_cadview` sidecar.
+
+    X-ray renders (`L`/`LA`) only use a few dozen grey levels in large flat
+    areas -- that's what makes their PNG small. LANCZOS blended them into
+    hundreds of in-between greys plus edge ringing, so the *smaller* sidecar
+    came out ~40% *bigger* on disk than the full-resolution original (real
+    report: 12 MB render -> 17 MB cadview). BOX (area average, no ringing)
+    followed by snapping back to the source's own grey levels keeps the look
+    and gives ~1/3 the size. Colour surface renders (RGB/RGBA) use the whole
+    0-255 range per channel, so neither BOX nor snapping buys anything there
+    (measured: 17.5 -> 17.0 MB) -- they keep the sharper LANCZOS."""
+    if im.mode not in ("L", "LA"):
+        return im.resize(new_size, Image.Resampling.LANCZOS)
+    small = im.resize(new_size, Image.Resampling.BOX)
+    snapped = _snap_to_levels(np.asarray(small), np.asarray(im))
+    return Image.fromarray(snapped, im.mode)
+
+
 def _downsample_whole_tile(img: ImagePlacement, src: Path, size: tuple[int, int],
                            mode: str, warnings: list[str]) -> ImageTile:
-    """The old (pre-v0.33.0) oversized-image strategy: a single LANCZOS-
+    """The old (pre-v0.33.0) oversized-image strategy: a single
     downsampled `<stem>_cadview.png` sidecar, mtime-cached like the tile
     crops. Genuinely lossy -- kept as the `tile_big_png = false` opt-out for
     projects that prefer fewer objects / faster CAD-viewport dragging over
@@ -536,9 +597,10 @@ def _downsample_whole_tile(img: ImagePlacement, src: Path, size: tuple[int, int]
     scale = min(byte_scale, px_scale)
     new_size = (max(1, int(w * scale)), max(1, int(h * scale)))
     sidecar = src.with_name(src.stem + "_cadview.png")
-    if not sidecar.is_file() or sidecar.stat().st_mtime < src.stat().st_mtime:
+    if (not sidecar.is_file() or sidecar.stat().st_mtime < src.stat().st_mtime
+            or _cadview_method(sidecar) != _CADVIEW_METHOD):
         with Image.open(src) as im:
-            im.resize(new_size, Image.Resampling.LANCZOS).save(sidecar)
+            _downsample(im, new_size).save(sidecar, pnginfo=_cadview_pnginfo())
     warnings.append(
         f"{img.label}: {w}x{h} exceeds what most CADs/FreeCAD can "
         f"reliably display — references a downsampled copy {sidecar.name} "

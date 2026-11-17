@@ -271,7 +271,7 @@ class Project:
                                     # from_toml's own default actually tracks transparent_background
                                     # (see this class's module docstring); this bare field default
                                     # only applies to a Project built without going through from_toml
-    tile_big_png:    bool = False  # lossless 5x5m CAD tiling for oversized renders (off = old single-image LANCZOS downsample)
+    tile_big_png:    bool = False  # lossless 5x5m CAD tiling for oversized renders (off = old single-image downsample)
     page_template:   Optional[Path] = None   # SVG TechDraw title-block template, resolved absolute
     project_code:    str = ""              # 3-letter code; short Building BIM object label
     project_street:  str = ""

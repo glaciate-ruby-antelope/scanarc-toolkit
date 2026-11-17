@@ -87,7 +87,7 @@ Two independent CAD-compatibility ceilings apply to every rendered PNG:
   `SoTexture2` — independent of colour mode/bytes-per-pixel; a greyscale
   render can sail past the byte budget while still exceeding this one).
 
-Default (untiled) behaviour: an oversized image is LANCZOS-downsampled
+Default (untiled) behaviour: an oversized image is downsampled (X-ray: BOX filter + greys snapped back to the source's own levels, so the sidecar stays small; colour: LANCZOS)
 into a single shared `<name>_cadview.png` sidecar — genuinely lossy.
 
 **With `tile_big_png = true`**: `compute_image_tiles` crops the
