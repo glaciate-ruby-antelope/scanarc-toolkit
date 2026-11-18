@@ -308,8 +308,11 @@ never moves already-traced content (escape hatch: delete the `"layout"`
 key). Full macro internals — object naming,
 datum-cross merging, standard `Draft::Layer` set, bundled utility macros
 (`ScanArcExportPDF`/`ScanArcExportDXF`/`ScanArcLightDark`/
-`ScanArcSurfaceToSpace`), per-machine path remap:
-@docs/freecad-macro.md.
+`ScanArcSurfaceToSpace`/`ScanArcTrim`), per-machine path remap:
+@docs/freecad-macro.md. `ScanArcTrim` is a Sketcher-style "trim edge" click tool for Draft
+linework (removes the clicked piece between its nearest crossings with any
+visible object); it must never run a whole-document recompute -- that
+re-ran every TechDraw page per click and crashed FreeCAD on a real drawing.
 
 Element names must be unique across facades, sections and plans (they
 share PNG filenames and FreeCAD object names — compared alphanumerics-only,
@@ -490,7 +493,7 @@ as long as it is current, open source, and everything works.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.66.2** (pyproject.toml carries the same version — keep in sync)
+Current: **0.67.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

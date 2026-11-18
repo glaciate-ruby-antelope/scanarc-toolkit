@@ -198,6 +198,28 @@ macro emits).
   channel is the whole image's ink) to detect this case up front and
   leaves those images untouched with an explanation in the result dialog,
   instead of silently doing nothing.
+- **`ScanArcTrim.FCMacro`** — the Sketcher's "Trim edge" for Draft
+  linework (Draft has no equivalent: Trimex only shortens/extends from an
+  end, Split needs manual points). A modal click tool (view
+  `addEventCallback`; Esc/right-click/re-running the macro ends it): the
+  clicked piece of a Draft line/wire/rectangle/polygon/circle/arc is
+  removed between its nearest crossings with every **visible** object
+  (user decision: all visible, not just the active Level; "visible" = the object's own Visibility, plus only App::Part-style GeoFeatureGroup parents -- a plain group/Level/layer's own flag is often False while its members show, and checking it once made every real drawing look empty) plus the same
+  wire's own non-adjacent segments; no crossing on a side = trim to that
+  end, none at all = delete. Cutters are flattened onto the target's Z
+  (plan-view crossings); containers (`Group` holders) are skipped as
+  cutters since a BuildingPart's shape repeats its children. Survivors are
+  NEW Draft Wires/arcs (consecutive straight segments → one wire) carrying
+  the original's view style and the same groups/Level/Draft layer; one
+  transaction per trim. **Recomputes only the new pieces, never the whole document** — a full `doc.recompute()` re-ran every TechDraw `DrawViewDraft` (Python SVG export) per click: seconds per trim on a real drawing, and FreeCAD segfaulted inside it (GC in `DrawViewDraft::execute`) during a fast series of trims; pages refresh on the user's next Recompute. Clicks are also never queued: one trim at a time (`busy`/`pending`), a click during a trim is dropped, so a trim can't start re-entrantly while Draft/TechDraw spins the event loop. Group/layer parents are found by scanning the
+  document, not `obj.InList` — a Draft layer's hidden `Group` link doesn't
+  appear in its members' InList (verified, FreeCAD 1.1.4). Refuses objects
+  something else is built from (wall base wire, clone source), non-flat
+  targets, B-splines/ellipses, and disconnected multi-part shapes. The
+  trim runs via `QTimer.singleShot(0)` so FreeCAD's own click-selection
+  never touches the just-deleted object. Geometry core (`trim_at`) is
+  GUI-independent; exec the file with `_SCANARC_TRIM_NO_AUTORUN = True` in
+  its globals under `FreeCADCmd` to test it headlessly.
 - **`ScanArcSurfaceToSpace.FCMacro`** (renamed from
   `ScanArcMakeSpaceFromPolyline.FCMacro` in v0.62.0) — not tied to a
   cloud2section project (no `sections.json`/layout consumed): extrudes the
