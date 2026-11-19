@@ -462,7 +462,8 @@ as long as it is current, open source, and everything works.
   user in one or two plain sentences what is outdated and offer to update;
   if `UP TO DATE`, say nothing.
 - **Libraries**: `bash tools/update.sh` — re-resolves `requirements.lock`
-  to the newest releases (with hashes), installs them into the venv,
+  (and `rust/Cargo.lock`, the native core's crates) to the newest releases
+  (with hashes), installs them into the venv / rebuilds the core,
   regenerates the licence list, runs all tests, and **rolls everything back
   automatically if a test fails or a licence isn't a recognised open-source
   one**. After a successful run: Flatpak build, quick manual smoke test by

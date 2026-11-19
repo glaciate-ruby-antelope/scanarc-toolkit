@@ -72,11 +72,14 @@ session that touches this.
 - [ ] Ship it: Flatpak needs `org.freedesktop.Sdk.Extension.rust-stable` and
       vendored crates (`cargo vendor` / flatpak-cargo-generator) for the
       offline build
-- [ ] Licences: extend `tools/gen_licenses.py` + `tests/test_licenses.py` to
-      credit Rust crates (`cargo metadata` / cargo-about), not just
-      `requirements.lock`
-- [ ] Updates: teach `tools/check_updates.py` / `tools/update.sh` about
-      `Cargo.lock` (cargo update + test gate + rollback) and rustup
+- [x] Licences: `tools/gen_licenses.py` credits every crate reachable via
+      normal deps (`cargo metadata --locked`) in THIRD_PARTY_LICENSES.md and
+      writes their full texts to `THIRD_PARTY_LICENSES_RUST.txt`;
+      `tests/test_licenses.py` checks both against Cargo.lock
+- [x] Updates: `check_updates.py` reports `cargo update --dry-run` +
+      `rustup check`; `update.sh` also runs `cargo update`, rebuilds the core,
+      tests with AND without it, and rolls back Cargo.lock + both licence
+      files on failure (first run: ndarray 0.16.1 -> 0.17.2, all green)
 
 ## Stage 2 — CLI in Rust (single native binary)
 

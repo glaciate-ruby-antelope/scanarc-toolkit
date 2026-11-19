@@ -31,4 +31,4 @@ cloud2section-ui = "cloud2section.gui:main"
 where = ["."]
 
 [tool.setuptools.package-data]
-cloud2section = ["resources/*.svg", "resources/*.FCMacro", "resources/*.md"]
+cloud2section = ["resources/*.svg", "resources/*.FCMacro", "resources/*.md", "resources/*.txt"]

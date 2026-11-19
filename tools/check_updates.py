@@ -7,13 +7,17 @@ Checks (changes nothing):
   1. pinned libraries in requirements.lock vs the newest releases on PyPI
   2. the Flatpak runtime in the manifest: end-of-life? newer one available?
   3. the dev venv's Python vs the newest stable Python uv knows about
+  4. the Rust crates in rust/Cargo.lock (`cargo update --dry-run`) and the
+     Rust toolchain (`rustup check`) -- skipped when Rust isn't installed
 
 Ends with one summary line starting "UP TO DATE" or "UPDATES AVAILABLE".
 To apply library updates safely (tests gate, auto-rollback): tools/update.sh
 """
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -71,11 +75,33 @@ def check_python() -> list[str]:
     return []
 
 
+def _rust_tool(name: str) -> str | None:
+    found = shutil.which(name) or os.path.expanduser(f"~/.cargo/bin/{name}")
+    return found if os.path.exists(found) else None
+
+
+def check_rust() -> list[str]:
+    cargo, rustup = _rust_tool("cargo"), _rust_tool("rustup")
+    if not cargo:
+        return []
+    notes = []
+    r = run([cargo, "update", "--dry-run", "--manifest-path", "rust/Cargo.toml"])
+    if r.returncode != 0:
+        print("  (could not query crates.io: " + (r.stderr.strip().splitlines() or ["?"])[-1] + ")")
+    notes += [f"crate {m.group(1)} {m.group(2)} -> {m.group(3)}"
+              for m in re.finditer(r"Updating (\S+) v(\S+) -> v(\S+)", r.stderr)]
+    if rustup:
+        r = run([rustup, "check"])
+        notes += [f"Rust toolchain: {line.strip()}" for line in r.stdout.splitlines()
+                  if "update available" in line.lower()]
+    return notes
+
+
 def main() -> None:
     age_days = int((time.time() - LOCK.stat().st_mtime) / 86400)
     print(f"cloud2section update check  (requirements.lock last changed {age_days} day(s) ago)")
     sections = [("Libraries", check_libraries()), ("Flatpak runtime", check_runtime()),
-                ("Python", check_python())]
+                ("Python", check_python()), ("Rust (native core)", check_rust())]
     total = 0
     for title, items in sections:
         if title != "Python":
