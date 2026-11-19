@@ -231,3 +231,146 @@ def test_thread_setting_reaches_accumulator(monkeypatch):
     u, v, w = _random_slab(10_000, seed=15)
     projection._xray_accumulate_rust(u, v, w, 0.0, 0.0, 0.05, 260, 150, 64, -0.3, 0.6)
     assert seen and seen[0][3] == 3
+
+
+# ── GUI preview streaming (top + side) ───────────────────────────────────
+
+def _preview_cloud(n=150_000, seed=21):
+    rng = np.random.default_rng(seed)
+    return np.column_stack([
+        rng.uniform(-6, 9, n), rng.uniform(-3, 4, n), rng.uniform(-0.5, 7.0, n),
+    ])
+
+
+def _imgs_equal(a, b):
+    assert a.mode == b.mode and a.size == b.size
+    np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+
+@pytest.mark.parametrize("n_files", [1, 7])
+def test_preview_top_and_side_identical(monkeypatch, n_files):
+    monkeypatch.setattr(projection, "_chunk_pts", lambda: 11_003)
+    parts = np.array_split(_preview_cloud(), n_files)
+    args = (lambda i: parts[i], list(range(n_files)))
+    got = projection.render_top_and_side_streaming(*args, cell_size=0.01)
+    monkeypatch.setattr(projection, "_rust", None)
+    ref = projection.render_top_and_side_streaming(*args, cell_size=0.01)
+    _imgs_equal(got[0], ref[0]); _imgs_equal(got[2], ref[2])
+    assert got[1] == ref[1] and got[3] == ref[3]
+
+
+def test_preview_flat_cloud_identical(monkeypatch):
+    """Zero depth range on one axis (all z equal) -> layer 0 everywhere."""
+    pts = _preview_cloud(seed=22)
+    pts[:, 2] = 1.25
+    args = (lambda i: pts, [0])
+    got = projection.render_top_and_side_streaming(*args, cell_size=0.02)
+    monkeypatch.setattr(projection, "_rust", None)
+    ref = projection.render_top_and_side_streaming(*args, cell_size=0.02)
+    _imgs_equal(got[0], ref[0]); _imgs_equal(got[2], ref[2])
+
+
+@pytest.mark.parametrize("view", ["render_top_view_streaming", "render_side_view_streaming"])
+def test_preview_single_view_identical(monkeypatch, view):
+    parts = np.array_split(_preview_cloud(seed=23), 3)
+    fn = getattr(projection, view)
+    got = fn(lambda i: parts[i], [0, 1, 2], cell_size=0.01)
+    monkeypatch.setattr(projection, "_rust", None)
+    ref = fn(lambda i: parts[i], [0, 1, 2], cell_size=0.01)
+    _imgs_equal(got[0], ref[0])
+    assert got[1:] == ref[1:]
+
+
+def test_preview_empty_accumulation_raises():
+    grid = projection._StreamVoxels(10, 10, 64, 0.0, 0.0, 0.1, 0.0, 1.0)
+    with pytest.raises(ValueError, match="No points found"):
+        grid.image()
+
+
+# ── Surface mode: depth-buffer rasterize ─────────────────────────────────
+
+def _raster_both(u, v, w, c, u_min, v_min, cell, n_cols, n_rows):
+    args = (u, v, w, c, u_min, v_min, cell, n_cols, n_rows)
+    ref = projection._rasterize_depth_rgb_numpy(*args)
+    got = projection._rasterize_depth_rgb_rust(*args)
+    for g, r in zip(got, ref):
+        assert g.dtype == r.dtype and g.shape == r.shape
+        np.testing.assert_array_equal(g, r)
+    # also bit-level for depth (-0.0 vs 0.0, NaN payloads)
+    np.testing.assert_array_equal(got[0].view(np.uint32), ref[0].view(np.uint32))
+    return ref
+
+
+@pytest.mark.parametrize("with_color", [True, False])
+def test_rasterize_random_matches(with_color):
+    rng = np.random.default_rng(31)
+    n = 400_000
+    u, v, w = _random_slab(n, seed=31, depth=(-3.0, 0.0))
+    c = rng.integers(0, 256, (n, 3), dtype=np.uint8) if with_color else None
+    ref = _raster_both(u, v, w, c, -0.2, -0.1, 0.01, 1250, 720)
+    assert np.isfinite(ref[0]).sum() > 0
+
+
+def test_rasterize_ties_nan_signed_zero_and_outliers():
+    """Many exact-w ties per pixel (lower index must win), +0/-0 (a tie for
+    the sort), NaN depths (never beat a real one; NaN-only pixel keeps its
+    lowest-index NaN), +/-inf depths, NaN/huge u/v."""
+    rng = np.random.default_rng(32)
+    n = 120_000
+    u = rng.uniform(0, 2, n).astype(np.float32)
+    v = rng.uniform(0, 1, n).astype(np.float32)
+    w = rng.choice(np.array([-1.0, -0.5, 0.0, -0.0, 0.25], dtype=np.float32), n)
+    w[::97] = np.nan
+    w[::1013] = np.inf
+    w[::1019] = -np.inf
+    u[::5003] = np.nan
+    v[::7001] = 1e30
+    # a pixel holding ONLY NaN-depth points
+    u = np.concatenate([u, np.full(4, 50.0, np.float32)])
+    v = np.concatenate([v, np.full(4, 50.0, np.float32)])
+    w = np.concatenate([w, np.full(4, np.nan, np.float32)])
+    c = rng.integers(0, 256, (len(u), 3), dtype=np.uint8)
+    with np.errstate(invalid="ignore"):
+        _raster_both(u, v, w, c, 0.0, 0.0, 0.05, 1100, 1100)
+        _raster_both(u, v, w, None, 0.0, 0.0, 0.05, 1100, 1100)
+
+
+@pytest.mark.parametrize("overrides", [None, {0: 3, 1: 1}])
+def test_generate_surface_image_identical(monkeypatch, overrides):
+    rng = np.random.default_rng(33)
+    n = 250_000
+    pts = np.column_stack([
+        rng.uniform(0, 10, n), rng.uniform(0, 2, n), rng.uniform(0, 6, n),
+    ])
+    col = rng.integers(0, 256, (n, 3), dtype=np.uint8)
+    src = rng.integers(0, 2, n).astype(np.uint16)
+    origin, u_hat, v_hat, n_hat, _ = define_vertical_plane([0.0, 0.0], [10.0, 0.0])
+    kw = dict(cell_size=0.01, w_min=-10_000.0, w_max=0.0, auto_cell=True,
+              source=src, point_size_overrides=overrides)
+    img_r, *b_r = projection.generate_surface(pts, col, origin, u_hat, v_hat, n_hat, **kw)
+    monkeypatch.setattr(projection, "_rust", None)
+    img_n, *b_n = projection.generate_surface(pts, col, origin, u_hat, v_hat, n_hat, **kw)
+    assert b_r == b_n
+    _imgs_equal(img_r, img_n)
+
+
+@pytest.mark.parametrize("overrides", [None, {0: 3}])
+def test_surface_streaming_identical(monkeypatch, overrides):
+    rng = np.random.default_rng(34)
+    n = 200_000
+    pts = np.column_stack([
+        rng.uniform(0, 10, n), rng.uniform(0, 2, n), rng.uniform(0, 6, n),
+    ])
+    col = rng.integers(0, 256, (n, 3), dtype=np.uint8)
+    parts = np.array_split(np.arange(n), 6)
+    origin, u_hat, v_hat, n_hat, _ = define_vertical_plane([0.0, 0.0], [10.0, 0.0])
+    args = (lambda i: pts[parts[i]], lambda i: (pts[parts[i]], col[parts[i]]),
+            list(range(6)), [0, 0, 0, 1, 1, 1], origin, u_hat, v_hat, n_hat)
+    kw = dict(cell_size=0.01, w_min=-10_000.0, w_max=0.0, auto_cell=True,
+              point_size_overrides=overrides, cut_half_width=0.02)
+    got = projection.generate_surface_streaming(*args, **kw)
+    monkeypatch.setattr(projection, "_rust", None)
+    ref = projection.generate_surface_streaming(*args, **kw)
+    _imgs_equal(got[0], ref[0])
+    assert got[1:6] == ref[1:6]
+    np.testing.assert_array_equal(got[6], ref[6])

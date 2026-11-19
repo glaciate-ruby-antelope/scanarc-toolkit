@@ -8,7 +8,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use rayon::prelude::*;
@@ -228,9 +228,117 @@ impl XrayAccumulator {
     }
 }
 
+/// Order-preserving u32 key for a depth value, matching how numpy's
+/// `np.lexsort((-w, ...))` ranks it: larger w = larger key; +0.0 and -0.0
+/// are EQUAL (a sort sees them as a tie); NaN ranks below every real value
+/// (numpy sorts NaN last, i.e. it never wins against a real depth). Key 0
+/// is reserved for NaN; real values map to >= 1.
+#[inline(always)]
+fn depth_key(w: f32) -> u32 {
+    if w.is_nan() {
+        return 0;
+    }
+    let w = if w == 0.0 { 0.0_f32 } else { w }; // fold -0.0 onto +0.0
+    let b = w.to_bits();
+    let k = if b & 0x8000_0000 != 0 { !b } else { b | 0x8000_0000 };
+    k.max(1)
+}
+
+/// Depth-buffer rasterize: per pixel, the point with the highest `w` and its
+/// colour -- bit-identical to projection.py's `_rasterize_depth_rgb`
+/// (lexsort by pixel, then -w, stable): on an exact-w tie the LOWER point
+/// index wins. One parallel pass of atomic max over a packed
+/// `(depth_key << 32) | (u32::MAX - index)` per pixel instead of a sort.
+///
+/// Returns flat `(depth float32 [n_pix], rgb uint8 [n_pix * 3])`; empty
+/// pixels are depth -inf, rgb 0. `c = None` paints winners mid-grey (128).
+#[pyfunction]
+#[pyo3(signature = (u, v, w, c, u_min, v_min, cell_size, n_cols, n_rows, threads = 0))]
+#[allow(clippy::too_many_arguments)]
+fn rasterize_depth_rgb<'py>(
+    py: Python<'py>,
+    u: PyReadonlyArray1<'py, f32>,
+    v: PyReadonlyArray1<'py, f32>,
+    w: PyReadonlyArray1<'py, f32>,
+    c: Option<PyReadonlyArray2<'py, u8>>,
+    u_min: f64,
+    v_min: f64,
+    cell_size: f64,
+    n_cols: usize,
+    n_rows: usize,
+    threads: usize,
+) -> PyResult<(Bound<'py, PyArray1<f32>>, Bound<'py, PyArray1<u8>>)> {
+    let (u, v, w) = (u.as_slice()?, v.as_slice()?, w.as_slice()?);
+    let n = u.len();
+    if v.len() != n || w.len() != n {
+        return Err(PyValueError::new_err("u, v and w must have the same length"));
+    }
+    if n >= u32::MAX as usize {
+        return Err(PyValueError::new_err("too many points for the native rasterizer"));
+    }
+    let c = match &c {
+        Some(a) => {
+            if a.shape() != [n, 3] {
+                return Err(PyValueError::new_err("c must have shape (len(u), 3)"));
+            }
+            Some(a.as_slice()?)
+        }
+        None => None,
+    };
+    if n_cols == 0 || n_rows == 0 {
+        return Err(PyValueError::new_err("n_cols and n_rows must be > 0"));
+    }
+    let n_pix = n_cols
+        .checked_mul(n_rows)
+        .ok_or_else(|| PyValueError::new_err("grid too large"))?;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+
+    let (u_min, v_min, cell) = (u_min as f32, v_min as f32, cell_size as f32);
+    let max_col = (n_cols - 1) as i32;
+    let max_row = (n_rows - 1) as i32;
+
+    let (depth, rgb) = py.detach(|| {
+        pool.install(|| {
+            let best: Vec<AtomicU64> = (0..n_pix).into_par_iter().map(|_| AtomicU64::new(0)).collect();
+            (0..n).into_par_iter().with_min_len(MIN_PAR_LEN).for_each(|i| {
+                let col = np_f32_to_i32((u[i] - u_min) / cell).clamp(0, max_col) as usize;
+                let row = np_f32_to_i32((v[i] - v_min) / cell).clamp(0, max_row) as usize;
+                // +1 on the depth half keeps every real entry > 0 (= empty),
+                // including a NaN-depth point (depth_key 0).
+                let key = ((depth_key(w[i]) as u64 + 1) << 32) | (u32::MAX - i as u32) as u64;
+                best[row * n_cols + col].fetch_max(key, Ordering::Relaxed);
+            });
+            let mut depth = vec![f32::NEG_INFINITY; n_pix];
+            let mut rgb = vec![0u8; n_pix * 3];
+            depth
+                .par_iter_mut()
+                .zip(rgb.par_chunks_mut(3))
+                .zip(best.par_iter())
+                .for_each(|((d, px), b)| {
+                    let key = b.load(Ordering::Relaxed);
+                    if key == 0 {
+                        return;
+                    }
+                    let i = (u32::MAX - (key & 0xFFFF_FFFF) as u32) as usize;
+                    *d = w[i];
+                    match c {
+                        Some(c) => px.copy_from_slice(&c[i * 3..i * 3 + 3]),
+                        None => px.fill(128),
+                    }
+                });
+            (depth, rgb)
+        })
+    });
+    Ok((depth.into_pyarray(py), rgb.into_pyarray(py)))
+}
+
 #[pymodule]
 fn c2s_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<XrayAccumulator>()?;
+    m.add_function(wrap_pyfunction!(rasterize_depth_rgb, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

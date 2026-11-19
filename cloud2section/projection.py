@@ -1220,11 +1220,73 @@ def _tonemap_streamed_voxels(
     unique_2d = unique_3d // n_voxel_layers
     accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
     accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
-    acc_max = float(accumulation.max())
+    return _tonemap_preview_accumulation(accumulation)
+
+
+def _tonemap_preview_accumulation(accumulation: np.ndarray) -> "Image.Image":
+    """Tone-map half of `_tonemap_streamed_voxels`, from a float32
+    occupied-layer-count grid (what the native accumulator returns).
+    An all-zero grid means no point was accumulated at all -- same "No
+    points found." as an empty voxel set (every point sets >= 1 layer)."""
+    acc_max = float(accumulation.max()) if accumulation.size else 0.0
+    if acc_max == 0.0:
+        raise ValueError("No points found.")
     acc_norm = np.sqrt(accumulation / acc_max) if acc_max > 0 else accumulation
     acc_norm = np.flipud(acc_norm)
     img_data = (255 * (1.0 - acc_norm)).astype(np.uint8)
     return Image.fromarray(img_data, mode="L")
+
+
+class _StreamVoxels:
+    """One streaming X-ray grid's voxel accumulation, fed chunk by chunk:
+    the native accumulator when built (bit-OR merge, no per-point ids, no
+    periodic np.unique merges), else the numpy reference (per-chunk
+    np.unique + periodic merge). Both give the identical preview image."""
+
+    def __init__(self, n_cols: int, n_rows: int, n_voxel_layers: int,
+                 u_min: float, v_min: float, cell_size: float,
+                 w_min: float, depth_range: float):
+        self.n_cols, self.n_rows, self.n_layers = n_cols, n_rows, n_voxel_layers
+        self.u_min, self.v_min, self.cell = u_min, v_min, cell_size
+        self.w_min, self.depth_range = w_min, depth_range
+        self.acc = (_new_rust_accumulator(n_cols, n_rows, n_voxel_layers)
+                    if _rust is not None else None)
+        self.parts: list[np.ndarray] = []
+
+    def add(self, u: np.ndarray, v: np.ndarray, w: np.ndarray) -> None:
+        use_w = self.depth_range >= 1e-9
+        if self.acc is not None:
+            self.acc.add_chunk(
+                np.ascontiguousarray(u, dtype=np.float32),
+                np.ascontiguousarray(v, dtype=np.float32),
+                np.ascontiguousarray(w, dtype=np.float32) if use_w else None,
+                float(self.u_min), float(self.v_min), float(self.cell),
+                float(self.w_min), float(self.depth_range),
+            )
+            return
+        col, row = _project_to_pixels(
+            u, v, self.u_min, self.v_min, self.cell, self.n_cols, self.n_rows,
+        )
+        vox = row.astype(np.int64) * self.n_cols + col
+        vox *= self.n_layers
+        if use_w:
+            vox += np.clip(
+                ((w - self.w_min) / self.depth_range * self.n_layers).astype(np.int64),
+                0, self.n_layers - 1,
+            )
+        self.parts.append(np.unique(vox))
+
+    def merge(self) -> None:
+        if len(self.parts) > 1:
+            self.parts = [np.unique(np.concatenate(self.parts))]
+
+    def image(self) -> "Image.Image":
+        if self.acc is not None:
+            return _tonemap_preview_accumulation(
+                self.acc.finish().reshape(self.n_rows, self.n_cols))
+        self.merge()
+        unique_3d = self.parts[0] if self.parts else np.empty(0, dtype=np.int64)
+        return _tonemap_streamed_voxels(unique_3d, self.n_layers, self.n_rows, self.n_cols)
 
 
 def _generate_xray_streaming(
@@ -1285,14 +1347,8 @@ def _generate_xray_streaming(
     del u_res, v_res
 
     # --- Pass 2: re-read each file, encode + dedup voxel ids, merge periodically ---
-    depth_range = w_max - w_min
-    uniq_parts: list[np.ndarray] = []
-
-    def _merge():
-        nonlocal uniq_parts
-        if len(uniq_parts) > 1:
-            uniq_parts = [np.unique(np.concatenate(uniq_parts))]
-
+    grid = _StreamVoxels(n_cols, n_rows, n_voxel_layers, u_min, v_min, cell_size,
+                         w_min, w_max - w_min)
     for i, f in enumerate(files):
         if progress_cb:
             progress_cb(n_files + i, 2 * n_files)
@@ -1303,25 +1359,11 @@ def _generate_xray_streaming(
         del pts
         chunk = _chunk_pts()
         for s in range(0, len(u_f), chunk):
-            col_idx, row_idx = _project_to_pixels(
-                u_f[s:s + chunk], v_f[s:s + chunk],
-                u_min, v_min, cell_size, n_cols, n_rows,
-            )
-            vox = row_idx.astype(np.int64) * n_cols + col_idx
-            vox *= n_voxel_layers
-            if depth_range >= 1e-9:
-                vox += np.clip(
-                    ((w_f[s:s + chunk] - w_min) / depth_range * n_voxel_layers)
-                    .astype(np.int64),
-                    0, n_voxel_layers - 1,
-                )
-            uniq_parts.append(np.unique(vox))
+            grid.add(u_f[s:s + chunk], v_f[s:s + chunk], w_f[s:s + chunk])
         del u_f, v_f, w_f
         if (i + 1) % _STREAM_MERGE_EVERY == 0:
-            _merge()
-    _merge()
-    unique_3d = uniq_parts[0] if uniq_parts else np.empty(0, dtype=np.int64)
-    img = _tonemap_streamed_voxels(unique_3d, n_voxel_layers, n_rows, n_cols)
+            grid.merge()
+    img = grid.image()
     if progress_cb:
         progress_cb(2 * n_files, 2 * n_files)
     return img, u_min, u_max, v_min, v_max
@@ -1433,16 +1475,10 @@ def render_top_and_side_streaming(
 
     # --- Pass 2: re-read each file once, encode + dedup voxel ids for BOTH
     # grids from the same loaded points, merge periodically ---
-    top_depth_range = z_max - z_min
-    side_depth_range = y_max - y_min
-    top_parts: list[np.ndarray] = []
-    side_parts: list[np.ndarray] = []
-
-    def _merge(parts: list[np.ndarray]) -> list[np.ndarray]:
-        if len(parts) > 1:
-            return [np.unique(np.concatenate(parts))]
-        return parts
-
+    top = _StreamVoxels(t_cols, t_rows, n_voxel_layers, tu_min, tv_min, t_cell,
+                        z_min, z_max - z_min)
+    side = _StreamVoxels(s_cols, s_rows, n_voxel_layers, su_min, sv_min, s_cell,
+                         y_min, y_max - y_min)
     for i, f in enumerate(files):
         if progress_cb:
             progress_cb(n_files + i, 2 * n_files)
@@ -1453,44 +1489,16 @@ def render_top_and_side_streaming(
         del pts
         chunk = _chunk_pts()
         for s in range(0, len(x_f), chunk):
-            xs = x_f[s:s + chunk]
-
-            col, row = _project_to_pixels(
-                xs, y_f[s:s + chunk], tu_min, tv_min, t_cell, t_cols, t_rows,
-            )
-            vox = row.astype(np.int64) * t_cols + col
-            vox *= n_voxel_layers
-            if top_depth_range >= 1e-9:
-                vox += np.clip(
-                    ((z_f[s:s + chunk] - z_min) / top_depth_range * n_voxel_layers)
-                    .astype(np.int64),
-                    0, n_voxel_layers - 1,
-                )
-            top_parts.append(np.unique(vox))
-
-            col2, row2 = _project_to_pixels(
-                xs, z_f[s:s + chunk], su_min, sv_min, s_cell, s_cols, s_rows,
-            )
-            vox2 = row2.astype(np.int64) * s_cols + col2
-            vox2 *= n_voxel_layers
-            if side_depth_range >= 1e-9:
-                vox2 += np.clip(
-                    ((y_f[s:s + chunk] - y_min) / side_depth_range * n_voxel_layers)
-                    .astype(np.int64),
-                    0, n_voxel_layers - 1,
-                )
-            side_parts.append(np.unique(vox2))
+            xs, ys, zs = x_f[s:s + chunk], y_f[s:s + chunk], z_f[s:s + chunk]
+            top.add(xs, ys, zs)
+            side.add(xs, zs, ys)
         del x_f, y_f, z_f
         if (i + 1) % _STREAM_MERGE_EVERY == 0:
-            top_parts = _merge(top_parts)
-            side_parts = _merge(side_parts)
-    top_parts = _merge(top_parts)
-    side_parts = _merge(side_parts)
-    top_unique = top_parts[0] if top_parts else np.empty(0, dtype=np.int64)
-    side_unique = side_parts[0] if side_parts else np.empty(0, dtype=np.int64)
+            top.merge()
+            side.merge()
 
-    top_img = _tonemap_streamed_voxels(top_unique, n_voxel_layers, t_rows, t_cols)
-    side_img = _tonemap_streamed_voxels(side_unique, n_voxel_layers, s_rows, s_cols)
+    top_img = top.image()
+    side_img = side.image()
     if progress_cb:
         progress_cb(2 * n_files, 2 * n_files)
     return (
@@ -1562,6 +1570,29 @@ def _rasterize_depth_rgb(
     whichever appeared *last* in `w_f`. No caller relies on tie-break
     direction; noted here so it doesn't read as a bug later.
     """
+    if _rust is not None and 0 < len(u_f) < 0xFFFF_FFFF:
+        return _rasterize_depth_rgb_rust(
+            u_f, v_f, w_f, c_f, u_min, v_min, cell_size, n_cols, n_rows)
+    return _rasterize_depth_rgb_numpy(
+        u_f, v_f, w_f, c_f, u_min, v_min, cell_size, n_cols, n_rows)
+
+
+def _rasterize_depth_rgb_rust(u_f, v_f, w_f, c_f, u_min, v_min, cell_size, n_cols, n_rows):
+    """`_rasterize_depth_rgb_numpy` on the native core: one parallel
+    atomic-max pass per pixel instead of a global lexsort (no per-point
+    sort arrays, all cores). Same winner on ties (lower index)."""
+    f32 = lambda a: np.ascontiguousarray(a, dtype=np.float32)  # noqa: E731
+    c = None if c_f is None else np.ascontiguousarray(c_f, dtype=np.uint8)
+    depth, rgb = _rust.rasterize_depth_rgb(
+        f32(u_f), f32(v_f), f32(w_f), c,
+        float(u_min), float(v_min), float(cell_size), n_cols, n_rows, _rust_threads,
+    )
+    return depth.reshape(n_rows, n_cols), rgb.reshape(n_rows, n_cols, 3)
+
+
+def _rasterize_depth_rgb_numpy(u_f, v_f, w_f, c_f, u_min, v_min, cell_size, n_cols, n_rows):
+    """The numpy reference for `_rasterize_depth_rgb` (see its docstring) --
+    `_rasterize_depth_rgb_rust` must match it bit for bit."""
     n_pix = n_rows * n_cols
     depth = np.full(n_pix, -np.inf, dtype=np.float32)
     pix_rgb = np.zeros((n_pix, 3), dtype=np.uint8)

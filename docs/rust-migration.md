@@ -47,12 +47,17 @@ session that touches this.
       (`add_chunk_ranges`: per-point depth range)
 - [x] Wire it into `generate_xray_streaming` (full-res streaming render;
       one accumulator for the whole stream, cut overlay stays numpy)
-- [ ] Wire it into the preview streaming path (`_generate_xray_streaming`,
-      `render_top_and_side_streaming`)
+- [x] Wire it into the preview streaming path (`_generate_xray_streaming`,
+      `render_top_and_side_streaming`) via the shared `_StreamVoxels` helper
 - [ ] Port `_project_filter` (projection + slab filter) — check float64
       dot-product bit-identity vs numpy's matmul before trusting it
-- [ ] Surface mode: `_rasterize_depth_rgb` + `_dilate_points`
-      (dilation MUST stay depth-aware — see xray-algorithm.md)
+      (measured: only ~0.8 s of a 1.5 s 40M-point X-ray render now, so
+      low priority vs. its bit-identity risk)
+- [x] Surface mode `_rasterize_depth_rgb` (`c2s_core.rasterize_depth_rgb`:
+      atomic max of packed (depth key, inverted index) per pixel, same tie /
+      NaN / ±0 winner as the numpy lexsort; used by in-memory + streaming)
+- [ ] Surface mode `_dilate_points` (MUST stay depth-aware — see
+      xray-algorithm.md) — next-biggest surface cost (~1.7 s of 4 s at 40M)
 - [ ] Section cut overlay (`overlay_section_cut` / `_accumulate_cut_pixels`)
 - [ ] Recalibrate `cli._job_render_gb` / `_RAM_BYTES_PER_PT_*` and the
       streaming threshold against the new (lower) memory profile, measured
@@ -140,3 +145,9 @@ Re-run that after every change under `rust/`. Check it's active:
   streaming; per-worker thread count. 25 Rust tests, 666 / 641 suite.
   Real "Scan data to keep.e57" (2.1M pts) plan with a rotated region at
   5 mm: rust 0.08 s vs numpy 0.23 s, identical image + bounds.
+- 2026-11-19 (later) — preview streaming + surface rasterize ported. 38
+  Rust tests, 680 / 642 suite. Synthetic 40M-pt full-depth surface facade
+  @ 5 mm: 18.0 s -> 4.2 s (rasterize was 14 of the 18 s). Roof LAZ surface
+  0.59 -> 0.27 s, identical. Real TestProject preview (2 E57 + roof LAZ)
+  1.78 -> 1.12 s, identical (now file-read bound). 40M-pt X-ray render
+  total 1.5 s: project/filter 0.8, grid bounds 0.5, accumulate 0.1.
