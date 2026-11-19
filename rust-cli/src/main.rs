@@ -3,8 +3,11 @@
 //! Subcommands implemented so far are the ones whose output is proven
 //! identical to the Python CLI by tests/test_rust_cli_*.py:
 //!
-//!   c2s dump-project <toml>   load the project, print it + derived rules as JSON
+//!   c2s dump-project <toml>        load the project, print it + derived rules as JSON
+//!   c2s dump-layout <sections.json> the flat sheet layout (layout.compute_layout)
+//!   c2s tile-geometry              stdin JSON {image,w,h,mode,tile} -> CAD tile grid
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -21,8 +24,36 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Some("dump-layout") if args.len() == 2 => {
+            let text = std::fs::read_to_string(&args[1]).expect("read sections.json");
+            let meta: serde_json::Value = serde_json::from_str(&text).expect("parse sections.json");
+            println!("{}", serde_json::to_string(&c2s::layout::compute_layout(&meta)).unwrap());
+            ExitCode::SUCCESS
+        }
+        Some("tile-geometry") => {
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text).unwrap();
+            let q: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let out = c2s::layout::tile_geometry(
+                &q["image"], q["w"].as_u64().unwrap(), q["h"].as_u64().unwrap(),
+                q["mode"].as_str().unwrap(), q["tile"].as_bool().unwrap(),
+            );
+            println!("{}", serde_json::to_string(&out).unwrap());
+            ExitCode::SUCCESS
+        }
+        Some("_hypot") => {
+            // test hook: "x y" per line -> "<py_hypot bits> <libm hypot bits>"
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text).unwrap();
+            for line in text.lines() {
+                let mut it = line.split_whitespace().map(|t| f64::from_bits(u64::from_str_radix(t, 16).unwrap()));
+                let (x, y) = (it.next().unwrap(), it.next().unwrap());
+                println!("{:016x} {:016x}", c2s::layout::py_hypot(x, y).to_bits(), x.hypot(y).to_bits());
+            }
+            ExitCode::SUCCESS
+        }
         _ => {
-            eprintln!("usage: c2s dump-project <project.toml>");
+            eprintln!("usage: c2s dump-project <project.toml> | dump-layout <sections.json> | tile-geometry");
             ExitCode::from(2)
         }
     }

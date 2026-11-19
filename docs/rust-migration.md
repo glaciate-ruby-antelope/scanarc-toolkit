@@ -107,7 +107,16 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       error of broken files. (Known tiny gaps: `char::is_alphanumeric` vs
       `str.isalnum` on some combining marks; TOML 1.1 accepts a bit more
       than tomllib.)
-- [ ] `layout.py` (sticky layout, tiling, `_cadview` box-snap downsample)
+- [x] `layout.py` geometry (`rust-cli/src/layout.rs`): `compute_layout`
+      incl. sticky anchors + the CAD tile-grid maths of
+      `compute_image_tiles` (`c2s dump-layout` / `tile-geometry`; 150 random
+      layouts + 120 tile grids type-strict identical in
+      `tests/test_rust_cli_layout.py`). Two numeric traps found: Rust's
+      libm `hypot` != Python's `math.hypot` in ~0.4% of cases (custom
+      correctly-rounded `py_hypot`, 0/300k mismatches), and serde_json needs
+      `float_roundtrip` to parse floats exactly.
+- [ ] `layout.py` file side: tile crops / `_cadview` box-snap downsample
+      PNG writing (needs a PNG crate; pixels must match PIL)
 - [ ] `.FCMacro` emitter — must match the golden files byte-for-byte
 - [ ] SVG template variants (`template_svg.py`)
 - [ ] DXF export (hand-written DXF text; Rust DXF crates are weak on IMAGE)
