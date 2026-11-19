@@ -12,7 +12,8 @@ All optional, under `[project]`: `page_template` (any truthy value turns
 page generation on — see "Built-in template only" below), `paper_size`
 (`project.PAPER_SIZE_OPTIONS`, default `"A3"`), `project_code`,
 `project_title`, `building_name` (BIM Building object only — the page's
-Building field is the per-element `building`, see the table below),
+Building field is the per-element `building`, see the table below; TOML-only
+since v0.67.1, no GUI field — a hand-edited value still round-trips),
 `project_street`, `project_town`,
 `owner_name`, `owner_address1/2`, `owner_label` (`project.OWNER_LABEL_OPTIONS`,
 default `"Bauherr"` — the caption printed above the owner name/address, since

@@ -693,7 +693,17 @@ re-renders in the background so images stay (mostly) ready at export time.
   Export FreeCAD Macro or bare CLI `run` without `--no-macro`.
 - **Quit confirmation while rendering**: `closeEvent` asks before the
   usual unsaved-changes prompt whenever a foreground/background subprocess
-  is running.
+  is running. On Yes it cancels the foreground run and export
+  too (`_cancel_generate`/`_cancel_export`, whole process group), not just
+  the background queue -- leaving them to QProcess's destructor killed only
+  the direct child and orphaned `--jobs 0`'s workers.
+  `_kill_process_tree` ends with `waitForFinished(2000)`, so a caller that
+  drops its QProcess right after (`_bg_cancel`) never destroys a
+  still-running one ("QProcess: Destroyed while process is still running").
+- **Terminal noise**: `main()` defaults `QT_LOGGING_RULES` to
+  `qt.qpa.wayland.textinput=false` -- Qt's Wayland text-input plugin logs a
+  harmless "Trying to disable … but … is focused" on nearly every focus
+  change.
 - **Cancel kills the whole process GROUP**, not just the direct child.
   `--jobs 0` forks a `ProcessPoolExecutor` of real OS children of the
   spawned CLI process (not of the GUI); a plain `QProcess.kill()` only

@@ -296,7 +296,7 @@ class ProjectInfoDialog(QDialog):
 class ProjectSettingsDialog(QDialog):
     """Editable project-wide settings: title-block/print-template fields used
     by the generated TechDraw print pages (see "Print pages" in CLAUDE.md /
-    freecad_macro.py) -- project title, building name, project/owner address,
+    freecad_macro.py) -- project title, project/owner address,
     date, drawn-by, type of plan, the SVG template path -- plus (Settings
     tab, v0.34.0) the rendering-wide options that used to live in the Clouds
     panel: cell size, transparent-PNG generation, and CAD tiling. Non-modal,
@@ -346,17 +346,14 @@ class ProjectSettingsDialog(QDialog):
         for key, label in (
             ("project_code",   "Project code:"),
             ("project_title",  "Project title:"),
-            ("building_name",  "Building name:"),
             ("project_street", "Project street:"),
             ("project_town",   "Project town:"),
         ):
             _text_field(project_form, key, label)
-        # v0.64.0: the print page's Building field is per element now
-        # (Parameters panel); this one only names the FreeCAD BIM Building.
-        self._fields["building_name"].setToolTip(
-            "Name stored on the FreeCAD BIM Building object (TOML: building_name).\n"
-            "Not printed on layout pages -- the title block's Building field is\n"
-            "set per facade/section/plan in the Parameters panel (\"Building:\").")
+        # No "Building name" field (removed v0.67.1): the building is set
+        # per facade/section/plan in the Parameters panel ("Building:"). A
+        # hand-edited TOML `building_name` still round-trips untouched and
+        # still names the FreeCAD BIM Building object.
 
         # Owner: the client's name + address (may differ from the project's).
         owner_form = _tab("Owner")

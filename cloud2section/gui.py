@@ -2659,6 +2659,15 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
             elif r == QMessageBox.StandardButton.Cancel:
                 event.ignore()
                 return
+        # The user already agreed above to interrupt a running render: stop
+        # the foreground run/export too (whole process group, so --jobs 0's
+        # forked workers don't keep rendering after the window is gone).
+        # _bg_shutdown only covers the background queue.
+        if self._proc is not None and self._proc.state() != QProcess.ProcessState.NotRunning:
+            self._cancel_generate()
+        if (self._export_proc is not None
+                and self._export_proc.state() != QProcess.ProcessState.NotRunning):
+            self._cancel_export()
         self._bg_shutdown()
         # Remember the window size/position and sidebar layout for next launch.
         _settings().setValue("window_geometry", self.saveGeometry())
@@ -2674,6 +2683,12 @@ def main():
     # file chooser instead of Qt's own widget dialog.  Must be set before the
     # QApplication is created; respects an explicit user override.
     os.environ.setdefault("QT_QPA_PLATFORMTHEME", "xdgdesktopportal")
+    # Qt's Wayland text-input plugin logs a harmless "Trying to disable ...
+    # but ... is focused" line on nearly every focus change (a known Qt
+    # bookkeeping quirk, not an app error) -- silence just that category so
+    # real warnings stay visible in the terminal. An explicit user
+    # QT_LOGGING_RULES still wins.
+    os.environ.setdefault("QT_LOGGING_RULES", "qt.qpa.wayland.textinput=false")
     # Under Wayland, Qt's own default client-side decoration ("bradient") is
     # a plain flat titlebar with no drop shadow -- real user report: on
     # GNOME, next to other apps' shadowed windows, the main window was hard

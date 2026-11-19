@@ -42,6 +42,10 @@ class FakeProc:
     def kill(self):
         self.killed = True
 
+    def waitForFinished(self, msecs):
+        self.waited = msecs
+        return True
+
 
 # ── _spawn_env ───────────────────────────────────────────────────────────────
 
@@ -59,6 +63,7 @@ def test_kill_process_tree_killpgs_then_kills(monkeypatch):
     _kill_process_tree(proc)
     assert calls == [(9999, signal.SIGKILL)]
     assert proc.killed is True
+    assert proc.waited > 0   # reaped before the caller drops its reference
 
 
 def test_kill_process_tree_survives_already_dead_group(monkeypatch):
@@ -217,3 +222,29 @@ def test_activity_cancel_prefers_generate_over_bg_queue(win, monkeypatch):
     finally:
         win._proc = None
         win._bg_proc = None
+
+
+def test_quit_during_foreground_render_kills_it(app, monkeypatch):
+    """Quitting while "Process all" runs (after answering Yes to "Render in
+    progress") must stop that run's whole process group, reaped -- it used
+    to be left to QProcess's destructor ("Destroyed while process is still
+    running"), which kills only the direct child and orphans --jobs 0's
+    forked workers."""
+    import sys
+    from PyQt6.QtCore import QProcess
+    from PyQt6.QtGui import QCloseEvent
+    from PyQt6.QtWidgets import QMessageBox
+
+    w = MainWindow()
+    w._dirty = False
+    proc = QProcess()
+    proc.setProcessEnvironment(_spawn_env())
+    proc.start(sys.executable, ["-c", "import time; time.sleep(60)"])
+    assert proc.waitForStarted(5000)
+    w._proc = proc
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: QMessageBox.StandardButton.Yes)
+    ev = QCloseEvent()
+    w.closeEvent(ev)
+    assert ev.isAccepted()
+    assert proc.state() == QProcess.ProcessState.NotRunning

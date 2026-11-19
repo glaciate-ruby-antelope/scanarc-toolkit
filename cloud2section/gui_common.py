@@ -161,6 +161,11 @@ def _kill_process_tree(proc: QProcess) -> None:
         except (ProcessLookupError, PermissionError, OSError):
             pass
     proc.kill()
+    # kill() only SENDS the signal. Wait (briefly -- SIGKILL can't be
+    # ignored) for the process to actually end, so a caller that drops its
+    # reference right after doesn't destroy a still-"running" QProcess
+    # (Qt's "QProcess: Destroyed while process is still running" warning).
+    proc.waitForFinished(2000)
 
 
 _STREAM_PCT_RE = re.compile(r": streaming (\d+)%")
