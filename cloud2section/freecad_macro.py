@@ -1398,7 +1398,12 @@ def render_macro(
     building_info = {
         "ProjectCode":   proj.project_code if proj else "",
         "ProjectTitle":  proj.project_title if proj else "",
-        "BuildingName":  proj.building_name if proj else "",
+        # Always blank (v0.67.2): a point cloud can hold several buildings,
+        # so the building is named per element only (its `building`, on its
+        # print page). Written explicitly so a re-run also clears a value an
+        # older macro version put there from the removed project-level
+        # `building_name`.
+        "BuildingName":  "",
         "OwnerLabel":    proj.owner_label if proj else "",
         "OwnerName":     proj.owner_name if proj else "",
         "OwnerAddress1": proj.owner_address1 if proj else "",
@@ -1544,9 +1549,7 @@ def render_macro(
                 "OwnerName":      proj.owner_name,
                 "OwnerAddress1":  proj.owner_address1,
                 "OwnerAddress2":  proj.owner_address2,
-                # Per-element, deliberately NOT falling back to the
-                # project-level building_name (that one still feeds the Arch
-                # Building object): blank here = blank on the page.
+                # Per-element only: blank here = blank on the page.
                 "BuildingName":   building_by_name[el.kind].get(el.name, "") or "",
                 "PlanName":       title,
                 "PlanType":       proj.plan_type,

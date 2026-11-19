@@ -350,10 +350,9 @@ class ProjectSettingsDialog(QDialog):
             ("project_town",   "Project town:"),
         ):
             _text_field(project_form, key, label)
-        # No "Building name" field (removed v0.67.1): the building is set
-        # per facade/section/plan in the Parameters panel ("Building:"). A
-        # hand-edited TOML `building_name` still round-trips untouched and
-        # still names the FreeCAD BIM Building object.
+        # No project-level "Building name" (removed v0.67.1/.2): the
+        # building is set per facade/section/plan only, in the Parameters
+        # panel ("Building:") -- one cloud can hold several buildings.
 
         # Owner: the client's name + address (may differ from the project's).
         owner_form = _tab("Owner")

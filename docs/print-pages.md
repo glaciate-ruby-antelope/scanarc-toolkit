@@ -11,9 +11,7 @@ per-element macro output.
 All optional, under `[project]`: `page_template` (any truthy value turns
 page generation on — see "Built-in template only" below), `paper_size`
 (`project.PAPER_SIZE_OPTIONS`, default `"A3"`), `project_code`,
-`project_title`, `building_name` (BIM Building object only — the page's
-Building field is the per-element `building`, see the table below; TOML-only
-since v0.67.1, no GUI field — a hand-edited value still round-trips),
+`project_title`,
 `project_street`, `project_town`,
 `owner_name`, `owner_address1/2`, `owner_label` (`project.OWNER_LABEL_OPTIONS`,
 default `"Bauherr"` — the caption printed above the owner name/address, since
@@ -77,13 +75,16 @@ Fix it in the SVG directly (Inkscape), or tag it
 `freecad:editable="PaperSize"` and add it to `render_macro`'s
 `editable_texts` dict so the macro can set it going forward.
 
-`project_title`/`building_name` are deliberately independent of
-`proj.name` (the file-facing identifier — TOML base name, macro filename,
-Arch Building label). Since v0.64.0 the project-level `building_name` only
-feeds the Arch Building object's native `BuildingName` property; the
-title block's Building field comes from each element's own `building`
-(read from the TOML at macro time, so `export macro` picks up an edit
-without a re-render).
+`project_title` is deliberately independent of `proj.name` (the
+file-facing identifier — TOML base name, macro filename, Arch Building
+label). **There is no project-level building name** (`building_name` was
+removed in v0.67.2; an old TOML's value is ignored and dropped on the next
+GUI save): one cloud can hold several buildings ("House, Nordfassade" and
+"Stall, Nordfassade"), so the building is set per element only — its own
+`building`, read from the TOML at macro time, so `export macro` picks up
+an edit without a re-render. The Arch Building object's native
+`BuildingName` is always written blank, which also clears a value an older
+macro version left there.
 
 ## GUI: ProjectSettingsDialog
 
@@ -118,7 +119,7 @@ against `TechDraw::DrawSVGTemplate.EditableTexts`):
 | Project Street/Town | `ProjectStreet`/`ProjectTown` | `proj.project_street/_town` |
 | "Bauherr" caption | `OwnerLabel` | `proj.owner_label` (one of `project.OWNER_LABEL_OPTIONS`) |
 | Bauherr name/address×2 | `OwnerName`/`OwnerAddress1/2` | owner fields |
-| Building name | `BuildingName` | the element's own `building` (TOML per facade/section/plan, GUI "Building:" field); blank when unset — deliberately NO fallback to `proj.building_name` |
+| Building name | `BuildingName` | the element's own `building` (TOML per facade/section/plan, GUI "Building:" field); blank when unset (no project-level fallback) |
 | Plan name (big) | `PlanName` | the element's own bare name as typed (never the number, never the "<building> " identity prefix a shared name gets) |
 | Gebäudeaufnahme caption | `PlanType` | `proj.plan_type` |
 | Gezeichnet von… | `DrawnInfo` | `f"Gezeichnet von {drawn_by} {drawn_date}"` |

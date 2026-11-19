@@ -35,7 +35,6 @@ page_template   = "<built-in>"    # any truthy value = pages on; always the bund
 paper_size      = "A3"            # one of PAPER_SIZE_OPTIONS ("A3", "A1")
 project_code    = "MYH"           # 3-letter code; short Building BIM object label + plan-number prefix
 project_title   = "My House"      # title-block "Project name" field (independent of `name` above)
-building_name   = "My House"      # FreeCAD BIM Building object name (the print page uses each element's own `building`)
 project_street  = "Bahnhofstrasse 1"
 project_town    = "8000 Zürich"
 owner_name      = "Jane Doe"
@@ -283,7 +282,6 @@ class Project:
                                     # -- title-block caption above owner_name/address; the
                                     # commissioning party isn't always the plot/building owner
     project_title:   str = ""              # title-block "Project name" field (independent of `name`)
-    building_name:   str = ""              # Arch Building BuildingName (pages use per-element `building`)
     plan_type:       str = PLAN_TYPES[0]   # one of PLAN_TYPES; default "Gebäudeaufnahme"
     drawn_by:        str = ""
     drawn_date:      str = ""              # "DD/MM/YYYY", freeform display string
@@ -755,7 +753,6 @@ def load_project(toml_path: Path) -> Project:
         owner_address2=proj.get("owner_address2", ""),
         owner_label=proj.get("owner_label", OWNER_LABEL_OPTIONS[0]),
         project_title=proj.get("project_title", ""),
-        building_name=proj.get("building_name", ""),
         plan_type=proj.get("plan_type", PLAN_TYPES[0]),
         drawn_by=proj.get("drawn_by", ""),
         drawn_date=proj.get("drawn_date", ""),

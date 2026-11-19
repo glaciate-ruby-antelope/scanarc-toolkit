@@ -49,7 +49,7 @@ def _fake_proj(**overrides) -> SimpleNamespace:
     every element gets a page/number by default -- override to test gating."""
     defaults = dict(
         name="Test House", page_template=None, project_code="",
-        project_title="", building_name="",
+        project_title="",
         project_street="", project_town="",
         owner_name="", owner_address1="", owner_address2="", owner_label="Bauherr",
         plan_type="Gebäudeaufnahme", drawn_by="", drawn_date="",
@@ -229,7 +229,7 @@ def test_proj_with_page_template_emits_page_and_toprint_group(project_dir):
     layout = load_layout(project_dir / "sections" / "sections.json")
     proj = _fake_proj(
         page_template="/abs/path/template.svg", project_code="MYH",
-        project_title="Test House Title", building_name="Test Building",
+        project_title="Test House Title",
         project_street="Bahnhofstrasse 1", project_town="8000 Zürich",
         owner_name="Jane Doe", owner_address1="Seestrasse 2",
         owner_address2="8001 Zürich",
@@ -257,13 +257,12 @@ def test_proj_with_page_template_emits_page_and_toprint_group(project_dir):
     # Editable-text values threaded through correctly for one element.
     # ProjectName comes from the dedicated project_title field, decoupled
     # from proj.name (v0.14.1). BuildingName is per element (v0.64.0): the
-    # element's own `building`, blank when unset -- never the project-level
-    # building_name (which only feeds the Arch Building object).
+    # element's own `building`, blank when unset. The Arch Building object's
+    # own BuildingName is always blank (no project-level building, v0.67.2).
     assert "'ProjectName': 'Test House Title'" in text
     assert "'BuildingName': 'Haus A'" in text
-    # The project-level building_name only feeds the Arch Building object.
-    assert text.count("'BuildingName': 'Test Building'") == 1
-    assert "_building = _upsert_building(" in text.split("'BuildingName': 'Test Building'")[0].rsplit("\n", 1)[-1]
+    building_line = next(l for l in text.splitlines() if l.startswith("_building = _upsert_building("))
+    assert "'BuildingName': ''" in building_line
     assert "'BuildingName': ''" in text   # the other elements: no building set
     assert "'ProjectStreet': 'Bahnhofstrasse 1'" in text
     assert "'ProjectTown': '8000 Zürich'" in text
@@ -957,3 +956,25 @@ def test_pages_clean_up_legacy_frame_and_image_view(project_dir):
     assert "_remove_obj('EGPageImage')" in text
     assert "_remove_obj('EGPrintFrame')" in text
     assert "_remove_obj('nordPageImage')" in text
+
+
+def test_legacy_project_building_name_is_ignored(tmp_path):
+    """A TOML from before v0.67.2 may still carry a project-level
+    `building_name`; it must neither load nor reach the macro (FreeCAD's
+    Building object stays blank), and the GUI must not write it back."""
+    from cloud2section.project import load_project
+    from cloud2section.gui_toml import _load_state_from_toml, _write_toml
+    (tmp_path / "P.toml").write_text(
+        '[project]\nname = "P"\noutput_dir = "sections"\nbuilding_name = "Old House"\n'
+        '[[clouds]]\nname = "a"\npath = "a.laz"\n'
+        '[[facades]]\nname = "Nordfassade"\nbuilding = "Stall"\npoints = [[0, 0], [1, 0]]\n'
+    )
+    proj = load_project(tmp_path / "P.toml")
+    assert not hasattr(proj, "building_name")
+    assert proj.facades[0].building == "Stall"
+
+    state = _load_state_from_toml(tmp_path / "P.toml")
+    _write_toml(state, tmp_path / "Q.toml")
+    text = (tmp_path / "Q.toml").read_text()
+    assert "building_name" not in text and "Old House" not in text
+    assert load_project(tmp_path / "Q.toml").facades[0].building == "Stall"

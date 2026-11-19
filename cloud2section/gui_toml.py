@@ -71,8 +71,6 @@ def _write_toml(state: dict, path: Path) -> None:
         lines.append(f'project_code   = {repr(p["project_code"])}')
     if p.get("project_title"):
         lines.append(f'project_title  = {repr(p["project_title"])}')
-    if p.get("building_name"):
-        lines.append(f'building_name  = {repr(p["building_name"])}')
     if p.get("project_street"):
         lines.append(f'project_street = {repr(p["project_street"])}')
     if p.get("project_town"):
@@ -293,7 +291,6 @@ def _load_state_from_toml(path: Path) -> dict:
             "owner_address2": proj.get("owner_address2", ""),
             "owner_label":    proj.get("owner_label", OWNER_LABEL_OPTIONS[0]),
             "project_title":  proj.get("project_title", ""),
-            "building_name":  proj.get("building_name", ""),
             "plan_type":      proj.get("plan_type", PLAN_TYPES[0]),
             "drawn_by":       proj.get("drawn_by", ""),
             "drawn_date":     proj.get("drawn_date") or _today_ddmmyyyy(),
@@ -347,7 +344,7 @@ def _default_state() -> dict:
             "project_code": "", "project_street": "", "project_town": "",
             "owner_name": "", "owner_address1": "", "owner_address2": "",
             "owner_label": OWNER_LABEL_OPTIONS[0],
-            "project_title": "", "building_name": "", "plan_type": PLAN_TYPES[0],
+            "project_title": "", "plan_type": PLAN_TYPES[0],
             "drawn_by": "", "drawn_date": _today_ddmmyyyy(), "scale": SCALE_OPTIONS[0],
             "origin_e": None, "origin_n": None, "origin_elevation": None,
             "north_deg": 0.0,
