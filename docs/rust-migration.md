@@ -1,0 +1,135 @@
+# Rust migration — plan & tracker
+
+Decided 2026-11-19: rewrite cloud2section in Rust in **three stages**, each
+leaving a working, shippable app. The Python version is the **reference
+oracle** throughout: every Rust piece must reproduce its output (PNGs,
+sections.json, .FCMacro) exactly, proven by tests that run both paths.
+
+Tick boxes as steps land; add a dated line to "Log" at the end of each
+session that touches this.
+
+## Decisions (don't re-litigate without the user)
+
+- **GUI toolkit: egui/eframe** (canvas-heavy app: two zoomable canvases with
+  drag handles; follows system light/dark; native file dialogs via `rfd` +
+  xdg portal). Qt-from-Rust rejected (cxx-qt is QML-centric, no
+  QGraphicsView); GTK4 kept as the fallback option.
+- **No FreeCAD workbench.** The `.FCMacro` + `path_remap.json` handoff stays
+  the FreeCAD bridge; the bundled `ScanArc*.FCMacro` utilities stay Python
+  (they run inside FreeCAD).
+- **IFC export ported last**, staying in Python until then (no Rust
+  equivalent of ifcopenshell; a hand-written STEP emitter loses
+  `ifcopenshell.validate`).
+- **Stage 1 Rust code is optional**: separate maturin crate `rust/`
+  (module `c2s_core`), imported with a numpy fallback, kill switch
+  `CLOUD2SECTION_NO_RUST=1`. Until it ships inside the Flatpak, the
+  everyday Flatpak app keeps running the pure-Python path.
+- Licence stays AGPL-3.0-or-later; only open-source crates.
+
+## Stage 1 — Rust engine inside the Python app (PyO3 + maturin)
+
+- [x] Toolchain (rustup stable + maturin in the venv, installed by the user)
+- [x] `rust/` crate skeleton, `c2s_core` module (abi3, Python >= 3.11),
+      optional import + kill switch `CLOUD2SECTION_NO_RUST=1`
+- [x] X-ray voxel accumulator (`XrayAccumulator`: per-cell layer bitmasks,
+      chunk-mergeable, local rayon pool) wired into `projection.generate_xray`
+      via `_xray_accumulate_rust`; numpy reference split out as
+      `_xray_accumulate_numpy` (full suite still passes on numpy)
+- [x] Dual-path bit-identity tests written (`tests/test_rust_core.py`,
+      skipped until `c2s_core` is built) + `tools/bench_rust.py`
+- [x] **First compile** + `tests/test_rust_core.py` (13 pass), full suite
+      both ways (654 with Rust / 641 numpy-only), `tools/bench_rust.py`
+      (timings in the Log)
+- [x] Commit `rust/Cargo.lock` after the first successful build
+- [ ] Thread count: each `--jobs N` worker currently uses all cores
+      (rayon pool `threads=0`) — pass `cpu_count // N` from `cli.run()`
+- [ ] Wire the accumulator into `generate_xray_plan_regions`
+- [ ] Wire it into `generate_xray_streaming` (full-res streaming render)
+- [ ] Wire it into the preview streaming path (`_generate_xray_streaming`,
+      `render_top_and_side_streaming`)
+- [ ] Port `_project_filter` (projection + slab filter) — check float64
+      dot-product bit-identity vs numpy's matmul before trusting it
+- [ ] Surface mode: `_rasterize_depth_rgb` + `_dilate_points`
+      (dilation MUST stay depth-aware — see xray-algorithm.md)
+- [ ] Section cut overlay (`overlay_section_cut` / `_accumulate_cut_pixels`)
+- [ ] Recalibrate `cli._job_render_gb` / `_RAM_BYTES_PER_PT_*` and the
+      streaming threshold against the new (lower) memory profile, measured
+      on a real 200M+ point project
+- [ ] Ship it: Flatpak needs `org.freedesktop.Sdk.Extension.rust-stable` and
+      vendored crates (`cargo vendor` / flatpak-cargo-generator) for the
+      offline build
+- [ ] Licences: extend `tools/gen_licenses.py` + `tests/test_licenses.py` to
+      credit Rust crates (`cargo metadata` / cargo-about), not just
+      `requirements.lock`
+- [ ] Updates: teach `tools/check_updates.py` / `tools/update.sh` about
+      `Cargo.lock` (cargo update + test gate + rollback) and rustup
+
+## Stage 2 — CLI in Rust (single native binary)
+
+- [ ] Cloud readers: `las` + `laz` crates; `e57` crate (re-verify scan pose
+      handling and the posed-`cartesianBounds` georeference fix against
+      real Cyclone exports, incl. TestProject)
+- [ ] TOML schema + `project.py` rules (`serde` + `toml`), qualified names,
+      drawing numbers, georeference transform (float64 before f32!)
+- [ ] `layout.py` (sticky layout, tiling, `_cadview` box-snap downsample)
+- [ ] `.FCMacro` emitter — must match the golden files byte-for-byte
+- [ ] SVG template variants (`template_svg.py`)
+- [ ] DXF export (hand-written DXF text; Rust DXF crates are weak on IMAGE)
+- [ ] Commands: init / run (jobs, streaming decision) / probe / info / export
+- [ ] IFC4 export (last; keep Python until then)
+- [ ] AppImage / .deb / .rpm packaging (roadmap item 3)
+
+## Stage 3 — GUI in egui
+
+- [ ] Main window: Clouds / Sections tree / Parameters, tabbed canvases
+- [ ] Canvases: zoom (wheel + pinch, clamped), pans, facade/section/plan/
+      region items, handles, align tool + grid
+- [ ] Undo/redo snapshots, background render queue (spawns the Rust CLI,
+      process-group cancel), Log window, status-bar progress
+- [ ] Dialogs: project settings (all tabs), about + licences
+- [ ] Every "do not regress" note in gui-behavior.md re-checked
+
+## Building the Rust core (dev venv only)
+
+One-time toolchain install (user-local, no sudo; the user runs this — it
+downloads and runs the official rustup installer):
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+.venv/bin/python -m pip install maturin
+```
+
+Build + install into the venv (ALWAYS `--release` — debug builds are ~20x
+slower and make benchmarks meaningless):
+
+```bash
+VIRTUAL_ENV=$PWD/.venv PATH=$HOME/.cargo/bin:$PATH \
+  .venv/bin/maturin develop --release -m rust/Cargo.toml
+```
+
+Re-run that after every change under `rust/`. Check it's active:
+`.venv/bin/python -c "from cloud2section import projection; print(projection._rust)"`.
+
+## Numeric-equivalence rules (found while porting)
+
+- numpy 2 (NEP 50): `float32_array - python_float` stays **float32** — the
+  Rust side must do pixel/layer index maths in `f32`, with the Python
+  float operands cast to `f32` first, to match bit-for-bit.
+- `ndarray.astype(int32/int64)` on x86 truncates toward zero but turns NaN
+  and out-of-range values into the type's MIN value (then `np.clip` → 0);
+  Rust `as` saturates instead. The Rust code emulates numpy's behaviour.
+- Facade `w_min` is `cli._INF_DEPTH = -10000.0` (finite), not `-inf`.
+
+## Log
+
+- 2026-11-19 — plan decided; FreeCAD workbench dropped; stage-1 X-ray
+  accumulator written (not yet compiled: rustup install was blocked) and
+  wired into `generate_xray` behind the optional import; numpy path
+  unchanged, 641 tests pass; dual-path tests + benchmark written.
+- 2026-11-19 (later) — previous session crashed after the first build;
+  resumed. Build clean, all tests pass both ways. Benchmark, X-ray
+  accumulation only: synthetic 60M pts (7200x2880 @ 5 mm) rust 0.31 s vs
+  numpy 78.9 s (+3.8 GB peak for numpy, ~0 for rust); Roof LAZ 2.9M pts
+  rust 0.06 s vs numpy 1.15 s; identical output. Did NOT bench the 1 GB
+  House LAZ: `bench_rust.py` loads it whole as float64 and it likely is
+  what crashed the previous session on the 32 GB laptop (~18 GB free).

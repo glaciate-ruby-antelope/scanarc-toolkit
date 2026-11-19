@@ -1,0 +1,21 @@
+[package]
+name = "c2s_core"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Native (Rust) render core for cloud2section"
+publish = false
+
+[lib]
+name = "c2s_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+# abi3: one build works for every Python >= 3.11 (dev venv and Flatpak alike).
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }
+numpy = "0.30"
+rayon = "1.11"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

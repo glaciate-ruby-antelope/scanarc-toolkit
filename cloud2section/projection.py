@@ -32,9 +32,22 @@ Memory:
 """
 
 import math
+import os
 
 import numpy as np
 from PIL import Image
+
+# Optional native core (Rust, `rust/` crate -- stage 1 of
+# docs/rust-migration.md). Every function it provides is a drop-in,
+# bit-identical replacement for a numpy path below, which stays as the
+# fallback: the module is absent from the Flatpak build until the Rust
+# toolchain is wired into it, and CLOUD2SECTION_NO_RUST=1 forces numpy.
+_rust = None
+if not os.environ.get("CLOUD2SECTION_NO_RUST"):
+    try:
+        import c2s_core as _rust
+    except ImportError:
+        _rust = None
 
 
 _MARGIN_FRAC = 0.10  # proportional margin added to EACH side of the image
@@ -640,13 +653,31 @@ def generate_xray(
         u_f, v_f, cell_size, clip_percentile, padding_m
     )
 
+    accumulate = _xray_accumulate_rust if _rust is not None else _xray_accumulate_numpy
+    accumulation = accumulate(
+        u_f, v_f, w_f, u_min, v_min, cell_size, n_cols, n_rows,
+        n_voxel_layers, w_min, w_max - w_min,
+    )
+
+    img = _tonemap_xray(accumulation, transparent, dark_background)
+    return img, u_min, u_max, v_min, v_max, cell_size
+
+
+def _xray_accumulate_numpy(
+    u_f: np.ndarray, v_f: np.ndarray, w_f: np.ndarray,
+    u_min: float, v_min: float, cell_size: float,
+    n_cols: int, n_rows: int, n_voxel_layers: int,
+    w_min: float, depth_range: float,
+) -> np.ndarray:
+    """Occupied-depth-layer count per pixel cell, as a float32
+    (n_rows, n_cols) grid (row 0 = minimum v). The numpy reference
+    implementation -- `_xray_accumulate_rust` must match it bit for bit."""
     # --- Vectorised voxel accumulation, chunked ---
     # Encode each point as a unique 3D voxel integer
     #   vox = (row * n_cols + col) * n_voxel_layers + layer
     # and deduplicate per chunk (each voxel counted at most once regardless of
     # point density); the final np.unique merges the per-chunk unique sets, so
     # the int64 index transients never span the whole filtered cloud.
-    depth_range = w_max - w_min
     chunk = _chunk_pts()
     uniq_parts: list[np.ndarray] = []
     for s in range(0, len(u_f), chunk):
@@ -673,8 +704,31 @@ def generate_xray(
     accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
     accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
 
-    img = _tonemap_xray(accumulation, transparent, dark_background)
-    return img, u_min, u_max, v_min, v_max, cell_size
+    return accumulation
+
+
+def _xray_accumulate_rust(
+    u_f: np.ndarray, v_f: np.ndarray, w_f: np.ndarray,
+    u_min: float, v_min: float, cell_size: float,
+    n_cols: int, n_rows: int, n_voxel_layers: int,
+    w_min: float, depth_range: float,
+) -> np.ndarray:
+    """`_xray_accumulate_numpy` on the native core: one bitmask per cell
+    instead of sorting every voxel id, so no per-point int64 transients and
+    all cores used. Fed in the same chunks, though the result doesn't
+    depend on chunking (bit-OR merge)."""
+    acc = _rust.XrayAccumulator(n_cols, n_rows, n_voxel_layers)
+    use_w = depth_range >= 1e-9
+    chunk = _chunk_pts()
+    for s in range(0, len(u_f), chunk):
+        acc.add_chunk(
+            np.ascontiguousarray(u_f[s:s + chunk], dtype=np.float32),
+            np.ascontiguousarray(v_f[s:s + chunk], dtype=np.float32),
+            np.ascontiguousarray(w_f[s:s + chunk], dtype=np.float32) if use_w else None,
+            float(u_min), float(v_min), float(cell_size),
+            float(w_min), float(depth_range),
+        )
+    return acc.finish().reshape(n_rows, n_cols)
 
 
 def _tonemap_xray(

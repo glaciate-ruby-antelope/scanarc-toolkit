@@ -39,3 +39,5 @@ modules:
     sources:
       - type: dir
         path: ../..
+        skip:
+          - rust/target   # Rust build output (hundreds of MB), not shipped yet

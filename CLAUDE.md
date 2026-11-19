@@ -43,6 +43,12 @@ Full algorithm/rasterizer detail: @docs/xray-algorithm.md.
   it refreshes the pins)
 - **Run tests**: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/`
   (full suite ~7 s; run it before every Flatpak build / commit)
+- **Optional Rust core** (`rust/`, module `c2s_core`, stage 1 of
+  @docs/rust-migration.md): a bit-identical native replacement for hot
+  numpy paths, used automatically when built into the venv, numpy fallback
+  otherwise (and always in the Flatpak, for now). Build/rebuild:
+  `VIRTUAL_ENV=$PWD/.venv PATH=$HOME/.cargo/bin:$PATH .venv/bin/maturin develop --release -m rust/Cargo.toml`.
+  `CLOUD2SECTION_NO_RUST=1` forces numpy; run the suite both ways.
 - **Platform**: Fedora Linux
 - The day-to-day install the user actually runs is the **Flatpak**
   (`bash packaging/flatpak/build-flatpak.sh`, see Packaging) — the venv is
@@ -78,6 +84,7 @@ cloud2section/          ← repo root (also used as a project here for testing)
 │   ├── canvas.py        QGraphicsView canvases + interactive items
 │   └── resources/       bundled title-block SVG + utility .FCMacro files (package data)
 ├── requirements.lock   ← every shipped library, exact version + sha256 (generated)
+├── rust/               ← optional Rust core crate (c2s_core, PyO3/maturin)
 ├── tools/              ← check_updates.py (read-only report), update.sh (safe
 │                         library update with test gate + rollback), gen_licenses.py
 ├── tests/              ← pytest suite
@@ -423,33 +430,25 @@ runs the test suite first and refuses to build on a failure (also syncs AppStrea
 (`pip install -e ".[gui]"`).
 
 **Distribution/open-source roadmap (decided direction, not yet built):**
-1. **Flatpak + a FreeCAD workbench** — not a macro, and not a heavy
-   in-FreeCAD plugin. The engine (this repo's numpy/laspy/pye57/ezdxf/
-   ifcopenshell stack) stays a separate, pinned Flatpak install, since
-   FreeCAD's own bundled Python/ABI shifts across releases (0.21→1.0→1.1)
-   and getting those wheels compatible with FreeCAD's exact bundled Python
-   on every OS is the highest-fragility path available. The FreeCAD-side
-   integration becomes a small pure-Python **workbench**, installable and
-   updatable via FreeCAD's Addon Manager, that shells out to the installed
-   cloud2section CLI (subprocess) rather than importing its deps into
-   FreeCAD's interpreter. It replaces today's manually-copied `.FCMacro` +
-   `path_remap.json` handoff (@docs/freecad-macro.md) only as the
-   install/update mechanism — the underlying bridge contract
-   (`sections.json`/PNGs → Arch tree) is unchanged. Ship a first-run wizard
-   in the workbench walking a new user through adding/enabling it in
-   FreeCAD (Addon Manager custom-repo setup is not self-evident otherwise).
+1. **Rewrite in Rust (engine, CLI, then GUI)** — staged, tracked in
+   @docs/rust-migration.md (read it before any Rust work; tick its boxes
+   as steps land). The FreeCAD bridge stays exactly as today: the
+   generated `.FCMacro` + `path_remap.json` handoff (@docs/freecad-macro.md)
+   and the bundled `ScanArc*.FCMacro` utilities, which remain Python since
+   they run inside FreeCAD. *(A FreeCAD Addon-Manager workbench was
+   considered and dropped, 2026-11-19.)*
 2. **Open-source the code on GitHub** — license is already
    AGPL-3.0-or-later (see License section below) specifically to make this
    viable.
 3. **More Linux packaging formats** beyond Flatpak — AppImage, `.deb`,
    `.rpm` — so people can try the standalone GUI/CLI without Flatpak, and
-   so reinstalling on a new machine is easy. Orthogonal to the workbench
-   decision above; affects only how the engine app itself is fetched, not
-   the FreeCAD integration.
+   so reinstalling on a new machine is easy. Becomes much simpler once the
+   Rust rewrite yields a single native binary.
 
 panoViewer (separate repo — 360° panorama viewer/publisher, reads JPGs or
-extracts them from E57, publishes online for client viewing) is following
-the same three-part plan in parallel.
+extracts them from E57, publishes online for client viewing) follows the
+open-source + packaging parts of this plan in parallel; the Rust rewrite
+is not decided for panoViewer.
 
 ## Keeping everything up to date (Claude: do this unprompted)
 
