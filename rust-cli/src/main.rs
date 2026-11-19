@@ -6,6 +6,7 @@
 //!   c2s dump-project <toml>        load the project, print it + derived rules as JSON
 //!   c2s dump-layout <sections.json> the flat sheet layout (layout.compute_layout)
 //!   c2s tile-geometry              stdin JSON {image,w,h,mode,tile} -> CAD tile grid
+//!   c2s dump-cloud <file>          point count + sha256 of xyz (f64 LE) and rgb (u8)
 //!   c2s render-macro <sections.json> [--toml P] [--resources DIR] [--variants PLAN OTHER]
 //!                                  the .FCMacro text (freecad_macro.render_macro) on stdout
 
@@ -58,6 +59,30 @@ fn main() -> ExitCode {
                 Err(e) => {
                     eprintln!("{e}");
                     ExitCode::from(3)
+                }
+            }
+        }
+        Some("dump-cloud") if args.len() == 2 => {
+            use sha2::{Digest, Sha256};
+            let p = PathBuf::from(&args[1]);
+            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let cloud = match ext.as_str() {
+                "las" | "laz" => c2s::clouds::load_las(&p),
+                _ => Err(format!("unsupported: {ext}")),
+            };
+            match cloud {
+                Ok(c) => {
+                    let mut h = Sha256::new();
+                    for v in &c.xyz {
+                        h.update(v.to_le_bytes());
+                    }
+                    let rgb = c.rgb.as_ref().map(|r| format!("{:x}", Sha256::digest(r)));
+                    println!("{}", serde_json::json!({"n": c.xyz.len() / 3, "xyz": format!("{:x}", h.finalize()), "rgb": rgb}));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::from(1)
                 }
             }
         }

@@ -94,9 +94,23 @@ its licence credits and `update.sh` are untouched until it replaces the
 Python CLI. Build: `cargo build --release --manifest-path rust-cli/Cargo.toml`;
 the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
 
-- [ ] Cloud readers: `las` + `laz` crates; `e57` crate (re-verify scan pose
-      handling and the posed-`cartesianBounds` georeference fix against
-      real Cyclone exports, incl. TestProject)
+- [x] LAS/LAZ reader (`rust-cli/src/clouds.rs`, `las` crate + `laz`, the
+      same Rust LAZ code lazrs wraps): bit-identical f64 XYZ + u8 RGB incl.
+      the "all-zero colour -> None" rule (`tests/test_rust_cli_clouds.py`,
+      synthetic files + real roof LAZ). Single-threaded for now (0.69 s vs
+      laspy 0.23 s on 2.9M pts) -- try las' LazParallelism.
+- [ ] E57 reader (`e57` crate). **Open question for the user:** pye57
+      applies the scan pose with `np.dot` (BLAS, summation order/FMA not
+      specified) after pyquaternion's 4x4-product rotation matrix, so
+      last-bit identity of posed E57 XYZ may be unreachable. Measure the
+      actual diff first; if it is <= 1 ulp float64 (far below the float32
+      cast the renderer does), accept "renders identical" as the bar for
+      E57 instead of "XYZ bit-identical". Re-verify the posed
+      `cartesianBounds` georeference fix against real Cyclone exports.
+- [ ] `template_svg.py` (north-sign/scale-bar SVG variants) -- byte identity
+      needs ElementTree's exact serialisation (namespace prefixes, escaping,
+      dropped comments); FreeCAD only reads the content, so consider
+      "same parsed SVG" as the bar instead.
 - [x] TOML schema + `project.py` rules (`rust-cli/src/project.rs`, `toml`
       crate): loader, qualified names, duplicates, drawing numbers,
       georeference transform, LV95->WGS84, origin/Z0 texts. Python builtin
@@ -208,3 +222,14 @@ Re-run that after every change under `rust/`. Check it's active:
   15.8 s / +1.48 GB. Streaming 138M px: 8.45 s / +4.58 GB vs 29.3 s /
   +5.56 GB. Dilation alone, 90M px: point_size 2 0.28 vs 7.7 s; 6: 1.3 vs
   31 s. All identical.
+- 2026-11-19 (night, user asleep, asked to keep going) — verified Stage 1
+  end-to-end: real `cloud2section run` on a scratch project over the
+  TestProject E57s + roof LAZ (surface facade w/ per-cloud size, xray
+  section w/ cut, plan w/ rotated region, pages on, tiling on): every PNG
+  sha256-identical rust vs numpy at --jobs 1 and --jobs 3 (fork path +
+  per-worker threads), sections.json/macro identical modulo run folder;
+  forced streaming path also rust == numpy. Then Stage 2 foundations in
+  `rust-cli/`: project loader, layout + tile grid, FCMacro writer (all 3
+  goldens byte-identical), LAS/LAZ reader — each with an oracle test.
+  Stage 3 (GUI) deliberately NOT started: it needs the Stage 2 CLI to
+  drive and can't be checked against gui-behavior.md overnight.
