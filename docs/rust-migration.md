@@ -56,12 +56,10 @@ session that touches this.
 - [x] Surface mode `_rasterize_depth_rgb` (`c2s_core.rasterize_depth_rgb`:
       atomic max of packed (depth key, inverted index) per pixel, same tie /
       NaN / ±0 winner as the numpy lexsort; used by in-memory + streaming)
-- [ ] Surface streaming: persistent native depth accumulator (like
-      `XrayAccumulator`) instead of one rasterize + full-grid numpy merge
-      per unit — that per-unit merge is what makes streaming slow (30 units
-      x 138M px = 33 s either way). Must keep the merge's exact rules:
-      `take = depth_i > pix_depth` (tie -> EARLIER unit wins) and a
-      NaN-only pixel never replaces -inf — test both explicitly.
+- [x] Surface streaming: persistent native `DepthAccumulator` per group
+      (2 parallel passes per chunk: atomic-max key, then the winner writes
+      depth+rgb; same rules as the numpy merge — tie -> earlier point,
+      NaN/-inf never win; 32-bit index rebase tested via a test hook)
 - [ ] Surface mode `_dilate_points` (MUST stay depth-aware — see
       xray-algorithm.md) — next-biggest surface cost (~1.7 s of 4 s at 40M)
 - [ ] Section cut overlay (`overlay_section_cut` / `_accumulate_cut_pixels`)
@@ -162,3 +160,6 @@ Re-run that after every change under `rust/`. Check it's active:
   vs numpy 16.8 s / +1.44 GB. Streaming surface, 30 x 1M-pt units, 138M-px
   grid: rust 33.2 s / +5.52 GB vs numpy 33.5 s / +5.56 GB — no regression,
   but no gain either (per-unit full-grid merge dominates, see item above).
+- 2026-11-19 (later) — `DepthAccumulator` for streaming surface. Same 30 x
+  1M-pt / 138M-px benchmark: rust 17.8 s / +4.61 GB vs numpy 31.4 s /
+  +5.56 GB. Of the rest, `_dilate_points` is 8.6 s -> next.

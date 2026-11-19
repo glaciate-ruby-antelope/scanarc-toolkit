@@ -374,3 +374,84 @@ def test_surface_streaming_identical(monkeypatch, overrides):
     _imgs_equal(got[0], ref[0])
     assert got[1:6] == ref[1:6]
     np.testing.assert_array_equal(got[6], ref[6])
+
+
+# ── Surface streaming: persistent depth accumulator ──────────────────────
+
+def _numpy_stream_merge(chunks, u_min, v_min, cell, n_cols, n_rows):
+    """The numpy streaming merge generate_surface_streaming uses."""
+    cur_d = np.full((n_rows, n_cols), -np.inf, dtype=np.float32)
+    cur_c = np.zeros((n_rows, n_cols, 3), dtype=np.uint8)
+    for u, v, w, c in chunks:
+        d, rgb = projection._rasterize_depth_rgb_numpy(u, v, w, c, u_min, v_min, cell, n_cols, n_rows)
+        take = d > cur_d
+        cur_d[take] = d[take]
+        cur_c[take] = rgb[take]
+    return cur_d, cur_c
+
+
+def _native_stream_merge(chunks, u_min, v_min, cell, n_cols, n_rows, acc=None):
+    acc = acc or c2s_core.DepthAccumulator(n_cols, n_rows)
+    for u, v, w, c in chunks:
+        acc.add_chunk(u, v, w, c, u_min, v_min, cell)
+    d, rgb = acc.finish()
+    return d.reshape(n_rows, n_cols), rgb.reshape(n_rows, n_cols, 3)
+
+
+def _tricky_chunks(n_chunks, seed, with_color=True):
+    """Exact-w ties across AND within chunks, +/-0, NaN (incl. NaN-only
+    pixels), +/-inf depths, NaN/huge u,v."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for k in range(n_chunks):
+        n = int(rng.integers(1, 30_000))
+        u = rng.uniform(0, 2, n).astype(np.float32)
+        v = rng.uniform(0, 1, n).astype(np.float32)
+        w = rng.choice(np.array([-1.0, -0.5, 0.0, -0.0, 0.25], dtype=np.float32), n)
+        w[::53] = np.nan
+        w[::401] = np.inf
+        w[::409] = -np.inf
+        u[::997] = np.nan
+        v[::1999] = 1e30
+        if k % 3 == 0:   # a far pixel only ever holding NaN / -inf points
+            u = np.concatenate([u, np.full(3, 60.0, np.float32)])
+            v = np.concatenate([v, np.full(3, 60.0, np.float32)])
+            w = np.concatenate([w, np.array([np.nan, -np.inf, np.nan], np.float32)])
+        c = rng.integers(0, 256, (len(u), 3), dtype=np.uint8) if with_color else None
+        out.append((u, v, w, c))
+    return out
+
+
+@pytest.mark.parametrize("with_color", [True, False])
+def test_depth_accumulator_matches_numpy_merge(with_color):
+    chunks = _tricky_chunks(9, seed=40, with_color=with_color)
+    args = (0.0, 0.0, 0.05, 1300, 1300)
+    with np.errstate(invalid="ignore"):
+        ref = _numpy_stream_merge(chunks, *args)
+        got = _native_stream_merge(chunks, *args)
+    np.testing.assert_array_equal(got[0].view(np.uint32), ref[0].view(np.uint32))
+    np.testing.assert_array_equal(got[1], ref[1])
+    assert np.isneginf(ref[0][int(60 / 0.05), int(60 / 0.05)])   # NaN/-inf-only pixel stays empty
+
+
+def test_depth_accumulator_index_rebase_keeps_earlier_winner():
+    """Force the 32-bit global index to wrap: earlier winners must still
+    beat later exact-depth ties after the rebase."""
+    acc = c2s_core.DepthAccumulator(4, 1)
+    one = lambda val, col, w=0.5: (np.array([val], np.float32), np.zeros(1, np.float32),  # noqa: E731
+                                   np.array([w], np.float32), np.array([[col] * 3], np.uint8))
+    u, v, w, c = one(0.5, 10)
+    acc.add_chunk(u, v, w, c, 0.0, 0.0, 1.0)
+    acc._force_index_for_test(2**32 - 3)
+    for val, col in [(0.5, 20), (1.5, 30), (1.5, 40)]:
+        u, v, w, c = one(val, col)
+        acc.add_chunk(u, v, w, c, 0.0, 0.0, 1.0)
+    d, rgb = acc.finish()
+    assert list(rgb.reshape(4, 3)[:, 0]) == [10, 30, 0, 0]
+
+
+def test_depth_accumulator_finish_twice_raises():
+    acc = c2s_core.DepthAccumulator(2, 2)
+    acc.finish()
+    with pytest.raises(RuntimeError):
+        acc.finish()

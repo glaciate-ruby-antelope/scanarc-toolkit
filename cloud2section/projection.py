@@ -2064,10 +2064,18 @@ def generate_surface_streaming(
     cur_gid: int | None = None
     cur_depth: np.ndarray | None = None
     cur_rgb: np.ndarray | None = None
+    # Native core: one persistent per-group depth buffer fed chunk by chunk
+    # (same winner rules as the numpy `take = depth_i > cur_depth` merge),
+    # instead of a full-grid rasterize + merge per chunk.
+    cur_acc = None
     seen_gids: set[int] = set()
 
     def _flush_group():
-        nonlocal cur_depth, cur_rgb
+        nonlocal cur_depth, cur_rgb, cur_acc
+        if cur_acc is not None:
+            d, c = cur_acc.finish()
+            cur_depth, cur_rgb = d.reshape(n_rows, n_cols), c.reshape(n_rows, n_cols, 3)
+            cur_acc = None
         if cur_depth is None:
             return
         if grouped:
@@ -2102,8 +2110,11 @@ def generate_surface_streaming(
                 )
             seen_gids.add(gid)
             cur_gid = gid
-            cur_depth = np.full((n_rows, n_cols), -np.inf, dtype=np.float32)
-            cur_rgb = np.zeros((n_rows, n_cols, 3), dtype=np.uint8)
+            if _rust is not None:
+                cur_acc = _rust.DepthAccumulator(n_cols, n_rows, _rust_threads)
+            else:
+                cur_depth = np.full((n_rows, n_cols), -np.inf, dtype=np.float32)
+                cur_rgb = np.zeros((n_rows, n_cols, 3), dtype=np.uint8)
 
         xyz, rgb = load_xyzrgb_fn(unit)
         u = xyz @ u_hat; u -= ou
@@ -2130,7 +2141,14 @@ def generate_surface_streaming(
         # NEVER dilate here -- accumulate raw depth/rgb only (see the hard
         # invariant in this function's docstring).
         chunk = _chunk_pts()
-        for s in range(0, len(u_s), chunk):
+        for s in range(0, len(u_s) if cur_acc is not None else 0, chunk):
+            cur_acc.add_chunk(
+                u_s[s:s + chunk], v_s[s:s + chunk], w_s[s:s + chunk],
+                np.ascontiguousarray(c_s[s:s + chunk], dtype=np.uint8)
+                if c_s is not None else None,
+                float(u_min), float(v_min), float(cell_size),
+            )
+        for s in range(0, len(u_s) if cur_acc is None else 0, chunk):
             depth_i, rgb_i = _rasterize_depth_rgb(
                 u_s[s:s + chunk], v_s[s:s + chunk], w_s[s:s + chunk],
                 c_s[s:s + chunk] if c_s is not None else None,

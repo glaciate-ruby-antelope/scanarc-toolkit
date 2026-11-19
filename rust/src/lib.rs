@@ -6,7 +6,7 @@
 //! both and compares. Read the "Numeric-equivalence rules" section of the
 //! migration doc before changing any arithmetic.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -335,9 +335,200 @@ fn rasterize_depth_rgb<'py>(
     Ok((depth.into_pyarray(py), rgb.into_pyarray(py)))
 }
 
+/// Streaming depth buffer for surface mode: the winner per pixel across ANY
+/// number of chunks, bit-identical to projection.py's streaming merge
+/// (`_rasterize_depth_rgb` per chunk, then `take = depth_i > cur_depth`):
+/// highest `w` wins; on an exact tie (incl. +0 vs -0) the EARLIER point
+/// (earlier chunk, then lower index) wins; a point whose depth is NaN or
+/// -inf never wins (neither can beat the -inf an empty pixel starts at).
+///
+/// Per chunk: pass 1 atomic-max of a packed
+/// `(depth_key << 32) | (u32::MAX - global_index)`, pass 2 the single
+/// winning point of each pixel copies its depth + colour. No full-grid work
+/// per chunk. Memory: 15 bytes/pixel (key + depth + rgb), point-count
+/// independent.
+#[pyclass(module = "c2s_core")]
+struct DepthAccumulator {
+    n_cols: usize,
+    n_rows: usize,
+    best: Vec<AtomicU64>,
+    depth: Vec<AtomicU32>,
+    rgb: Vec<AtomicU32>, // packed 0x00RRGGBB; plain stores, one writer per pixel
+    next_index: u64,
+    finished: bool,
+    pool: rayon::ThreadPool,
+}
+
+#[pymethods]
+impl DepthAccumulator {
+    #[new]
+    #[pyo3(signature = (n_cols, n_rows, threads = 0))]
+    fn new(n_cols: usize, n_rows: usize, threads: usize) -> PyResult<Self> {
+        if n_cols == 0 || n_rows == 0 {
+            return Err(PyValueError::new_err("n_cols and n_rows must be > 0"));
+        }
+        let n_pix = n_cols
+            .checked_mul(n_rows)
+            .ok_or_else(|| PyValueError::new_err("grid too large"))?;
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let (best, depth, rgb) = pool.install(|| {
+            (
+                (0..n_pix).into_par_iter().map(|_| AtomicU64::new(0)).collect(),
+                (0..n_pix).into_par_iter().map(|_| AtomicU32::new(f32::NEG_INFINITY.to_bits())).collect(),
+                (0..n_pix).into_par_iter().map(|_| AtomicU32::new(0)).collect(),
+            )
+        });
+        Ok(Self { n_cols, n_rows, best, depth, rgb, next_index: 0, finished: false, pool })
+    }
+
+    /// Add one chunk of in-slab points (float32 plane coords, (N, 3) uint8
+    /// colours or None = mid-grey 128), in stream order.
+    #[pyo3(signature = (u, v, w, c, u_min, v_min, cell_size))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_chunk(
+        &mut self,
+        py: Python<'_>,
+        u: PyReadonlyArray1<'_, f32>,
+        v: PyReadonlyArray1<'_, f32>,
+        w: PyReadonlyArray1<'_, f32>,
+        c: Option<PyReadonlyArray2<'_, u8>>,
+        u_min: f64,
+        v_min: f64,
+        cell_size: f64,
+    ) -> PyResult<()> {
+        if self.finished {
+            return Err(PyRuntimeError::new_err("finish() already called"));
+        }
+        let (u, v, w) = (u.as_slice()?, v.as_slice()?, w.as_slice()?);
+        let n = u.len();
+        if v.len() != n || w.len() != n {
+            return Err(PyValueError::new_err("u, v and w must have the same length"));
+        }
+        let c = match &c {
+            Some(a) => {
+                if a.shape() != [n, 3] {
+                    return Err(PyValueError::new_err("c must have shape (len(u), 3)"));
+                }
+                Some(a.as_slice()?)
+            }
+            None => None,
+        };
+        if n as u64 >= u32::MAX as u64 - 1 {
+            return Err(PyValueError::new_err("chunk too large"));
+        }
+        // Global index space exhausted: every current winner is EARLIER than
+        // any point still to come, so pin their index half to the earliest
+        // value and restart the counter -- ties keep resolving the same way.
+        if self.next_index + n as u64 >= u32::MAX as u64 {
+            let best = &self.best;
+            py.detach(|| {
+                self.pool.install(|| {
+                    best.par_iter().for_each(|b| {
+                        let k = b.load(Ordering::Relaxed);
+                        if k != 0 {
+                            b.store(k | 0xFFFF_FFFF, Ordering::Relaxed);
+                        }
+                    })
+                })
+            });
+            self.next_index = 1;
+        }
+        let base = self.next_index;
+        self.next_index += n as u64;
+
+        let (u_min, v_min, cell) = (u_min as f32, v_min as f32, cell_size as f32);
+        let max_col = (self.n_cols - 1) as i32;
+        let max_row = (self.n_rows - 1) as i32;
+        let n_cols = self.n_cols;
+        let (best, depth, rgb, pool) = (&self.best, &self.depth, &self.rgb, &self.pool);
+        let pixel = move |i: usize| {
+            let col = np_f32_to_i32((u[i] - u_min) / cell).clamp(0, max_col) as usize;
+            let row = np_f32_to_i32((v[i] - v_min) / cell).clamp(0, max_row) as usize;
+            row * n_cols + col
+        };
+        let key = move |i: usize| -> Option<u64> {
+            let wi = w[i];
+            if wi.is_nan() || wi == f32::NEG_INFINITY {
+                return None;
+            }
+            Some(((depth_key(wi) as u64) << 32) | (u32::MAX as u64 - (base + i as u64)))
+        };
+        py.detach(|| {
+            pool.install(|| {
+                (0..n).into_par_iter().with_min_len(MIN_PAR_LEN).for_each(|i| {
+                    if let Some(k) = key(i) {
+                        best[pixel(i)].fetch_max(k, Ordering::Relaxed);
+                    }
+                });
+                (0..n).into_par_iter().with_min_len(MIN_PAR_LEN).for_each(|i| {
+                    if let Some(k) = key(i) {
+                        let p = pixel(i);
+                        if best[p].load(Ordering::Relaxed) == k {
+                            depth[p].store(w[i].to_bits(), Ordering::Relaxed);
+                            let px = match c {
+                                Some(c) => {
+                                    ((c[i * 3] as u32) << 16) | ((c[i * 3 + 1] as u32) << 8) | c[i * 3 + 2] as u32
+                                }
+                                None => 0x0080_8080,
+                            };
+                            rgb[p].store(px, Ordering::Relaxed);
+                        }
+                    }
+                });
+            })
+        });
+        Ok(())
+    }
+
+    /// Test hook: jump the global point counter (exercises the index-space
+    /// rebase without streaming 4 billion points).
+    fn _force_index_for_test(&mut self, next_index: u64) {
+        self.next_index = next_index;
+    }
+
+    /// `(depth float32 [n_pix], rgb uint8 [n_pix * 3])`, empty = -inf / 0.
+    /// The accumulator is spent afterwards (its buffers are freed).
+    fn finish<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<(Bound<'py, PyArray1<f32>>, Bound<'py, PyArray1<u8>>)> {
+        if self.finished {
+            return Err(PyRuntimeError::new_err("finish() already called"));
+        }
+        self.finished = true;
+        drop(std::mem::take(&mut self.best));
+        let depth_bits = std::mem::take(&mut self.depth);
+        let rgb_packed = std::mem::take(&mut self.rgb);
+        let (depth, rgb) = py.detach(|| {
+            self.pool.install(|| {
+                let depth: Vec<f32> =
+                    depth_bits.par_iter().map(|d| f32::from_bits(d.load(Ordering::Relaxed))).collect();
+                let mut rgb = vec![0u8; rgb_packed.len() * 3];
+                rgb.par_chunks_mut(3).zip(rgb_packed.par_iter()).for_each(|(px, p)| {
+                    let p = p.load(Ordering::Relaxed);
+                    px[0] = (p >> 16) as u8;
+                    px[1] = (p >> 8) as u8;
+                    px[2] = p as u8;
+                });
+                (depth, rgb)
+            })
+        });
+        Ok((depth.into_pyarray(py), rgb.into_pyarray(py)))
+    }
+
+    #[getter]
+    fn shape(&self) -> (usize, usize) {
+        (self.n_rows, self.n_cols)
+    }
+}
+
 #[pymodule]
 fn c2s_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<XrayAccumulator>()?;
+    m.add_class::<DepthAccumulator>()?;
     m.add_function(wrap_pyfunction!(rasterize_depth_rgb, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
