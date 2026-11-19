@@ -19,3 +19,4 @@ __pycache__/
 
 # Rust build output (rust/Cargo.lock IS committed)
 /rust/target/
+/rust-cli/target/

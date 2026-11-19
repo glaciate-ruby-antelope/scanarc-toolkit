@@ -1,0 +1,8 @@
+//! cloud2section in Rust -- stage 2 of docs/rust-migration.md (the CLI).
+//!
+//! Not shipped yet: the Python app stays the product and the reference
+//! oracle. Each module here is proven against its Python counterpart by a
+//! test under `tests/` that runs both (see tests/test_rust_cli_*.py).
+
+pub mod project;
+pub mod pyval;

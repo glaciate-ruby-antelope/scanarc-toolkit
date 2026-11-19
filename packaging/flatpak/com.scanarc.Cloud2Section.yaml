@@ -61,3 +61,4 @@ modules:
         path: ../..
         skip:
           - rust/target   # local dev build output (hundreds of MB); rebuilt inside
+          - rust-cli      # stage-2 Rust CLI, not shipped yet (and its build output)

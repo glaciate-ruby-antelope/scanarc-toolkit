@@ -1,0 +1,23 @@
+[package]
+name = "c2s"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "cloud2section CLI in Rust (stage 2 of docs/rust-migration.md; not shipped yet)"
+publish = false
+
+[[bin]]
+name = "c2s"
+path = "src/main.rs"
+
+[lib]
+name = "c2s"
+path = "src/lib.rs"
+
+[dependencies]
+toml = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

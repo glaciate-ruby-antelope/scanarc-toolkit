@@ -88,11 +88,25 @@ session that touches this.
 
 ## Stage 2 — CLI in Rust (single native binary)
 
+Lives in its own crate `rust-cli/` (binary `c2s`, own Cargo.lock, not
+shipped, skipped by the Flatpak manifest) so the shipped stage-1 core,
+its licence credits and `update.sh` are untouched until it replaces the
+Python CLI. Build: `cargo build --release --manifest-path rust-cli/Cargo.toml`;
+the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
+
 - [ ] Cloud readers: `las` + `laz` crates; `e57` crate (re-verify scan pose
       handling and the posed-`cartesianBounds` georeference fix against
       real Cyclone exports, incl. TestProject)
-- [ ] TOML schema + `project.py` rules (`serde` + `toml`), qualified names,
-      drawing numbers, georeference transform (float64 before f32!)
+- [x] TOML schema + `project.py` rules (`rust-cli/src/project.rs`, `toml`
+      crate): loader, qualified names, duplicates, drawing numbers,
+      georeference transform, LV95->WGS84, origin/Z0 texts. Python builtin
+      semantics (`bool/int/float/str/repr`) in `pyval.rs`; raw passthrough
+      values keep their TOML type. `tests/test_rust_cli_project.py`
+      compares `c2s dump-project` with `load_project` type-strictly on
+      init/GUI-written files and ~30 generated cases incl. the exact first
+      error of broken files. (Known tiny gaps: `char::is_alphanumeric` vs
+      `str.isalnum` on some combining marks; TOML 1.1 accepts a bit more
+      than tomllib.)
 - [ ] `layout.py` (sticky layout, tiling, `_cadview` box-snap downsample)
 - [ ] `.FCMacro` emitter — must match the golden files byte-for-byte
 - [ ] SVG template variants (`template_svg.py`)
