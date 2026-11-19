@@ -46,7 +46,8 @@ Full algorithm/rasterizer detail: @docs/xray-algorithm.md.
 - **Optional Rust core** (`rust/`, module `c2s_core`, stage 1 of
   @docs/rust-migration.md): a bit-identical native replacement for hot
   numpy paths, used automatically when built into the venv, numpy fallback
-  otherwise (and always in the Flatpak, for now). Build/rebuild:
+  otherwise. The Flatpak compiles and ships it (v0.68.0+, rust-stable SDK
+  extension, `cargo --locked`). Build/rebuild into the venv:
   `VIRTUAL_ENV=$PWD/.venv PATH=$HOME/.cargo/bin:$PATH .venv/bin/maturin develop --release -m rust/Cargo.toml`.
   `CLOUD2SECTION_NO_RUST=1` forces numpy; run the suite both ways.
 - **Platform**: Fedora Linux
@@ -493,7 +494,7 @@ as long as it is current, open source, and everything works.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.67.2** (pyproject.toml carries the same version — keep in sync)
+Current: **0.68.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

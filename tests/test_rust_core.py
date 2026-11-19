@@ -1,7 +1,7 @@
 """Dual-path tests: the optional Rust core (`rust/` crate, module c2s_core)
 must reproduce the numpy reference implementation in projection.py BIT FOR
-BIT. Skipped entirely when c2s_core isn't built (e.g. the Flatpak build, or
-a venv without the Rust toolchain) -- see docs/rust-migration.md."""
+BIT. Skipped entirely when c2s_core isn't built (a venv without the Rust
+toolchain) -- see docs/rust-migration.md."""
 
 import numpy as np
 import pytest

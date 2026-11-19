@@ -40,8 +40,9 @@ from PIL import Image
 # Optional native core (Rust, `rust/` crate -- stage 1 of
 # docs/rust-migration.md). Every function it provides is a drop-in,
 # bit-identical replacement for a numpy path below, which stays as the
-# fallback: the module is absent from the Flatpak build until the Rust
-# toolchain is wired into it, and CLOUD2SECTION_NO_RUST=1 forces numpy.
+# fallback (a venv without the Rust toolchain has no module) and as the
+# reference the tests compare against. The Flatpak compiles and ships it
+# (v0.68.0+). CLOUD2SECTION_NO_RUST=1 forces numpy.
 _rust = None
 if not os.environ.get("CLOUD2SECTION_NO_RUST"):
     try:

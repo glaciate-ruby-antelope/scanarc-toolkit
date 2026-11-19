@@ -2,6 +2,10 @@ app-id: com.scanarc.Cloud2Section
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
+# Rust toolchain, build-time only: compiles the native render core (rust/,
+# module c2s_core) inside the sandbox against the runtime's own libraries.
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
 command: cloud2section-ui
 
 finish-args:
@@ -24,12 +28,28 @@ modules:
     # requirements.lock (--require-hashes: pip refuses anything else), so a
     # build is repeatable and can't silently pick up a tampered/new release.
     # Refresh the pins with tools/update.sh.
+    #
+    # The native core's crates come the same way: `cargo --locked` builds
+    # exactly the versions in rust/Cargo.lock and verifies every crate's
+    # checksum recorded there (refresh with tools/update.sh too).
     build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/cloud2section/cargo
       build-args:
         - --share=network
     build-commands:
       - "pip3 install --prefix=/app --no-warn-script-location --require-hashes --only-binary=:all: -r requirements.lock"
       - pip3 install --prefix=/app --no-warn-script-location --no-deps .
+      # Native core: a plain cdylib is all CPython needs (abi3, so one
+      # build serves the runtime's Python whatever its minor version);
+      # projection.py imports it when present, numpy fallback otherwise.
+      - cargo build --release --locked --manifest-path rust/Cargo.toml
+      - install -Dm755 rust/target/release/libc2s_core.so
+        "$(python3 -c "import sysconfig; print(sysconfig.get_path('platlib', vars={'base':'/app','platbase':'/app'}))")/c2s_core.abi3.so"
+      # Fail the build (not the user's first render) if it doesn't import.
+      - PYTHONPATH="$(python3 -c "import sysconfig; print(sysconfig.get_path('platlib', vars={'base':'/app','platbase':'/app'}))")"
+        python3 -c "import c2s_core; from cloud2section import projection; assert projection._rust is c2s_core"
       - install -Dm644 packaging/cloud2section.svg
         /app/share/icons/hicolor/scalable/apps/com.scanarc.Cloud2Section.svg
       - install -Dm644 packaging/flatpak/com.scanarc.Cloud2Section.desktop
@@ -40,4 +60,4 @@ modules:
       - type: dir
         path: ../..
         skip:
-          - rust/target   # Rust build output (hundreds of MB), not shipped yet
+          - rust/target   # local dev build output (hundreds of MB); rebuilt inside

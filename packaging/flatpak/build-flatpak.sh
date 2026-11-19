@@ -29,6 +29,9 @@ if [ -x .venv/bin/python ]; then
     echo "--- Running tests ---"
     QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/ -q -W ignore::DeprecationWarning \
         || { echo "ERROR: tests failed -- not building."; exit 1; }
+    # The Flatpak ships the native core, so both paths must pass.
+    CLOUD2SECTION_NO_RUST=1 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/ -q -W ignore::DeprecationWarning \
+        || { echo "ERROR: tests (numpy path) failed -- not building."; exit 1; }
 fi
 
 # Gentle reminder when the pinned libraries haven't been refreshed for a while.
@@ -55,7 +58,8 @@ flatpak remote-add --if-not-exists --user flathub \
     https://flathub.org/repo/flathub.flatpakrepo
 flatpak install --user -y flathub \
     "org.freedesktop.Platform//$RUNTIME_VERSION" \
-    "org.freedesktop.Sdk//$RUNTIME_VERSION"
+    "org.freedesktop.Sdk//$RUNTIME_VERSION" \
+    "org.freedesktop.Sdk.Extension.rust-stable//$RUNTIME_VERSION"
 
 # --- Build into a local repo, then export a single-file bundle ---
 BUILD_DIR="$SCRIPT_DIR/.build"

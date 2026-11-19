@@ -22,8 +22,8 @@ session that touches this.
   `ifcopenshell.validate`).
 - **Stage 1 Rust code is optional**: separate maturin crate `rust/`
   (module `c2s_core`), imported with a numpy fallback, kill switch
-  `CLOUD2SECTION_NO_RUST=1`. Until it ships inside the Flatpak, the
-  everyday Flatpak app keeps running the pure-Python path.
+  `CLOUD2SECTION_NO_RUST=1`. Shipped in the Flatpak since v0.68.0
+  (compiled in-sandbox); the numpy path stays as fallback + oracle.
 - Licence stays AGPL-3.0-or-later; only open-source crates.
 
 ## Stage 1 — Rust engine inside the Python app (PyO3 + maturin)
@@ -69,9 +69,14 @@ session that touches this.
 - [ ] Recalibrate `cli._job_render_gb` / `_RAM_BYTES_PER_PT_*` and the
       streaming threshold against the new (lower) memory profile, measured
       on a real 200M+ point project
-- [ ] Ship it: Flatpak needs `org.freedesktop.Sdk.Extension.rust-stable` and
-      vendored crates (`cargo vendor` / flatpak-cargo-generator) for the
-      offline build
+- [x] Ship it (v0.68.0): manifest adds `org.freedesktop.Sdk.Extension.rust-stable`
+      and runs `cargo build --release --locked` with the module's existing
+      build-time network (same model as the pinned pip wheels: Cargo.lock
+      pins versions + checksums, so no vendoring needed); installs
+      `libc2s_core.so` as `c2s_core.abi3.so` and asserts it imports.
+      `build-flatpak.sh` installs the extension and now runs the tests both
+      ways. Verified in a scratch build: Roof LAZ surface+xray identical
+      hash rust / numpy / dev venv, 0.31 s vs 1.08 s in the sandbox.
 - [x] Licences: `tools/gen_licenses.py` credits every crate reachable via
       normal deps (`cargo metadata --locked`) in THIRD_PARTY_LICENSES.md and
       writes their full texts to `THIRD_PARTY_LICENSES_RUST.txt`;
