@@ -4,6 +4,7 @@
 //! oracle. Each module here is proven against its Python counterpart by a
 //! test under `tests/` that runs both (see tests/test_rust_cli_*.py).
 
+pub mod freecad_macro;
 pub mod layout;
 pub mod project;
 pub mod pyval;

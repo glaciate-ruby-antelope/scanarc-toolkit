@@ -6,6 +6,8 @@
 //!   c2s dump-project <toml>        load the project, print it + derived rules as JSON
 //!   c2s dump-layout <sections.json> the flat sheet layout (layout.compute_layout)
 //!   c2s tile-geometry              stdin JSON {image,w,h,mode,tile} -> CAD tile grid
+//!   c2s render-macro <sections.json> [--toml P] [--resources DIR] [--variants PLAN OTHER]
+//!                                  the .FCMacro text (freecad_macro.render_macro) on stdout
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -29,6 +31,35 @@ fn main() -> ExitCode {
             let meta: serde_json::Value = serde_json::from_str(&text).expect("parse sections.json");
             println!("{}", serde_json::to_string(&c2s::layout::compute_layout(&meta)).unwrap());
             ExitCode::SUCCESS
+        }
+        Some("render-macro") if args.len() >= 2 => {
+            let text = std::fs::read_to_string(&args[1]).expect("read sections.json");
+            let meta: serde_json::Value = serde_json::from_str(&text).expect("parse sections.json");
+            let layout = c2s::layout::compute_layout(&meta);
+            let opt = |flag: &str, n: usize| args.iter().position(|a| a == flag).map(|i| args[i + 1..i + 1 + n].to_vec());
+            let proj = match opt("--toml", 1) {
+                Some(v) => match c2s::project::load_project(&PathBuf::from(&v[0])) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::from(1);
+                    }
+                },
+                None => None,
+            };
+            let res = opt("--resources", 1).map(|v| PathBuf::from(&v[0])).unwrap_or_default();
+            let variants = opt("--variants", 2);
+            let tv = variants.as_ref().map(|v| (v[0].as_str(), v[1].as_str()));
+            match c2s::freecad_macro::render_macro(&layout, proj.as_ref(), tv, &res) {
+                Ok(t) => {
+                    print!("{t}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::from(3)
+                }
+            }
         }
         Some("tile-geometry") => {
             let mut text = String::new();

@@ -117,7 +117,13 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       `float_roundtrip` to parse floats exactly.
 - [ ] `layout.py` file side: tile crops / `_cadview` box-snap downsample
       PNG writing (needs a PNG crate; pixels must match PIL)
-- [ ] `.FCMacro` emitter — must match the golden files byte-for-byte
+- [x] `.FCMacro` emitter (`rust-cli/src/freecad_macro.rs`, `c2s render-macro`):
+      byte-identical to all 3 goldens and to Python on full projects (pages
+      A3/A1, 1:50, georeference, variants, section markers incl. every
+      tag-offset branch) — `tests/test_rust_cli_macro.py`. The fixed
+      header/footer moved to `resources/freecad_macro_{header,footer}.txt`,
+      read by BOTH implementations (no drift). Not yet: writing CAD tile /
+      `_cadview` sidecars — an oversized image is refused, not mis-emitted.
 - [ ] SVG template variants (`template_svg.py`)
 - [ ] DXF export (hand-written DXF text; Rust DXF crates are weak on IMAGE)
 - [ ] Commands: init / run (jobs, streaming decision) / probe / info / export
