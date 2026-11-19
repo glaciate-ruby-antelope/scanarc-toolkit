@@ -50,6 +50,14 @@ Full algorithm/rasterizer detail: @docs/xray-algorithm.md.
   extension, `cargo --locked`). Build/rebuild into the venv:
   `VIRTUAL_ENV=$PWD/.venv PATH=$HOME/.cargo/bin:$PATH .venv/bin/maturin develop --release -m rust/Cargo.toml`.
   `CLOUD2SECTION_NO_RUST=1` forces numpy; run the suite both ways.
+- **Rust CLI (stage 2, not shipped)**: `rust-cli/` (binary `c2s`). Its
+  oracle tests `tests/test_rust_cli_*.py` run the Rust port against the
+  Python code and skip when it isn't built. **Coupling**: a change to
+  `project.py` / `layout.py` / `freecad_macro.py` (or the shared
+  `resources/freecad_macro_{header,footer}.txt`) must be mirrored in
+  `rust-cli/src/` or those tests fail -- and `build-flatpak.sh` rebuilds
+  `c2s` and refuses to build on a failure. Build:
+  `PATH=$HOME/.cargo/bin:$PATH cargo build --release --manifest-path rust-cli/Cargo.toml`.
 - **Platform**: Fedora Linux
 - The day-to-day install the user actually runs is the **Flatpak**
   (`bash packaging/flatpak/build-flatpak.sh`, see Packaging) — the venv is

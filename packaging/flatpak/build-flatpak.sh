@@ -26,6 +26,14 @@ echo "=== cloud2section Flatpak builder (v$VERSION) ==="
 # Never ship a build the tests reject (takes ~7 s). Skipped only when there
 # is no dev venv on this machine (e.g. building on a second computer).
 if [ -x .venv/bin/python ]; then
+    # Rebuild the (not shipped) stage-2 Rust CLI first when Rust is
+    # installed: its oracle tests (tests/test_rust_cli_*.py) compare it with
+    # the Python code and must never run against a stale binary.
+    if [ -x "$HOME/.cargo/bin/cargo" ] || command -v cargo >/dev/null 2>&1; then
+        echo "--- Rebuilding rust-cli (oracle tests) ---"
+        PATH="$HOME/.cargo/bin:$PATH" cargo build -q --release --manifest-path rust-cli/Cargo.toml \
+            || { echo "ERROR: rust-cli failed to build -- not building."; exit 1; }
+    fi
     echo "--- Running tests ---"
     QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/ -q -W ignore::DeprecationWarning \
         || { echo "ERROR: tests failed -- not building."; exit 1; }
