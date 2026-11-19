@@ -455,3 +455,50 @@ def test_depth_accumulator_finish_twice_raises():
     acc.finish()
     with pytest.raises(RuntimeError):
         acc.finish()
+
+
+# ── Surface mode: depth-aware dilation ───────────────────────────────────
+
+def _sparse_depth_grid(n_rows, n_cols, seed, fill=0.15, tricky=True):
+    rng = np.random.default_rng(seed)
+    d = np.full((n_rows, n_cols), -np.inf, dtype=np.float32)
+    m = rng.random((n_rows, n_cols)) < fill
+    d[m] = rng.choice(np.array([-2.0, -1.0, -0.5, 0.0, -0.0, 0.3], np.float32), m.sum())
+    if tricky:
+        d[rng.random((n_rows, n_cols)) < 0.01] = np.nan
+        d[rng.random((n_rows, n_cols)) < 0.005] = np.inf
+    c = rng.integers(0, 256, (n_rows, n_cols, 3), dtype=np.uint8)
+    return d, c
+
+
+@pytest.mark.parametrize("point_size", [1, 2, 3, 4, 5, 8])
+@pytest.mark.parametrize("shape", [(1, 1), (3, 200), (137, 211)])
+def test_dilate_matches(point_size, shape):
+    """Square (half <= 2) and disk (half > 2) footprints, exact depth ties,
+    +/-0, NaN, +inf, tiny grids smaller than the footprint."""
+    d, c = _sparse_depth_grid(*shape, seed=point_size * 1000 + shape[1])
+    half = point_size - 1
+    if half >= min(shape):
+        # The numpy reference mis-slices (negative-index wrap) when the grid
+        # is smaller than the footprint -- never the case for a real render.
+        # Reference = numpy on a -inf-padded grid (padding never wins), cropped.
+        P = half + 1
+        dp = np.pad(d, P, constant_values=-np.inf)
+        cp = np.pad(c, ((P, P), (P, P), (0, 0)))
+        rd, rc = projection._dilate_points_numpy(dp, cp, point_size)
+        ref = (rd[P:-P, P:-P], rc[P:-P, P:-P])
+    else:
+        ref = projection._dilate_points_numpy(d, c, point_size)
+    got = projection._dilate_points_rust(d, c, point_size)
+    np.testing.assert_array_equal(got[0].view(np.uint32), ref[0].view(np.uint32))
+    np.testing.assert_array_equal(got[1], ref[1])
+
+
+def test_dilate_stays_depth_aware():
+    """A near point must win over a far one wherever their footprints meet."""
+    d = np.full((1, 7), -np.inf, dtype=np.float32)
+    c = np.zeros((1, 7, 3), dtype=np.uint8)
+    d[0, 1], c[0, 1] = -5.0, 200   # far (interior)
+    d[0, 5], c[0, 5] = -1.0, 50    # near (exterior)
+    got_d, got_c = projection._dilate_points_rust(d, c, 4)
+    assert got_c[0, 3, 0] == 50 and got_d[0, 3] == -1.0

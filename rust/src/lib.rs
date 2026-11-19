@@ -525,11 +525,100 @@ impl DepthAccumulator {
     }
 }
 
+/// Depth-aware point enlarge for surface mode -- bit-identical to
+/// projection.py's `_dilate_points`. That numpy loop visits offsets
+/// (dr outer, dc inner, -half..=half, skipping (0,0) and, for a disk, any
+/// offset with dr^2 + dc^2 > half^2) and, per offset, lets the ORIGINAL
+/// depth at `target - offset` replace the target only when strictly greater
+/// (`src > current`, IEEE: NaN never wins nor loses its place). Each output
+/// pixel is therefore an independent ordered fold over its neighbours,
+/// computed here row-parallel with the same offset order and comparison.
+///
+/// `depth` is row-major `[n_rows * n_cols]`, `rgb` `[n_rows * n_cols * 3]`.
+#[pyfunction]
+#[pyo3(signature = (depth, rgb, n_rows, n_cols, half, circular, threads = 0))]
+#[allow(clippy::too_many_arguments)]
+fn dilate_points<'py>(
+    py: Python<'py>,
+    depth: PyReadonlyArray1<'py, f32>,
+    rgb: PyReadonlyArray1<'py, u8>,
+    n_rows: usize,
+    n_cols: usize,
+    half: usize,
+    circular: bool,
+    threads: usize,
+) -> PyResult<(Bound<'py, PyArray1<f32>>, Bound<'py, PyArray1<u8>>)> {
+    let (src_d, src_c) = (depth.as_slice()?, rgb.as_slice()?);
+    let n_pix = n_rows
+        .checked_mul(n_cols)
+        .ok_or_else(|| PyValueError::new_err("grid too large"))?;
+    if src_d.len() != n_pix || src_c.len() != n_pix * 3 {
+        return Err(PyValueError::new_err("depth/rgb size does not match n_rows * n_cols"));
+    }
+    let h = half as isize;
+    let r2 = h * h;
+    let mut offsets: Vec<(isize, isize)> = Vec::new();
+    for dr in -h..=h {
+        for dc in -h..=h {
+            if (dr == 0 && dc == 0) || (circular && dr * dr + dc * dc > r2) {
+                continue;
+            }
+            offsets.push((dr, dc));
+        }
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let (rows_i, cols_i) = (n_rows as isize, n_cols as isize);
+
+    let (out_d, out_c) = py.detach(|| {
+        pool.install(|| {
+            let mut out_d = src_d.to_vec();
+            let mut out_c = src_c.to_vec();
+            if half == 0 || n_pix == 0 {
+                return (out_d, out_c);
+            }
+            out_d
+                .par_chunks_mut(n_cols)
+                .zip(out_c.par_chunks_mut(n_cols * 3))
+                .enumerate()
+                .for_each(|(r, (row_d, row_c))| {
+                    let r = r as isize;
+                    for c in 0..cols_i {
+                        let mut cur = row_d[c as usize];
+                        let mut win: Option<usize> = None;
+                        for &(dr, dc) in &offsets {
+                            let (sr, sc) = (r - dr, c - dc);
+                            if sr < 0 || sr >= rows_i || sc < 0 || sc >= cols_i {
+                                continue;
+                            }
+                            let si = (sr * cols_i + sc) as usize;
+                            let sd = src_d[si];
+                            if sd > cur {
+                                cur = sd;
+                                win = Some(si);
+                            }
+                        }
+                        if let Some(si) = win {
+                            let c = c as usize;
+                            row_d[c] = cur;
+                            row_c[c * 3..c * 3 + 3].copy_from_slice(&src_c[si * 3..si * 3 + 3]);
+                        }
+                    }
+                });
+            (out_d, out_c)
+        })
+    });
+    Ok((out_d.into_pyarray(py), out_c.into_pyarray(py)))
+}
+
 #[pymodule]
 fn c2s_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<XrayAccumulator>()?;
     m.add_class::<DepthAccumulator>()?;
     m.add_function(wrap_pyfunction!(rasterize_depth_rgb, m)?)?;
+    m.add_function(wrap_pyfunction!(dilate_points, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

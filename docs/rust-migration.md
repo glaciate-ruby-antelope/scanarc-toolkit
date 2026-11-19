@@ -60,8 +60,11 @@ session that touches this.
       (2 parallel passes per chunk: atomic-max key, then the winner writes
       depth+rgb; same rules as the numpy merge — tie -> earlier point,
       NaN/-inf never win; 32-bit index rebase tested via a test hook)
-- [ ] Surface mode `_dilate_points` (MUST stay depth-aware — see
-      xray-algorithm.md) — next-biggest surface cost (~1.7 s of 4 s at 40M)
+- [x] Surface mode `_dilate_points` (`c2s_core.dilate_points`: per-pixel
+      ordered fold over the SAME offset order with strict `>`, so still
+      depth-aware and bit-identical). Note: the numpy reference mis-slices
+      when the grid is smaller than the footprint (never for a real
+      render); the native one is correct there — tests use a padded ref.
 - [ ] Section cut overlay (`overlay_section_cut` / `_accumulate_cut_pixels`)
 - [ ] Recalibrate `cli._job_render_gb` / `_RAM_BYTES_PER_PT_*` and the
       streaming threshold against the new (lower) memory profile, measured
@@ -163,3 +166,8 @@ Re-run that after every change under `rust/`. Check it's active:
 - 2026-11-19 (later) — `DepthAccumulator` for streaming surface. Same 30 x
   1M-pt / 138M-px benchmark: rust 17.8 s / +4.61 GB vs numpy 31.4 s /
   +5.56 GB. Of the rest, `_dilate_points` is 8.6 s -> next.
+- 2026-11-19 (later) — dilation ported. 61 Rust tests, 704 / 643 suite.
+  In-memory 40M-pt surface facade: rust 2.35 s / +0.38 GB vs numpy
+  15.8 s / +1.48 GB. Streaming 138M px: 8.45 s / +4.58 GB vs 29.3 s /
+  +5.56 GB. Dilation alone, 90M px: point_size 2 0.28 vs 7.7 s; 6: 1.3 vs
+  31 s. All identical.

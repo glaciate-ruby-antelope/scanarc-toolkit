@@ -1674,6 +1674,31 @@ def _dilate_points(
     (`take = depth_i > pix_depth`) and the final white-vs-filled compose
     mask, in addition to this function's own intra-cloud depth arbitration.
     """
+    if _rust is not None and point_size > 1:
+        return _dilate_points_rust(pix_depth, pix_rgb, point_size)
+    return _dilate_points_numpy(pix_depth, pix_rgb, point_size)
+
+
+def _dilate_points_rust(
+    pix_depth: np.ndarray, pix_rgb: np.ndarray, point_size: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """`_dilate_points_numpy` on the native core: per-pixel ordered fold
+    over the same offsets, row-parallel, no per-offset temporaries."""
+    n_rows, n_cols = pix_depth.shape
+    half = max(0, point_size - 1)
+    d, c = _rust.dilate_points(
+        np.ascontiguousarray(pix_depth, dtype=np.float32).reshape(-1),
+        np.ascontiguousarray(pix_rgb, dtype=np.uint8).reshape(-1),
+        n_rows, n_cols, half, half > _CIRCLE_THRESHOLD, _rust_threads,
+    )
+    return d.reshape(n_rows, n_cols), c.reshape(n_rows, n_cols, 3)
+
+
+def _dilate_points_numpy(
+    pix_depth: np.ndarray, pix_rgb: np.ndarray, point_size: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """The numpy reference for `_dilate_points` (see its docstring) --
+    `_dilate_points_rust` must match it bit for bit."""
     out_d = pix_depth.copy()
     out_c = pix_rgb.copy()
     half = max(0, point_size - 1)
