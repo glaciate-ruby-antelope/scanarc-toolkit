@@ -37,6 +37,19 @@ fn np_f32_to_i64(x: f32) -> i64 {
     }
 }
 
+/// numpy's `np.maximum(a, b)`: NaN in either operand propagates (Rust's
+/// `f32::max` would return the other operand instead).
+#[inline(always)]
+fn np_maximum_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
 /// X-ray voxel accumulator: for every pixel cell, a bitmask of which depth
 /// layers hold at least one point. Equivalent to numpy's
 /// `np.unique(voxel_ids)` + `np.bincount(unique // n_layers)`, but in one
@@ -136,6 +149,52 @@ impl XrayAccumulator {
         py.detach(|| {
             pool.install(|| (0..u.len()).into_par_iter().with_min_len(MIN_PAR_LEN).for_each(set))
         });
+        Ok(())
+    }
+
+    /// Like [`add_chunk`], but every point carries its OWN depth range
+    /// (`w_lo`/`w_hi`, float32) -- plan regions, where a point inside a
+    /// region rectangle uses that region's z-range. Mirrors projection.py's
+    /// numpy: `dr = np.maximum(w_hi - w_lo, 1e-9)` then layer =
+    /// `clip(int64((w - w_lo) / dr * n_layers), 0, n_layers-1)`, all float32.
+    #[pyo3(signature = (u, v, w, w_lo, w_hi, u_min, v_min, cell_size))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_chunk_ranges(
+        &self,
+        py: Python<'_>,
+        u: PyReadonlyArray1<'_, f32>,
+        v: PyReadonlyArray1<'_, f32>,
+        w: PyReadonlyArray1<'_, f32>,
+        w_lo: PyReadonlyArray1<'_, f32>,
+        w_hi: PyReadonlyArray1<'_, f32>,
+        u_min: f64,
+        v_min: f64,
+        cell_size: f64,
+    ) -> PyResult<()> {
+        let (u, v, w) = (u.as_slice()?, v.as_slice()?, w.as_slice()?);
+        let (w_lo, w_hi) = (w_lo.as_slice()?, w_hi.as_slice()?);
+        let n = u.len();
+        if v.len() != n || w.len() != n || w_lo.len() != n || w_hi.len() != n {
+            return Err(PyValueError::new_err("u, v, w, w_lo and w_hi must have the same length"));
+        }
+        let (u_min, v_min, cell) = (u_min as f32, v_min as f32, cell_size as f32);
+        let (layers_f, eps) = (self.n_layers as f32, 1e-9_f64 as f32);
+        let max_col = (self.n_cols - 1) as i32;
+        let max_row = (self.n_rows - 1) as i32;
+        let max_layer = (self.n_layers - 1) as i64;
+        let (n_cols, words, masks) = (self.n_cols, self.words, &self.masks);
+
+        let set = move |i: usize| {
+            let col = np_f32_to_i32((u[i] - u_min) / cell).clamp(0, max_col) as usize;
+            let row = np_f32_to_i32((v[i] - v_min) / cell).clamp(0, max_row) as usize;
+            let dr = np_maximum_f32(w_hi[i] - w_lo[i], eps);
+            let layer = np_f32_to_i64((w[i] - w_lo[i]) / dr * layers_f).clamp(0, max_layer) as usize;
+            let idx = (row * n_cols + col) * words + layer / 64;
+            masks[idx].fetch_or(1u64 << (layer % 64), Ordering::Relaxed);
+        };
+
+        let pool = &self.pool;
+        py.detach(|| pool.install(|| (0..n).into_par_iter().with_min_len(MIN_PAR_LEN).for_each(set)));
         Ok(())
     }
 

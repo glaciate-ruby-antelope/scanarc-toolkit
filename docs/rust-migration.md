@@ -41,10 +41,12 @@ session that touches this.
       both ways (654 with Rust / 641 numpy-only), `tools/bench_rust.py`
       (timings in the Log)
 - [x] Commit `rust/Cargo.lock` after the first successful build
-- [ ] Thread count: each `--jobs N` worker currently uses all cores
-      (rayon pool `threads=0`) — pass `cpu_count // N` from `cli.run()`
-- [ ] Wire the accumulator into `generate_xray_plan_regions`
-- [ ] Wire it into `generate_xray_streaming` (full-res streaming render)
+- [x] Thread count: `cli.run()` sets `projection._rust_threads =
+      cpu_count // N` before forking `--jobs N` workers (reset after)
+- [x] Wire the accumulator into `generate_xray_plan_regions`
+      (`add_chunk_ranges`: per-point depth range)
+- [x] Wire it into `generate_xray_streaming` (full-res streaming render;
+      one accumulator for the whole stream, cut overlay stays numpy)
 - [ ] Wire it into the preview streaming path (`_generate_xray_streaming`,
       `render_top_and_side_streaming`)
 - [ ] Port `_project_filter` (projection + slab filter) — check float64
@@ -133,3 +135,8 @@ Re-run that after every change under `rust/`. Check it's active:
   rust 0.06 s vs numpy 1.15 s; identical output. Did NOT bench the 1 GB
   House LAZ: `bench_rust.py` loads it whole as float64 and it likely is
   what crashed the previous session on the 32 GB laptop (~18 GB free).
+- 2026-11-19 (later) — `add_chunk_ranges` (per-point z-range, emulates
+  `np.maximum`'s NaN propagation) wired into plan regions + full-res
+  streaming; per-worker thread count. 25 Rust tests, 666 / 641 suite.
+  Real "Scan data to keep.e57" (2.1M pts) plan with a rotated region at
+  5 mm: rust 0.08 s vs numpy 0.23 s, identical image + bounds.

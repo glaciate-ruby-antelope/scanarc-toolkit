@@ -27,6 +27,7 @@ from .project import (
     CloudDef, Project, SectionDef, PlanDef, Transform, compute_drawing_numbers,
     is_georeferenced, load_project, project_duplicate_names, resolve_world_transform,
 )
+from . import projection as _projection
 from .projection import (
     generate_xray, generate_surface, generate_xray_plan_regions, overlay_section_cut,
     generate_xray_streaming, generate_surface_streaming, _paint_cut_pixels,
@@ -2044,6 +2045,9 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
     # finished successfully earlier in the same batch). One bad element
     # must never take the whole batch down with it.
     if n_jobs > 1:
+        # Share the cores between the forked workers' native (Rust) render
+        # threads instead of each worker using all of them.
+        _projection._rust_threads = max(1, (os.cpu_count() or 1) // n_jobs)
         try:
             ctx = mp.get_context("fork")
             with ProcessPoolExecutor(max_workers=n_jobs, mp_context=ctx) as ex:
@@ -2058,6 +2062,8 @@ def run(project_file: Path, only: tuple[str, ...], jobs: int, no_macro: bool):
             # Drop any partial results so the sequential rerun can't duplicate them.
             metadata["images"] = []
             n_jobs = 1
+        finally:
+            _projection._rust_threads = 0
 
     if n_jobs == 1:
         for fn, kw, name in jobs_list:

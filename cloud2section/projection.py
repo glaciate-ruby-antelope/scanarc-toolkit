@@ -49,6 +49,15 @@ if not os.environ.get("CLOUD2SECTION_NO_RUST"):
     except ImportError:
         _rust = None
 
+# Rayon threads per native accumulator; 0 = every core. `cli.run()` lowers
+# it before forking `--jobs N` workers, so N workers share the cores
+# instead of each spawning one thread per core.
+_rust_threads = 0
+
+
+def _new_rust_accumulator(n_cols: int, n_rows: int, n_voxel_layers: int):
+    return _rust.XrayAccumulator(n_cols, n_rows, n_voxel_layers, _rust_threads)
+
 
 _MARGIN_FRAC = 0.10  # proportional margin added to EACH side of the image
 _MAX_GRID_CELLS = 400_000_000  # guard against pathologically large grids
@@ -717,7 +726,7 @@ def _xray_accumulate_rust(
     instead of sorting every voxel id, so no per-point int64 transients and
     all cores used. Fed in the same chunks, though the result doesn't
     depend on chunking (bit-OR merge)."""
-    acc = _rust.XrayAccumulator(n_cols, n_rows, n_voxel_layers)
+    acc = _new_rust_accumulator(n_cols, n_rows, n_voxel_layers)
     use_w = depth_range >= 1e-9
     chunk = _chunk_pts()
     for s in range(0, len(u_f), chunk):
@@ -868,6 +877,28 @@ def generate_xray_plan_regions(
         u_f, v_f, cell_size, clip_percentile, padding_m
     )
 
+    accumulate = (
+        _xray_regions_accumulate_rust if _rust is not None
+        else _xray_regions_accumulate_numpy
+    )
+    accumulation = accumulate(
+        u_f, v_f, w_f, w_min_f, w_max_f, u_min, v_min, cell_size,
+        n_cols, n_rows, n_voxel_layers,
+    )
+
+    img = _tonemap_xray(accumulation, transparent, dark_background)
+    return img, u_min, u_max, v_min, v_max, cell_size
+
+
+def _xray_regions_accumulate_numpy(
+    u_f: np.ndarray, v_f: np.ndarray, w_f: np.ndarray,
+    w_min_f: np.ndarray, w_max_f: np.ndarray,
+    u_min: float, v_min: float, cell_size: float,
+    n_cols: int, n_rows: int, n_voxel_layers: int,
+) -> np.ndarray:
+    """`_xray_accumulate_numpy` with a PER-POINT depth range (plan regions).
+    The numpy reference -- `_xray_regions_accumulate_rust` must match it bit
+    for bit."""
     depth_range_f = np.maximum(w_max_f - w_min_f, 1e-9)
     layer = np.clip(
         ((w_f - w_min_f) / depth_range_f * n_voxel_layers).astype(np.int64),
@@ -877,10 +908,25 @@ def generate_xray_plan_regions(
     vox = (row_idx.astype(np.int64) * n_cols + col_idx) * n_voxel_layers + layer
     unique_2d = np.unique(vox) // n_voxel_layers
     accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
-    accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
+    return accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
 
-    img = _tonemap_xray(accumulation, transparent, dark_background)
-    return img, u_min, u_max, v_min, v_max, cell_size
+
+def _xray_regions_accumulate_rust(
+    u_f: np.ndarray, v_f: np.ndarray, w_f: np.ndarray,
+    w_min_f: np.ndarray, w_max_f: np.ndarray,
+    u_min: float, v_min: float, cell_size: float,
+    n_cols: int, n_rows: int, n_voxel_layers: int,
+) -> np.ndarray:
+    """`_xray_regions_accumulate_numpy` on the native core."""
+    acc = _new_rust_accumulator(n_cols, n_rows, n_voxel_layers)
+    chunk = _chunk_pts()
+    f32 = lambda a: np.ascontiguousarray(a[s:s + chunk], dtype=np.float32)  # noqa: E731
+    for s in range(0, len(u_f), chunk):
+        acc.add_chunk_ranges(
+            f32(u_f), f32(v_f), f32(w_f), f32(w_min_f), f32(w_max_f),
+            float(u_min), float(v_min), float(cell_size),
+        )
+    return acc.finish().reshape(n_rows, n_cols)
 
 
 def render_top_view(
@@ -1050,6 +1096,9 @@ def generate_xray_streaming(
     depth_range = w_max - w_min
     uniq_parts: list[np.ndarray] = []
     cut_parts: list[np.ndarray] | None = [] if cut_half_width is not None else None
+    # Native core: one accumulator for the whole stream (bit-OR merge, so it
+    # needs no periodic np.unique merging and no per-point id arrays).
+    acc = _new_rust_accumulator(n_cols, n_rows, n_voxel_layers) if _rust is not None else None
 
     def _merge():
         nonlocal uniq_parts
@@ -1085,7 +1134,20 @@ def generate_xray_streaming(
         del u, v, w, slab_mask, cut_mask
 
         chunk = _chunk_pts()
-        for s in range(0, len(u_s), chunk):
+        for s in range(0, len(u_s) if acc is not None else 0, chunk):
+            sl = slice(s, s + chunk)
+            if regions:
+                acc.add_chunk_ranges(
+                    u_s[sl], v_s[sl], w_s[sl], w_min_s[sl], w_max_s[sl],
+                    float(u_min), float(v_min), float(cell_size),
+                )
+            else:
+                acc.add_chunk(
+                    u_s[sl], v_s[sl], w_s[sl] if depth_range >= 1e-9 else None,
+                    float(u_min), float(v_min), float(cell_size),
+                    float(w_min), float(depth_range),
+                )
+        for s in range(0, len(u_s) if acc is None else 0, chunk):
             col_idx, row_idx = _project_to_pixels(
                 u_s[s:s + chunk], v_s[s:s + chunk],
                 u_min, v_min, cell_size, n_cols, n_rows,
@@ -1116,10 +1178,13 @@ def generate_xray_streaming(
     _merge()
     _merge_cut()
 
-    unique_3d = uniq_parts[0] if uniq_parts else np.empty(0, dtype=np.int64)
-    unique_2d = unique_3d // n_voxel_layers
-    accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
-    accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
+    if acc is not None:
+        accumulation = acc.finish().reshape(n_rows, n_cols)
+    else:
+        unique_3d = uniq_parts[0] if uniq_parts else np.empty(0, dtype=np.int64)
+        unique_2d = unique_3d // n_voxel_layers
+        accumulation = np.bincount(unique_2d, minlength=n_rows * n_cols)
+        accumulation = accumulation[: n_rows * n_cols].reshape(n_rows, n_cols).astype(np.float32)
     img = _tonemap_xray(accumulation, transparent, dark_background)
 
     cut_pixels = None
