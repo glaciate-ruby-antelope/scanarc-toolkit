@@ -105,8 +105,8 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
 - [x] LAS/LAZ reader (`rust-cli/src/clouds.rs`, `las` crate + `laz`, the
       same Rust LAZ code lazrs wraps): bit-identical f64 XYZ + u8 RGB incl.
       the "all-zero colour -> None" rule (`tests/test_rust_cli_clouds.py`,
-      synthetic files + real roof LAZ). Single-threaded for now (0.69 s vs
-      laspy 0.23 s on 2.9M pts) -- try las' LazParallelism.
+      synthetic files + real roof LAZ). Parallel LAZ decode (`laz-parallel`):
+      0.29 s vs laspy 0.23 s on 2.9M pts (was 0.69 s single-threaded).
 - [x] E57 reader (`rust-cli/src/clouds.rs`, `e57` crate, raw records):
       bit-identical f64 XYZ + u8 RGB to `cli._load_e57` on both TestProject
       E57s and 12 synthetic files (`tests/test_rust_cli_e57.py`; written by
