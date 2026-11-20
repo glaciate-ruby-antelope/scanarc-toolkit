@@ -187,10 +187,24 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       sections.json (byte-identical), macro. `tests/test_rust_cli_run.py`
       runs Python then Rust on the TestProject clouds: same files, same
       sections.json/macro bytes, same PNG pixels, same warnings, then the
-      same for a `--only` re-run. Not yet: the streaming render (a job too
-      big for RAM is refused with a message) and parallel worker processes
-      (`--jobs` accepted, jobs run in sequence -- each already uses every
-      core). Console output identical too.
+      same for a `--only` re-run, LV95 + `north_deg` transforms, the two
+      georeference refusals, a symlinked project folder. Console output
+      identical too. The exact-pixel tests skip (naming why) on a CPU whose
+      numpy/BLAS rounds differently from the emulated order
+      (`tests/_blas_guard.py`), so the Flatpak build gate can't fail there.
+- [x] Streaming render (`render::generate_xray_streaming` /
+      `generate_surface_streaming`, `run::E57Feed`): same per-job decision,
+      20M-record units read forward twice, exact sparse-histogram bounds
+      (Python dict insertion order for the densest-bin tie), float64 cut
+      pixels, per-cloud groups dilated once, `NAME: streaming NN%` lines.
+      `test_run_streaming` forces it on both sides (Python: monkeypatched
+      RAM / chunk size in a wrapper; Rust: `C2S_AVAILABLE_RAM_GB`,
+      `C2S_STREAM_CHUNK_PTS`), incl. 300k-record chunks: identical files
+      and console output.
+- Parallel worker processes deliberately NOT ported: every Rust job
+  already uses all cores; outputs are identical. Only console difference:
+  Python's `--jobs 0` prints "with N parallel job(s)" and skips the
+  per-job "▸ rendering" lines when it actually runs a pool.
 - [x] `c2s init` (template now in `resources/init_template.toml.txt`, read
       by both CLIs -- Python output verified byte-identical before/after
       the move) and `c2s probe` (same text, histogram included).
@@ -311,3 +325,6 @@ Re-run that after every change under `rust/`. Check it's active:
   `c2s run` works end to end on real clouds, identical outputs.
   Float repr fixed for exact decimal ties (Python half-even), BLAS guard
   for the exact render tests, transform/georef/symlink run coverage.
+  Streaming render ported (identical, forced via test hooks). Remaining in
+  stage 2: DXF (waiting on the user's equivalence-bar answer), IFC (last),
+  packaging. Stage 3 (GUI) not started.
