@@ -74,8 +74,12 @@ fn main() -> ExitCode {
             let res = opt("--resources", 1).map(|v| PathBuf::from(&v[0])).unwrap_or_default();
             let variants = opt("--variants", 2);
             let tv = variants.as_ref().map(|v| (v[0].as_str(), v[1].as_str()));
-            match c2s::freecad_macro::render_macro(&layout, proj.as_ref(), tv, &res) {
+            let mut warnings = Vec::new();
+            match c2s::freecad_macro::render_macro(&layout, &mut warnings, proj.as_ref(), tv, &res) {
                 Ok(t) => {
+                    for w in warnings {
+                        eprintln!("  [WARNING] {w}");
+                    }
                     print!("{t}");
                     ExitCode::SUCCESS
                 }
@@ -162,6 +166,35 @@ fn main() -> ExitCode {
                 &PathBuf::from(&args[1]), &PathBuf::from(&args[2]), &args[3], nd);
             println!("{}", serde_json::json!({"plan": plan, "other": other, "warnings": warnings}));
             ExitCode::SUCCESS
+        }
+        Some("_resize") if args.len() == 6 => {
+            // test hook: <in.png> <out.png> <w> <h> box|lanczos|downsample
+            let (im, _) = c2s::cadimage::read_png(&PathBuf::from(&args[1])).expect("read");
+            let (w, h): (usize, usize) = (args[3].parse().unwrap(), args[4].parse().unwrap());
+            let out = match args[5].as_str() {
+                "box" => c2s::cadimage::resize(&im, w, h, c2s::cadimage::Filter::Box),
+                "lanczos" => c2s::cadimage::resize(&im, w, h, c2s::cadimage::Filter::Lanczos),
+                _ => c2s::cadimage::downsample(&im, w, h),
+            };
+            c2s::cadimage::write_png(&PathBuf::from(&args[2]), &out, None).expect("write");
+            ExitCode::SUCCESS
+        }
+        Some("_cad-tiles") => {
+            // test hook: stdin {"img": placement, "tile": bool} -> {"tiles", "warnings"}
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text).unwrap();
+            let q: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let mut warnings = Vec::new();
+            match c2s::cadimage::compute_image_tiles(&q["img"], &mut warnings, q["tile"].as_bool().unwrap()) {
+                Ok(t) => {
+                    println!("{}", serde_json::json!({"tiles": t, "warnings": warnings}));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::from(1)
+                }
+            }
         }
         Some("_hypot") => {
             // test hook: "x y" per line -> "<py_hypot bits> <libm hypot bits>"

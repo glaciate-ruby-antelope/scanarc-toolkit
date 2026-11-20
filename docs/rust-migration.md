@@ -148,23 +148,31 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       libm `hypot` != Python's `math.hypot` in ~0.4% of cases (custom
       correctly-rounded `py_hypot`, 0/300k mismatches), and serde_json needs
       `float_roundtrip` to parse floats exactly.
-- [ ] `layout.py` file side: tile crops / `_cadview` box-snap downsample
-      PNG writing (needs a PNG crate; pixels must match PIL)
+- [x] `layout.py` file side (`rust-cli/src/cadimage.rs`, `png` crate):
+      tile crops + `_cadview` downsample with the same mtime cache,
+      `c2s-cadview` stamp and stale-sidecar sweeps. The resize is a port of
+      Pillow 13's `Resample.c` (fixed-point BOX/LANCZOS coefficients, the
+      vertical-first pass order, `LA->La`/`RGBA->RGBa` premultiply round
+      trip) + `_snap_to_levels`: pixel-identical to PIL on 96 random
+      images (4 modes x 3 filters) and on over-budget renders through the
+      whole `export macro` (`tests/test_rust_cli_cadimage.py`,
+      `test_rust_cli_commands.py`). Bar: decoded pixels + mode + text
+      chunks, not PNG bytes (zlib encoders differ).
 - [x] `.FCMacro` emitter (`rust-cli/src/freecad_macro.rs`, `c2s render-macro`):
       byte-identical to all 3 goldens and to Python on full projects (pages
       A3/A1, 1:50, georeference, variants, section markers incl. every
       tag-offset branch) — `tests/test_rust_cli_macro.py`. The fixed
       header/footer moved to `resources/freecad_macro_{header,footer}.txt`,
-      read by BOTH implementations (no drift). Not yet: writing CAD tile /
-      `_cadview` sidecars — an oversized image is refused, not mis-emitted.
+      read by BOTH implementations (no drift). Oversized images: tiles /
+      `_cadview` written as in Python (see the layout file-side item).
 - [ ] DXF export (hand-written DXF text; Rust DXF crates are weak on IMAGE)
 - [x] First whole commands (`rust-cli/src/commands.rs`): `c2s info`,
       `c2s export macro` (template variants + sticky-anchor persist, via a
       byte-exact port of Python's `json.dump(indent=2)` in `pyjson.rs`),
       `c2s export images`. `tests/test_rust_cli_commands.py` runs Python
       then Rust in the same folder: identical stdout/stderr, macro and
-      sections.json bytes, same parsed SVGs, same copied files; an image
-      needing CAD tiles is refused (exit 3, no macro written). Resources
+      sections.json bytes, same parsed SVGs, same copied files, same tile /
+      `_cadview` pixels for an over-budget render. Resources
       are found via `C2S_RESOURCES` or the `cloud2section/resources` folder
       above the binary.
 - [ ] Commands: init / run (jobs, streaming decision) / probe / export dxf|ifc
@@ -267,3 +275,5 @@ Re-run that after every change under `rust/`. Check it's active:
   First end-to-end Rust commands: info, export macro, export images.
   (The dev `.venv` was found replaced by an empty system-Python 3.15 venv
   at 07:31 by something outside this session; rebuilt per CLAUDE.md.)
+  CAD tile / `_cadview` PNG writing ported (Pillow's resize reimplemented,
+  pixel-identical), so `c2s export macro` now handles oversized renders.

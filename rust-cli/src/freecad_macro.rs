@@ -6,16 +6,15 @@
 //! The fixed preamble/epilogue (helper code that runs inside FreeCAD) is the
 //! SAME resource file the Python app reads, so it cannot drift.
 //!
-//! Not ported yet: writing CAD tile / `_cadview` sidecar PNGs. An image that
-//! needs them is refused (`MacroError::NeedsTiling`) rather than emitted
-//! differently from Python.
+//! Oversized images get their CAD tile / `_cadview` sidecars written by
+//! `cadimage::compute_image_tiles`, exactly like Python.
 
 use std::path::Path;
 
 use serde_json::Value as J;
 use toml::Value;
 
-use crate::layout::{fits_cad_budget, ident, py_hypot, Z_FLAT_MM, Z_LINE_LIFT_MM};
+use crate::layout::{ident, py_hypot, Z_FLAT_MM, Z_LINE_LIFT_MM};
 use crate::project::{compute_drawing_numbers, origin_text_lines, z0_altitude_text, Project};
 use crate::pyval::{py_fixed, py_float_repr, py_repr, py_repr_str, py_str, truthy};
 
@@ -38,13 +37,14 @@ const ANNOTATION_FONT_MM: f64 = SECTION_TAG_FONT_MM / 2.0;
 
 #[derive(Debug)]
 pub enum MacroError {
-    NeedsTiling(String),
+    /// Reading/writing an image sidecar failed (Python raises here too).
+    Image(String),
 }
 
 impl std::fmt::Display for MacroError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MacroError::NeedsTiling(l) => write!(f, "{l}: oversized for CAD -- tile/cadview sidecars not ported to Rust yet"),
+            MacroError::Image(e) => write!(f, "{e}"),
         }
     }
 }
@@ -166,25 +166,22 @@ struct Tile {
     ysize: f64,
 }
 
-/// `compute_image_tiles` for the cases that need no sidecar files: missing
-/// file, or an image that fits both CAD budgets.
-fn image_tiles(img: &J) -> Result<Vec<Tile>, MacroError> {
-    let fp = s(img, "filepath");
-    let whole = || Tile {
-        name: s(img, "name").into(),
-        label: s(img, "label").into(),
-        filepath: fp.into(),
-        cx: num(&img["cx"]),
-        cy: num(&img["cy"]),
-        cz: num(&img["cz"]),
-        xsize: num(&img["xsize"]),
-        ysize: num(&img["ysize"]),
-    };
-    match png_size_mode(Path::new(fp)) {
-        None => Ok(vec![whole()]),
-        Some((w, h, mode)) if fits_cad_budget(w, h, mode) => Ok(vec![whole()]),
-        Some(_) => Err(MacroError::NeedsTiling(s(img, "label").into())),
-    }
+/// `compute_image_tiles(img, warnings, tile=tile_big_png)`.
+fn image_tiles(img: &J, warnings: &mut Vec<String>, tile: bool) -> Result<Vec<Tile>, MacroError> {
+    let tiles = crate::cadimage::compute_image_tiles(img, warnings, tile).map_err(MacroError::Image)?;
+    Ok(tiles
+        .iter()
+        .map(|t| Tile {
+            name: s(t, "name").into(),
+            label: s(t, "label").into(),
+            filepath: s(t, "filepath").into(),
+            cx: num(&t["cx"]),
+            cy: num(&t["cy"]),
+            cz: num(&t["cz"]),
+            xsize: num(&t["xsize"]),
+            ysize: num(&t["ysize"]),
+        })
+        .collect())
 }
 
 const LAYER_LINES: [&str; 6] = [
@@ -296,6 +293,7 @@ fn lookup<'a, T>(items: &'a [(String, T)], name: &str) -> Option<&'a T> {
 /// on and no variant is given.
 pub fn render_macro(
     layout: &J,
+    warnings: &mut Vec<String>,
     proj: Option<&Project>,
     template_variants: Option<(&str, &str)>, // (plan, other)
     resources_dir: &Path,
@@ -308,7 +306,6 @@ pub fn render_macro(
         })
     });
     let tile_big_png = proj.map(|p| p.tile_big_png).unwrap_or(false);
-    let _ = tile_big_png; // only matters once sidecar writing is ported
 
     type Kinded<T> = [(&'static str, Vec<(String, T)>); 3];
     let empty = || -> Kinded<bool> { [("plan", vec![]), ("facade", vec![]), ("section", vec![])] };
@@ -479,7 +476,7 @@ pub fn render_macro(
             if kind == "plan" { "True" } else { "False" },
             rs(&title)
         ));
-        let tiles = image_tiles(img)?;
+        let tiles = image_tiles(img, warnings, tile_big_png)?;
         let tiles_lit = tiles
             .iter()
             .map(|t| {

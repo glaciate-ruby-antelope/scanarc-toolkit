@@ -92,7 +92,8 @@ pub fn export_macro(toml: &Path, output: Option<&Path>, res: &Path) -> R<(String
         variants = Some((plan.to_string_lossy().into_owned(), other.to_string_lossy().into_owned()));
     }
     let tv = variants.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
-    let text = crate::freecad_macro::render_macro(&layout, Some(&proj), tv, res).map_err(|e| CmdError(e.to_string(), 3))?;
+    let text = crate::freecad_macro::render_macro(&layout, &mut warnings, Some(&proj), tv, res)
+        .map_err(|e| err(e.to_string()))?;
     std::fs::write(&macro_path, text).map_err(|e| err(e.to_string()))?;
     Ok((format!("✓  FreeCAD macro → {}\n", macro_path.display()), warnings))
 }

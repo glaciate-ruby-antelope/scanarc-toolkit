@@ -85,9 +85,22 @@ def _compare(d, args, ok=True):
     for rel in py_files:
         if rel.suffix == ".svg":
             assert _tree(d / rel) == _tree_bytes(py_files[rel], d / rel), rel
+        elif rel.suffix == ".png" and rs_files[rel] != py_files[rel]:
+            _same_pixels(py_files[rel], rs_files[rel], rel)
         else:
             assert rs_files[rel] == py_files[rel], rel
     return py_files
+
+
+def _same_pixels(a, b, rel):
+    """PNG sidecars: same mode, pixels and text chunks (zlib bytes differ)."""
+    import io
+    import numpy as np
+    from PIL import Image
+    with Image.open(io.BytesIO(a)) as x, Image.open(io.BytesIO(b)) as y:
+        assert x.mode == y.mode, rel
+        assert np.array_equal(np.asarray(x), np.asarray(y)), rel
+        assert x.text == y.text, rel
 
 
 def _tree_bytes(data, like):
@@ -131,20 +144,16 @@ def test_export_images(tmp_path):
     _compare(d, ["export", "images", "p.toml"])
 
 
-def test_oversized_image_is_refused_cleanly(tmp_path):
-    """Tile / _cadview sidecar writing isn't ported yet: an image over the CAD
-    budget must stop `c2s export macro` with no (half-written) macro."""
-    import struct
-    import zlib
-    d = _project(tmp_path, "pages_a3")
+@pytest.mark.parametrize("case", ["pages_a3", "pages_a1_georef_1to50"])   # tiles off / on
+def test_export_macro_oversized_image(tmp_path, case):
+    """An over-CAD-budget render: Python and Rust write the same tile crops
+    (tile_big_png) or `_cadview` downsample, and the same macro."""
+    from test_rust_cli_cadimage import _big
+    d = _project(tmp_path, case)
     meta_p = load_project(d / "p.toml").output_dir / "sections.json"
     meta = json.loads(meta_p.read_text())
-    big = meta_p.parent / "big.png"
-    ihdr = struct.pack(">IIBBBBB", 9000, 9000, 8, 0, 0, 0, 0)   # header only: 9000x9000 'L'
-    big.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr
-                    + struct.pack(">I", zlib.crc32(b"IHDR" + ihdr)))
+    big = _big(meta_p.parent / "nord.png", "RGB", 5200, 5000, seed=3)   # > 96 MiB decoded
     meta["images"][0]["filepath"] = str(big)
     meta_p.write_text(json.dumps(meta))
-    code, _out, err = _rs(["export", "macro", "p.toml"], d)
-    assert code == 3 and "oversized for CAD" in err
-    assert not (d / "Test_House.FCMacro").exists()
+    files = _compare(d, ["export", "macro", "p.toml"])
+    assert any("_cad" in p.name for p in files)
