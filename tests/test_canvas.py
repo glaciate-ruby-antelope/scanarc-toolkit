@@ -543,3 +543,49 @@ def test_trackpad_pinch_respects_zoom_clamp(app):
     for _ in range(200):
         canvas.viewportEvent(_pinch_event(-0.5))
     assert canvas.transform().m11() == pytest.approx(fit * canvas._ZOOM_MIN_RATIO)
+
+
+def _touchpad_device():
+    from PyQt6.QtGui import QPointingDevice, QInputDevice
+    return QPointingDevice(
+        "touchpad", 9001, QInputDevice.DeviceType.TouchPad, QPointingDevice.PointerType.Finger,
+        QInputDevice.Capability.Position | QInputDevice.Capability.Scroll, 5, 0)
+
+
+def _logged_wheel(angle_y, pixel_y, phase, inverted=True):
+    """A wheel event exactly as logged on the user's Wayland laptop
+    (CLOUD2SECTION_DEBUG_INPUT=1): every event -- the mouse's too -- comes
+    from the 'touchpad' device, with natural scrolling (inverted=True)."""
+    from PyQt6.QtGui import QWheelEvent
+    from PyQt6.QtCore import QPoint
+    return QWheelEvent(
+        QPointF(100, 100), QPointF(100, 100), QPoint(0, pixel_y), QPoint(0, angle_y),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, phase, inverted,
+        Qt.MouseEventSource.MouseEventNotSynthesized, _touchpad_device(),
+    )
+
+
+def test_logged_mouse_wheel_on_touchpad_device_zooms(app):
+    """Real report v0.69.1: 'cannot zoom with the mouse'. The mouse wheel's
+    events said device=TouchPad but phase=NoScrollPhase -- they must zoom."""
+    canvas = _canvas_with_image()
+    canvas.fit_view()
+    s0 = canvas.transform().m11()
+    h0, v0 = canvas.horizontalScrollBar().value(), canvas.verticalScrollBar().value()
+    canvas.wheelEvent(_logged_wheel(-24, -2, Qt.ScrollPhase.NoScrollPhase))
+    assert canvas.transform().m11() > s0          # physical wheel-up (inverted) -> zoom in
+    s1 = canvas.transform().m11()
+    canvas.wheelEvent(_logged_wheel(24, 2, Qt.ScrollPhase.NoScrollPhase))
+    assert canvas.transform().m11() < s1
+
+
+def test_logged_trackpad_gesture_still_pans(app):
+    canvas = _canvas_with_image()
+    canvas.scale(4, 4)
+    s0 = canvas.transform().m11()
+    v0 = canvas.verticalScrollBar().value()
+    canvas.wheelEvent(_logged_wheel(0, 0, Qt.ScrollPhase.ScrollBegin, inverted=False))
+    for _ in range(5):
+        canvas.wheelEvent(_logged_wheel(-37, -4, Qt.ScrollPhase.ScrollUpdate))
+    assert canvas.transform().m11() == pytest.approx(s0)     # no zoom
+    assert canvas.verticalScrollBar().value() != v0           # panned

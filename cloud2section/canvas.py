@@ -1468,17 +1468,15 @@ class _CloudCanvas(QGraphicsView):
     def _is_trackpad_scroll(event) -> bool:
         """True for a two-finger trackpad scroll, False for a mouse wheel.
 
-        Decided by the event's scroll phase / source device, NOT by whether
-        pixelDelta is present: on Wayland a high-resolution mouse wheel can
-        carry a pixelDelta too, and keying on that would make such a wheel
-        pan instead of zoom. A trackpad gesture
-        always reports ScrollBegin/Update/End/Momentum phases (Wayland,
-        X11 XI2), a mouse wheel NoScrollPhase; the device type is a second
-        signal for platforms that report a TouchPad source without phases."""
-        if event.phase() != Qt.ScrollPhase.NoScrollPhase:
-            return True
-        dev = event.pointingDevice()
-        return dev is not None and dev.type() == QInputDevice.DeviceType.TouchPad
+        Decided by the event's scroll PHASE only: a trackpad gesture always
+        arrives as ScrollBegin/Update/End(/Momentum), a mouse wheel as
+        single NoScrollPhase events. NOT by pixelDelta (a high-resolution
+        wheel on Wayland carries one too) and NOT by the pointing device:
+        on the user's Wayland laptop Qt reports EVERY wheel event -- the
+        external mouse's included -- as coming from the 'touchpad' device
+        (logged with CLOUD2SECTION_DEBUG_INPUT=1, v0.69.2), so a device-type
+        check turned the mouse wheel into a pan and it could never zoom."""
+        return event.phase() != Qt.ScrollPhase.NoScrollPhase
 
     def _zoom_by(self, factor: float):
         """Zoom by `factor` around the cursor (AnchorUnderMouse), clamped."""
@@ -1530,6 +1528,11 @@ class _CloudCanvas(QGraphicsView):
         if delta == 0:
             event.accept()
             return
+        # Zoom follows the PHYSICAL wheel direction (away from you = zoom
+        # in) even with "natural scrolling" on, which Qt reports as
+        # inverted=True with the delta's sign flipped.
+        if event.inverted():
+            delta = -delta
         self._zoom_by(1.15 ** (delta / 120.0))
         event.accept()
 

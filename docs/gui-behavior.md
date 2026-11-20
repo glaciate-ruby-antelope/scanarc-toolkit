@@ -175,8 +175,13 @@ native `ZoomNativeGesture` (Wayland pointer-gestures / X11 XInput 2.4),
 caught in `viewportEvent` (and `event`, as a fallback) and zoomed by the
 gesture's incremental scale delta. Mouse wheel vs. two-finger trackpad
 scroll is decided by `_is_trackpad_scroll` — the event's scroll **phase**
-(trackpads report Begin/Update/End/Momentum, a wheel `NoScrollPhase`) or a
-`TouchPad` source device — never by whether `pixelDelta` is present: a
+ONLY (trackpads report Begin/Update/End/Momentum, a wheel `NoScrollPhase`).
+Not by the device: on the user's Wayland laptop Qt reports every wheel
+event, the external mouse's too, as the `TouchPad` device (v0.69.2, logged
+with `CLOUD2SECTION_DEBUG_INPUT=1`), so the old "or a TouchPad device"
+rule made the wheel pan and never zoom. Wheel zoom follows the physical
+wheel direction (an `inverted` = natural-scrolling event's delta is
+flipped back). Also never by whether `pixelDelta` is present: a
 high-resolution mouse wheel on Wayland can carry a `pixelDelta` too, and
 the old "pixelDelta = trackpad" rule would make such a wheel pan instead
 of zoom (defensive choice, v0.64.0).
