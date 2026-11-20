@@ -105,6 +105,26 @@ pub fn export_macro(toml: &Path, output: Option<&Path>, res: &Path) -> R<(String
     Ok((format!("✓  FreeCAD macro → {}\n", macro_path.display()), warnings))
 }
 
+/// `cloud2section export dxf [-o OUT] [--split/--no-split]`.
+pub fn export_dxf(toml: &Path, output: Option<&Path>, split: bool, res: &Path) -> R<(String, Vec<String>)> {
+    let (proj, meta_path, base) = export_paths(toml)?;
+    let dxf_path = output.map(Path::to_path_buf).unwrap_or_else(|| parent_join(toml, &format!("{base}.dxf")));
+    let layout = load_layout_persist(&meta_path)?;
+    let mut warnings = crate::dxf::write_dxf(&layout, &dxf_path, Some(&proj), res).map_err(err)?;
+    let mut out = format!("✓  DXF sheet → {}\n", dxf_path.display());
+    if split {
+        let (written, w2) = crate::dxf::write_dxf_split(&layout, &proj.output_dir, Some(&proj), res).map_err(err)?;
+        for w in w2 {
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
+        }
+        let od = proj.output_dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        out += &format!("✓  {} per-element DXF(s) → {od}/\n", written.len());
+    }
+    Ok((out, warnings))
+}
+
 /// `cloud2section export images`.
 pub fn export_images(toml: &Path, output: Option<&Path>) -> R<(String, Vec<String>)> {
     let (_proj, meta_path, base) = export_paths(toml)?;

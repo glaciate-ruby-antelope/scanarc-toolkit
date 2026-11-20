@@ -11,7 +11,7 @@
 //!   c2s render-macro <sections.json> [--toml P] [--resources DIR] [--variants PLAN OTHER]
 //!                                  the .FCMacro text (freecad_macro.render_macro) on stdout
 //!   c2s info <toml>                project summary (cloud2section info)
-//!   c2s export macro|images <toml> [-o OUT]   (cloud2section export ...)
+//!   c2s export macro|images|dxf <toml> [-o OUT] [--no-split]   (cloud2section export ...)
 //!   c2s derive-templates <svg> <out_dir> <scale> <north_deg>
 //!                                  per-kind title-block variants (template_svg)
 
@@ -184,10 +184,13 @@ fn main() -> ExitCode {
             }
         },
         Some("info") if args.len() == 2 => finish(c2s::commands::info(&PathBuf::from(&args[1])).map(|o| (o, vec![]))),
-        Some("export") if args.len() >= 3 && matches!(args[1].as_str(), "macro" | "images") => {
+        Some("export") if args.len() >= 3 && matches!(args[1].as_str(), "macro" | "images" | "dxf") => {
             let toml = PathBuf::from(&args[2]);
             let out = args.iter().position(|a| a == "-o" || a == "--output").map(|i| PathBuf::from(&args[i + 1]));
-            if args[1] == "macro" {
+            if args[1] == "dxf" {
+                let split = !args.iter().any(|a| a == "--no-split");
+                finish(c2s::commands::export_dxf(&toml, out.as_deref(), split, &c2s::commands::resources_dir()))
+            } else if args[1] == "macro" {
                 let res = c2s::commands::resources_dir();
                 finish(c2s::commands::export_macro(&toml, out.as_deref(), &res))
             } else {

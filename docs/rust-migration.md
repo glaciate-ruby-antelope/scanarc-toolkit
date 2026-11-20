@@ -25,7 +25,8 @@ session that touches this.
   `CLOUD2SECTION_NO_RUST=1`. Shipped in the Flatpak since v0.68.0
   (compiled in-sandbox); the numpy path stays as fallback + oracle.
 - Licence stays AGPL-3.0-or-later; only open-source crates.
-- **Equivalence bars** (user, 2026-11-20): E57 reading -- identical
+- **Equivalence bars** (user, 2026-11-20): DXF -- same drawing content
+  when read back; E57 reading -- identical
   renders is enough (bit-identical XYZ not required, though achieved);
   `template_svg` -- same parsed SVG content, not byte-identical XML.
 
@@ -208,7 +209,15 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
 - [x] `c2s init` (template now in `resources/init_template.toml.txt`, read
       by both CLIs -- Python output verified byte-identical before/after
       the move) and `c2s probe` (same text, histogram included).
-- [ ] DXF export (hand-written DXF text; Rust DXF crates are weak on IMAGE)
+- [x] DXF export (`rust-cli/src/dxf.rs`, `c2s export dxf [-o] [--no-split]`):
+      bar "same drawing content" (user, 2026-11-20). Fills ezdxf's own empty
+      R2010 skeleton (`resources/dxf_template_r2010.dxf`, regenerate with
+      `tools/gen_dxf_template.py`) with layers, LINE/POINT/MTEXT/IMAGE
+      entities, IMAGEDEF + reactors, image dictionary, handle seed -- the
+      way ezdxf does. `tests/test_rust_cli_dxf.py`: ezdxf reads both
+      outputs, every entity/layer/image def identical, Rust files audit
+      clean, same object types + classes, same console output, incl. CAD
+      tiles / `_cadview` images. Not yet opened in QCAD/LibreCAD by hand.
 - [x] First whole commands (`rust-cli/src/commands.rs`): `c2s info`,
       `c2s export macro` (template variants + sticky-anchor persist, via a
       byte-exact port of Python's `json.dump(indent=2)` in `pyjson.rs`),
@@ -328,3 +337,4 @@ Re-run that after every change under `rust/`. Check it's active:
   Streaming render ported (identical, forced via test hooks). Remaining in
   stage 2: DXF (waiting on the user's equivalence-bar answer), IFC (last),
   packaging. Stage 3 (GUI) not started.
+  init template fixed (v0.68.1, user OK). DXF export ported (same content).

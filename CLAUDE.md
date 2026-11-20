@@ -56,11 +56,13 @@ Full algorithm/rasterizer detail: @docs/xray-algorithm.md.
   oracle tests `tests/test_rust_cli_*.py` run the Rust port against the
   Python code and skip when it isn't built. **Coupling**: a change to
   `project.py` / `layout.py` / `freecad_macro.py` / `template_svg.py` /
-  `projection.py` / `cli.py` (run, probe, info, init, export macro|images,
+  `projection.py` / `dxf_export.py` / `cli.py` (run, probe, info, init,
+  export macro|images|dxf,
   the LAS/E57 readers) must be mirrored in `rust-cli/src/` or those tests
   fail -- and `build-flatpak.sh` rebuilds `c2s` and refuses to build on a
   failure. Shared text resources (`resources/freecad_macro_{header,footer}.txt`,
-  `resources/init_template.toml.txt`) are read by both, so no mirroring. Build:
+  `resources/init_template.toml.txt`, `resources/dxf_template_r2010.dxf`)
+  are read by both, so no mirroring. Build:
   `PATH=$HOME/.cargo/bin:$PATH cargo build --release --manifest-path rust-cli/Cargo.toml`.
 - **Platform**: Fedora Linux
 - The day-to-day install the user actually runs is the **Flatpak**

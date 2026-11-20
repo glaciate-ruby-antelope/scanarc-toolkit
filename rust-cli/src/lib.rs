@@ -9,6 +9,7 @@ pub mod clouds;
 pub mod freecad_macro;
 pub mod layout;
 pub mod commands;
+pub mod dxf;
 pub mod project;
 pub mod pyjson;
 pub mod render;
