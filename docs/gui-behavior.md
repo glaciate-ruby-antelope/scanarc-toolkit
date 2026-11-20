@@ -353,6 +353,15 @@ from a region row," not "teach the reorder code tuple indices."
 
 ## Right-mouse pan / Shift+left pan / two-finger trackpad pan
 
+**v0.69.1** (real report "cannot move with the mouse"): middle-drag pans
+too, and so does a PLAIN left-drag that starts on empty canvas or the
+background image -- the press still reaches the scene (a click on empty
+space keeps deselecting), the pan only starts once the mouse has moved
+`QApplication.startDragDistance()`. An item under the cursor keeps its own
+left-drag. `CLOUD2SECTION_DEBUG_INPUT=1` prints every wheel event's phase /
+device / deltas and how it was classified (mouse wheel vs trackpad) to
+stderr -- for diagnosing a wheel that doesn't zoom on some setup.
+
 `_CloudCanvas` manually tracks pan state, adjusts scroll bars directly on
 right-press/move/release — does NOT use Qt's `ScrollHandDrag` (left-button
 only). Right-click is otherwise unused in the canvas (no context menu), so
@@ -413,7 +422,12 @@ different, already-correct mechanism from killing a QProcess, not worth the
 added risk of touching it for polymorphism. All four activities
 (loading/queue/export/foreground generate) are mutually exclusive at any
 given time (existing guards in `_bg_maybe_start`/`_run_generate`/
-`_start_cloud_load`), so only one pair is ever visible.
+`_start_cloud_load`), so only one pair is ever visible. v0.69.1:
+`_start_cloud_load` itself now stops (and requeues) a background batch
+that is still running -- before, cancelling a load let the queue start a
+batch, and entering Align then started a new load next to it: two bars,
+two Cancel buttons (real report). That batch was rendering the old
+orientation anyway; the queue restarts when the load ends.
 
 ## Log window (`LogWindow`, Ctrl+L)
 

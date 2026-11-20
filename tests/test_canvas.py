@@ -391,14 +391,53 @@ def test_right_drag_pans_the_view(app):
         != (h0, v0)
 
 
-def test_middle_click_no_longer_pans(app):
-    """Pan moved from middle-click to right-click -- a middle-press must
-    now fall through to Qt's normal handling, not start a pan."""
-    canvas = _canvas_with_image()
+def test_middle_drag_pans_too(app):
+    """Right-drag stays the main pan; middle-drag (a mouse's wheel button)
+    pans as well -- real report: "cannot move with the mouse"."""
     from PyQt6.QtCore import QEvent
+    canvas = _canvas_with_image()
+    h0, v0 = canvas.horizontalScrollBar().value(), canvas.verticalScrollBar().value()
     canvas.mousePressEvent(_mouse_event(
         QEvent.Type.MouseButtonPress, 100, 100, Qt.MouseButton.MiddleButton))
+    assert canvas._pan_last is not None
+    canvas.mouseMoveEvent(_mouse_event(QEvent.Type.MouseMove, 60, 70, Qt.MouseButton.NoButton))
+    canvas.mouseReleaseEvent(_mouse_event(
+        QEvent.Type.MouseButtonRelease, 60, 70, Qt.MouseButton.MiddleButton))
     assert canvas._pan_last is None
+    assert (canvas.horizontalScrollBar().value(), canvas.verticalScrollBar().value()) != (h0, v0)
+
+
+def _left(kind, x, y, buttons):
+    from PyQt6.QtGui import QMouseEvent
+    return QMouseEvent(kind, QPointF(x, y), Qt.MouseButton.LeftButton, buttons,
+                       Qt.KeyboardModifier.NoModifier)
+
+
+def test_left_drag_on_background_pans(app):
+    from PyQt6.QtCore import QEvent
+    canvas = _canvas_with_image()
+    canvas.scale(4, 4)                         # zoomed in, so there is room to scroll
+    h0, v0 = canvas.horizontalScrollBar().value(), canvas.verticalScrollBar().value()
+    L = Qt.MouseButton.LeftButton
+    canvas.mousePressEvent(_left(QEvent.Type.MouseButtonPress, 100, 100, L))
+    assert canvas._pan_last is None            # a plain click doesn't pan yet
+    canvas.mouseMoveEvent(_left(QEvent.Type.MouseMove, 60, 70, L))
+    assert canvas._pan_last is not None
+    canvas.mouseMoveEvent(_left(QEvent.Type.MouseMove, 40, 50, L))
+    canvas.mouseReleaseEvent(_left(QEvent.Type.MouseButtonRelease, 40, 50, Qt.MouseButton.NoButton))
+    assert canvas._pan_last is None
+    assert (canvas.horizontalScrollBar().value(), canvas.verticalScrollBar().value()) != (h0, v0)
+
+
+def test_left_click_without_moving_does_not_pan(app):
+    from PyQt6.QtCore import QEvent
+    canvas = _canvas_with_image()
+    L = Qt.MouseButton.LeftButton
+    canvas.mousePressEvent(_left(QEvent.Type.MouseButtonPress, 100, 100, L))
+    canvas.mouseMoveEvent(_left(QEvent.Type.MouseMove, 101, 100, L))   # under drag distance
+    assert canvas._pan_last is None
+    canvas.mouseReleaseEvent(_left(QEvent.Type.MouseButtonRelease, 101, 100, Qt.MouseButton.NoButton))
+    assert canvas._left_pan_from is None
 
 
 def _wheel_event(dx, dy, modifiers=Qt.KeyboardModifier.NoModifier,

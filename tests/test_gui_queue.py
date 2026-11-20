@@ -856,3 +856,41 @@ def test_real_move_is_still_stale(win):
     _write_facade_sections_json(win, "nord")             # rendered at 10.0
     win._state["facades"] = win._state["facades"][:1]
     assert win._stale_export_names() == {"nord"}
+
+
+def test_preview_load_stops_running_batch_one_progress_bar(win, monkeypatch):
+    """Real report: cancel a preview load, the queue starts a batch, then
+    entering Align starts a new load -> two progress bars side by side. A
+    new load now stops (and requeues) the running batch."""
+    from PyQt6.QtCore import QProcess
+
+    class RunningProc:
+        def state(self):
+            return QProcess.ProcessState.Running
+        def processId(self):
+            return 0
+        def kill(self):
+            pass
+        def waitForFinished(self, *_a):
+            return True
+        finished = errorOccurred = readyReadStandardOutput = type(
+            "S", (), {"disconnect": lambda self: None})()
+
+    import cloud2section.gui_clouds as gc
+    monkeypatch.setattr(gc, "CloudLoader", lambda *a, **k: type("L", (), {
+        "progress": type("Sig", (), {"connect": lambda s, f: None})(),
+        "ready": type("Sig", (), {"connect": lambda s, f: None})(),
+        "error": type("Sig", (), {"connect": lambda s, f: None})(),
+        "finished": type("Sig", (), {"connect": lambda s, f: None})(),
+        "start": lambda self: None, "isRunning": lambda self: True,
+        "requestInterruption": lambda self: None, "deleteLater": lambda self: None,
+    })())
+    win._bg_proc = RunningProc()
+    win._bg_inflight = {"nord"}
+    win._activity_progress_bar.setVisible(True)
+    win._start_cloud_load([win._toml_path.parent / "scan.laz"])
+    assert win._bg_proc is None
+    assert "nord" in win._bg_dirty                       # requeued, not lost
+    assert not win._activity_progress_bar.isVisibleTo(win)
+    assert win._load_progress_bar.isVisibleTo(win)
+    win._loader = None

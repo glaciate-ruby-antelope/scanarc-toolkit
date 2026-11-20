@@ -689,6 +689,15 @@ class _CloudsMixin:
             return
         label = (las_paths[0].name if len(las_paths) == 1
                  else f"{len(las_paths)} clouds")
+        # A background render batch still running (e.g. one the queue
+        # started right after the user cancelled a previous load) would show
+        # its own progress bar next to this load's -- two bars + two Cancel
+        # buttons (real report, on entering Align). A preview load means the
+        # cloud/orientation just changed, so that batch is rendering stale
+        # state anyway: stop it and requeue its names; _on_load_ready/_error
+        # restart the queue when the load is done.
+        if self._bg_running():
+            self._bg_cancel(requeue=True)
         self._status.showMessage(f"Loading {label}…")
         loader = CloudLoader(las_paths, transform=transform)
         self._loader = loader

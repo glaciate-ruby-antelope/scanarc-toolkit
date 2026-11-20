@@ -8,6 +8,8 @@ SideViewCanvas — XZ elevation view; hosts PlanBandItem horizontal bands.
 from __future__ import annotations
 
 import math
+import os
+import sys
 from typing import Callable
 
 import numpy as np
@@ -1486,6 +1488,15 @@ class _CloudCanvas(QGraphicsView):
         self.scale(factor, factor)
 
     def wheelEvent(self, event):
+        if os.environ.get("CLOUD2SECTION_DEBUG_INPUT"):
+            dev = event.pointingDevice()
+            print(f"[input] wheel phase={event.phase().name} "
+                  f"device={dev.name() if dev else None!r}/{dev.type().name if dev else None} "
+                  f"angle=({event.angleDelta().x()},{event.angleDelta().y()}) "
+                  f"pixel=({event.pixelDelta().x()},{event.pixelDelta().y()}) "
+                  f"inverted={event.inverted()} -> "
+                  f"{'trackpad' if self._is_trackpad_scroll(event) else 'mouse wheel'}",
+                  file=sys.stderr, flush=True)
         # Mouse wheel ZOOMS; a plain two-finger trackpad scroll PANS (the
         # conventional trackpad gesture -- Qt reports the delta in the same
         # +right/+down sense the scrollbars use, so no sign flip); trackpad
@@ -1546,7 +1557,7 @@ class _CloudCanvas(QGraphicsView):
         return super().event(event)
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.RightButton:
+        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
             self._pan_last = event.pos()
             self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
             event.accept()
@@ -1570,9 +1581,24 @@ class _CloudCanvas(QGraphicsView):
             self._draw_start = self.mapToScene(event.pos())
             event.accept()
             return
+        # Plain left-drag on empty canvas / the background image pans too
+        # (real user report: "cannot move with the mouse"). The click still
+        # goes through to the scene first, so clicking empty space keeps
+        # deselecting as before; the pan only starts once the mouse moves.
+        if event.button() == Qt.MouseButton.LeftButton and not self._draw_mode:
+            item = self.itemAt(event.pos())
+            if item is None or item is self._bg_item:
+                self._left_pan_from = event.pos()
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if (self._pan_last is None and getattr(self, "_left_pan_from", None) is not None
+                and event.buttons() & Qt.MouseButton.LeftButton
+                and (event.pos() - self._left_pan_from).manhattanLength()
+                >= QApplication.startDragDistance()):
+            self._pan_last = self._left_pan_from
+            self._left_pan_from = None
+            self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
         if self._pan_last is not None:
             delta = event.pos() - self._pan_last
             self._pan_last = event.pos()
@@ -1589,7 +1615,8 @@ class _CloudCanvas(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.RightButton or (
+        self._left_pan_from = None
+        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton) or (
             event.button() == Qt.MouseButton.LeftButton and self._pan_last is not None
         ):
             self._pan_last = None
