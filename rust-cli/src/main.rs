@@ -10,12 +10,32 @@
 //!                                  (.las/.laz/.e57; --raw also writes those bytes)
 //!   c2s render-macro <sections.json> [--toml P] [--resources DIR] [--variants PLAN OTHER]
 //!                                  the .FCMacro text (freecad_macro.render_macro) on stdout
+//!   c2s info <toml>                project summary (cloud2section info)
+//!   c2s export macro|images <toml> [-o OUT]   (cloud2section export ...)
 //!   c2s derive-templates <svg> <out_dir> <scale> <north_deg>
 //!                                  per-kind title-block variants (template_svg)
 
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+/// Print a command's result like click: warnings on stderr as
+/// "  [WARNING] ...", then stdout; an error as "Error: ..." on stderr.
+fn finish(r: Result<(String, Vec<String>), c2s::commands::CmdError>) -> ExitCode {
+    match r {
+        Ok((out, warnings)) => {
+            for w in warnings {
+                eprintln!("  [WARNING] {w}");
+            }
+            print!("{out}");
+            ExitCode::SUCCESS
+        }
+        Err(c2s::commands::CmdError(msg, code)) => {
+            eprintln!("Error: {msg}");
+            ExitCode::from(code)
+        }
+    }
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -123,6 +143,17 @@ fn main() -> ExitCode {
                     eprintln!("{e}");
                     ExitCode::from(1)
                 }
+            }
+        }
+        Some("info") if args.len() == 2 => finish(c2s::commands::info(&PathBuf::from(&args[1])).map(|o| (o, vec![]))),
+        Some("export") if args.len() >= 3 && matches!(args[1].as_str(), "macro" | "images") => {
+            let toml = PathBuf::from(&args[2]);
+            let out = args.iter().position(|a| a == "-o" || a == "--output").map(|i| PathBuf::from(&args[i + 1]));
+            if args[1] == "macro" {
+                let res = c2s::commands::resources_dir();
+                finish(c2s::commands::export_macro(&toml, out.as_deref(), &res))
+            } else {
+                finish(c2s::commands::export_images(&toml, out.as_deref()))
             }
         }
         Some("derive-templates") if args.len() == 5 => {

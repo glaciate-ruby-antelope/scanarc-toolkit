@@ -7,6 +7,8 @@
 pub mod clouds;
 pub mod freecad_macro;
 pub mod layout;
+pub mod commands;
 pub mod project;
+pub mod pyjson;
 pub mod pyval;
 pub mod template_svg;

@@ -158,7 +158,16 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       read by BOTH implementations (no drift). Not yet: writing CAD tile /
       `_cadview` sidecars — an oversized image is refused, not mis-emitted.
 - [ ] DXF export (hand-written DXF text; Rust DXF crates are weak on IMAGE)
-- [ ] Commands: init / run (jobs, streaming decision) / probe / info / export
+- [x] First whole commands (`rust-cli/src/commands.rs`): `c2s info`,
+      `c2s export macro` (template variants + sticky-anchor persist, via a
+      byte-exact port of Python's `json.dump(indent=2)` in `pyjson.rs`),
+      `c2s export images`. `tests/test_rust_cli_commands.py` runs Python
+      then Rust in the same folder: identical stdout/stderr, macro and
+      sections.json bytes, same parsed SVGs, same copied files; an image
+      needing CAD tiles is refused (exit 3, no macro written). Resources
+      are found via `C2S_RESOURCES` or the `cloud2section/resources` folder
+      above the binary.
+- [ ] Commands: init / run (jobs, streaming decision) / probe / export dxf|ifc
 - [ ] IFC4 export (last; keep Python until then)
 - [ ] AppImage / .deb / .rpm packaging (roadmap item 3)
 
@@ -255,3 +264,6 @@ Re-run that after every change under `rust/`. Check it's active:
   both open questions (see Decisions). Tooltips shortened to 1-2
   sentences. E57 reader in rust-cli, bit-identical (see its item).
   Title-block SVG variants ported too (see its item).
+  First end-to-end Rust commands: info, export macro, export images.
+  (The dev `.venv` was found replaced by an empty system-Python 3.15 venv
+  at 07:31 by something outside this session; rebuilt per CLAUDE.md.)
