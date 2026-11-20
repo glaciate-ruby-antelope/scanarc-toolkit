@@ -506,7 +506,7 @@ as long as it is current, open source, and everything works.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.68.0** (pyproject.toml carries the same version — keep in sync)
+Current: **0.68.1** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

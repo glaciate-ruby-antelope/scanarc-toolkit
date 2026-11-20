@@ -17,13 +17,6 @@
 name        = {name_repr}
 output_dir  = "sections"
 
-# One or more aligned point clouds. Every render uses ALL clouds merged unless it
-# names a subset with `clouds = [...]` (see the roof plan example below). Add more
-# [[clouds]] tables to merge e.g. a sparse photogrammetry roof onto a LiDAR scan.
-[[clouds]]
-name = {cloud_name_repr}
-path = {las_repr}
-
 # Pixel size in metres. 5 mm is good for detailed facades at 1:50.
 # Use 0.010 (10 mm) for large facades or plans to keep file sizes manageable.
 cell_size   = 0.005
@@ -35,6 +28,13 @@ slab_depth  = 0.10
 # Number of voxel depth layers. Higher = smoother X-ray gradient but slower.
 # 64 is fine for facades; use 128+ for tall plans with large Z ranges.
 n_voxel_layers = 64
+
+# One or more aligned point clouds. Every render uses ALL clouds merged unless it
+# names a subset with `clouds = [...]` (see the roof plan example below). Add more
+# [[clouds]] tables to merge e.g. a sparse photogrammetry roof onto a LiDAR scan.
+[[clouds]]
+name = {cloud_name_repr}
+path = {las_repr}
 
 
 # ────────────────────────────────────────────────────────────────────────────
