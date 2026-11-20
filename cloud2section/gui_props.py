@@ -68,10 +68,8 @@ class _PropsBase(QWidget):
         self.building_edit = _std_field(QLineEdit())
         self.building_edit.setPlaceholderText("(blank on print page)")
         self.building_edit.setToolTip(
-            "Printed in the title block's \"Building\" field on this element's\n"
-            "layout page (TOML: building). Leave empty to print nothing there.\n"
-            "Two elements may share a name (e.g. \"North\") if their "
-            "buildings differ.")
+            "Building name printed in this element's title block; leave empty for none.\n"
+            "Two elements may share a name if their buildings differ.")
         form.addRow(self._mk_label("Building:"), self.building_edit)
         self.name_edit = _std_field(QLineEdit())
         form.addRow(self._mk_label("Name:"), self.name_edit)
@@ -209,11 +207,8 @@ class _CloudRenderRow(QGroupBox):
             spin.setValue(_DEFAULT_SURFACE_POINT_SIZE)
             spin.setFixedWidth(120)
             tip = (
-                "Point size for this cloud in surface renders.\n"
-                f"{_DEFAULT_SURFACE_POINT_SIZE} px is the default; raise it if this\n"
-                "cloud renders too sparse / see-through here, or lower it (down to\n"
-                "1 px, true native size) for a finer footprint "
-                "(TOML: cloud_point_sizes)."
+                "Dot size for this cloud in colour renders.\n"
+                "Raise it if the image looks sparse or see-through."
             )
             if len(members) > 1:
                 tip += f"\nApplies to all {len(members)} scans in this group at once."
@@ -337,20 +332,13 @@ class FacadePropsWidget(_PropsBase):
         # toward the scanner/camera, behind the viewer (see canvas.py._corners_scene
         # and cli._vertical_bounds).
         self.w_front_spin.setToolTip(
-            "Depth rendered in the direction of the cut -- the side the\n"
-            "direction triangle points into (TOML: w_front).\n"
-            "Section default 2 m.")
+            "How far to look past the cut, in the direction of the arrow.")
         self.w_back_spin.setToolTip(
-            "Depth rendered BEHIND the viewer, toward the scanner/camera --\n"
-            "the opposite side from the direction triangle (TOML: w_back).\n"
-            "Blank = 0 m.")
+            "How much to include behind the cut, against the arrow.")
         self.render_combo.setToolTip(
-            "xray = greyscale depth accumulation; "
-            "surface = outermost RGB surface (TOML: render_mode).")
+            "xray: grey see-through drawing. surface: colour photo of the outer surface.")
         self.cutsize_spin.setToolTip(
-            "Point size of the bold black cut line — pixel width of each point\n"
-            "that intersects the cutting plane (TOML: cut_point_size).\n"
-            "Blank = default 1. Set to 0 to disable the cut-line overlay.")
+            "Thickness of the bold cut line in pixels; 0 hides it.")
 
         self.include_layout_cb = QCheckBox()
         self.include_layout_cb.setToolTip(
@@ -455,10 +443,10 @@ class PlanPropsWidget(_PropsBase):
         self._add_building_name_rows(form)
         self.z_bottom = _std_field(QDoubleSpinBox())
         self.z_bottom.setRange(-999, 999); self.z_bottom.setDecimals(_SPIN_DECIMALS); self.z_bottom.setSuffix(" m")
-        self.z_bottom.setToolTip("Floor elevation of the plan slice in metres (TOML: z_bottom).")
+        self.z_bottom.setToolTip("Bottom height of the plan slice.")
         self.z_top    = _std_field(QDoubleSpinBox())
         self.z_top.setRange(-999, 999);    self.z_top.setDecimals(_SPIN_DECIMALS);    self.z_top.setSuffix(" m")
-        self.z_top.setToolTip("Ceiling elevation of the plan slice in metres (TOML: z_top).")
+        self.z_top.setToolTip("Top height of the plan slice.")
         form.addRow(self._mk_label("Floor Z:"),   self.z_bottom)
         form.addRow(self._mk_label("Ceiling Z:"), self.z_top)
 
@@ -466,8 +454,7 @@ class PlanPropsWidget(_PropsBase):
         gf = _make_form(); grp.setLayout(gf)
         self.render_combo = _std_field(_ReqCombo(_RENDER_MODES))
         self.render_combo.setToolTip(
-            "xray = greyscale depth accumulation; "
-            "surface = outermost RGB surface (TOML: render_mode).")
+            "xray: grey see-through drawing. surface: colour photo of the outer surface.")
         gf.addRow(self._mk_label("Render mode:"), self.render_combo)
         self.include_layout_cb = QCheckBox()
         self.include_layout_cb.setToolTip(
@@ -549,23 +536,18 @@ class PlanRegionPropsWidget(_PropsBase):
         self.z_bottom = _std_field(QDoubleSpinBox())
         self.z_bottom.setRange(-999, 999); self.z_bottom.setDecimals(_SPIN_DECIMALS); self.z_bottom.setSuffix(" m")
         self.z_bottom.setToolTip(
-            "Floor elevation of this region, overriding the parent plan's\n"
-            "own Z range just within this rectangle (TOML: z_bottom).")
+            "Bottom height inside this rectangle, replacing the plan's own.")
         self.z_top = _std_field(QDoubleSpinBox())
         self.z_top.setRange(-999, 999); self.z_top.setDecimals(_SPIN_DECIMALS); self.z_top.setSuffix(" m")
         self.z_top.setToolTip(
-            "Ceiling elevation of this region, overriding the parent plan's\n"
-            "own Z range just within this rectangle (TOML: z_top).")
+            "Top height inside this rectangle, replacing the plan's own.")
         form.addRow(self._mk_label("Floor Z:"),   self.z_bottom)
         form.addRow(self._mk_label("Ceiling Z:"), self.z_top)
         self.angle_deg = _std_field(QDoubleSpinBox())
         self.angle_deg.setRange(-360, 360); self.angle_deg.setDecimals(1)
         self.angle_deg.setSuffix(" °")
         self.angle_deg.setToolTip(
-            "Rotation of this region's rectangle about its own center,\n"
-            "degrees CCW from world +X (TOML: angle_deg). Also settable by\n"
-            "dragging the round handle on the canvas -- this field is for\n"
-            "an exact value the drag can't easily hit.")
+            "Rotation of the rectangle, counter-clockwise. You can also drag its round handle.")
         form.addRow(self._mk_label("Angle:"), self.angle_deg)
         layout.addLayout(form)
         layout.addStretch(1)

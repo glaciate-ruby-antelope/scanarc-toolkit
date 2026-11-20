@@ -359,8 +359,7 @@ class ProjectSettingsDialog(QDialog):
         self._owner_label_combo = QComboBox()
         self._owner_label_combo.addItems(OWNER_LABEL_OPTIONS)
         self._owner_label_combo.setToolTip(
-            "Title-block caption above the name/address below -- the party "
-            "who ordered the plans isn't always the plot/building owner.")
+            "Caption printed above the owner's name and address in the title block.")
         self._owner_label_combo.currentTextChanged.connect(self._on_owner_label_changed)
         owner_form.addRow("Caption:", self._owner_label_combo)
         for key, label in (
@@ -422,10 +421,7 @@ class ProjectSettingsDialog(QDialog):
         self._paper_size_combo = QComboBox()
         self._paper_size_combo.addItems(PAPER_SIZE_OPTIONS)
         self._paper_size_combo.setToolTip(
-            "Print-page paper size (bundled ScanArc title-block template, "
-            "A3 or A1). Changing this and re-running the macro (or Process "
-            "all / export macro) swaps every page's title block and page "
-            "size -- no other setup needed."
+            "Paper size of the print pages. Takes effect at the next macro export."
         )
         self._paper_size_combo.currentTextChanged.connect(self._on_paper_size_changed)
         drawing_form.addRow("Paper size:", self._paper_size_combo)
@@ -438,52 +434,32 @@ class ProjectSettingsDialog(QDialog):
         self._cell_size_combo = QComboBox()
         self._cell_size_combo.addItems([f"{mm} mm" for mm in CELL_SIZE_OPTIONS_MM])
         self._cell_size_combo.setToolTip(
-            "Project-wide pixel size for every rendered image. Smaller = "
-            "sharper but slower to render and heavier PNGs/FreeCAD documents; "
-            "larger = coarser, faster, and lighter. Changing this marks every "
-            "facade/section/plan for re-render -- run Process all, then "
-            "re-export the macro to sync an already-open FreeCAD document."
+            "Size of one pixel in every rendered image. Smaller is sharper "
+            "but slower and gives bigger files."
         )
         self._cell_size_combo.currentTextChanged.connect(self._on_cell_size_changed)
         settings_form.addRow("Cell size:", self._cell_size_combo)
 
         self._transparent_bg_cb = QCheckBox("Generate transparent PNG")
         self._transparent_bg_cb.setToolTip(
-            "Render every PNG with a real alpha channel instead of an "
-            "opaque background. Combines with \"Generate PNG for dark "
-            "background\" below to pick the ink colour. FreeCAD's Shape "
-            "Appearance can also re-tint a transparent render's ink live "
-            "(see the bundled ScanArcLightDark macro). Changing this marks "
-            "every facade/section/plan for re-render."
+            "Render images with a see-through background instead of a "
+            "solid one."
         )
         self._transparent_bg_cb.toggled.connect(self._on_transparent_bg_changed)
         settings_form.addRow(self._transparent_bg_cb)
 
         self._dark_bg_cb = QCheckBox("Generate PNG for dark background")
         self._dark_bg_cb.setToolTip(
-            "Checked (default): light/white ink on a dark background (or, "
-            "with transparency on, light ink with density as alpha) -- "
-            "matches FreeCAD's dark viewport, and the only ink polarity the "
-            "bundled ScanArcLightDark macro's live GPU re-tint can reliably "
-            "brighten back to (it can only darken a texture, never "
-            "brighten one). Unchecked: dark/black ink on a light background "
-            "(or dark ink with transparency on) -- for a light-background "
-            "CAD target with no live re-tint of its own (e.g. Vectorworks), "
-            "or a light FreeCAD theme. Changing this marks every "
-            "facade/section/plan for re-render."
+            "Checked: white lines for a dark CAD background (FreeCAD default). "
+            "Unchecked: black lines for a light background."
         )
         self._dark_bg_cb.toggled.connect(self._on_dark_bg_changed)
         settings_form.addRow(self._dark_bg_cb)
 
         self._tile_big_png_cb = QCheckBox("Create tiles for PNG")
         self._tile_big_png_cb.setToolTip(
-            "Unchecked (default): an image too large for most CAD software "
-            "to display is downsampled (lossy) into one smaller image. "
-            "Checked: it's split into several lossless 5x5 m tiles instead "
-            "-- full resolution (confirmed working in FreeCAD, QCAD and "
-            "LibreCAD), at the cost of more objects that are somewhat "
-            "slower to drag around in the CAD viewport. Takes effect at the "
-            "next export (DXF/IFC/macro) -- no re-render needed."
+            "Split images too big for CAD into 5 x 5 m tiles at full "
+            "resolution, instead of shrinking them into one blurrier copy."
         )
         self._tile_big_png_cb.toggled.connect(self._on_tile_big_png_changed)
         settings_form.addRow(self._tile_big_png_cb)

@@ -311,9 +311,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         self._align_angle_field.setFixedWidth(80)
         self._align_angle_field.setVisible(False)
         self._align_angle_field.setToolTip(
-            "Current alignment angle (degrees CCW from world +X, same "
-            "convention as north_deg) -- drag the handle, or type an exact "
-            "value here."
+            "Alignment angle. Drag the handle or type an exact value."
         )
         self._align_angle_field.valueChanged.connect(self._on_align_angle_field_changed)
         self._align_reset_btn = QPushButton("Reset")
@@ -403,8 +401,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         pm.addSeparator()
         self._regen_act = QAction("Regenerate Preview", self)
         self._regen_act.setToolTip(
-            "Re-read the point cloud and rebuild the top/side X-ray preview,\n"
-            "saving the result in the project's sections folder."
+            "Re-read the point clouds and rebuild the top and side preview."
         )
         self._regen_act.setEnabled(False)
         self._regen_act.triggered.connect(self._regenerate_preview)
@@ -412,15 +409,8 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
 
         self._align_act = QAction("Align to Building Axes…", self)
         self._align_act.setToolTip(
-            "Drag the round handle at local zero in the top view to rotate\n"
-            "the preview so a facade lands parallel to a local axis -- for\n"
-            "easier drafting only. Incoming clouds are north-aligned on\n"
-            "import, so this also sets the project's true-north offset (the\n"
-            "printed north arrow) automatically -- see the Site tab. The\n"
-            "preview rotates live as you drag, in the same direction the\n"
-            "handle sweeps; nothing is re-rendered until you click Align.\n"
-            "Reset returns the whole project to its original north-up\n"
-            "orientation. Triggering this again while active cancels."
+            "Rotate the project so the building lines up with the axes.\n"
+            "The north arrow follows automatically."
         )
         self._align_act.setEnabled(False)
         self._align_act.triggered.connect(self._toggle_align_mode)
@@ -430,18 +420,14 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         xm = self._export_menu
         self._export_dxf_act = QAction("Export DXF…", self)
         self._export_dxf_act.setToolTip(
-            "Write the flat section layout as a DXF (images referenced from\n"
-            "sections/, datums, section lines, Z0) next to the project TOML.\n"
-            "One-shot snapshot — re-export after changing sections."
+            "Save the drawings as a DXF file for other CAD programs."
         )
         self._export_dxf_act.triggered.connect(lambda: self._run_export("dxf"))
         xm.addAction(self._export_dxf_act)
 
         self._export_ifc_act = QAction("Export IFC…", self)
         self._export_ifc_act.setToolTip(
-            "Write the layout as an IFC4 file: Site > Building > one Storey\n"
-            "per plan/facade/section, with textured image quads, datums and\n"
-            "section lines. One-shot snapshot — re-export after changes."
+            "Save the drawings as an IFC file for BIM programs."
         )
         self._export_ifc_act.triggered.connect(lambda: self._run_export("ifc"))
         xm.addAction(self._export_ifc_act)
@@ -449,18 +435,14 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         self._export_macro_act = QAction("Export FreeCAD Macro", self)
         self._export_macro_act.setShortcut(QKeySequence("Ctrl+E"))
         self._export_macro_act.setToolTip(
-            "Regenerate the .FCMacro from the existing rendered images\n"
-            "(no re-render). The macro updates an open FreeCAD document\n"
-            "in place when re-run."
+            "Write the FreeCAD macro. Re-running it updates an open document in place."
         )
         self._export_macro_act.triggered.connect(lambda: self._run_export("macro"))
         xm.addAction(self._export_macro_act)
 
         self._export_images_act = QAction("Export Images…", self)
         self._export_images_act.setToolTip(
-            "Copy every rendered full-resolution PNG as-is into a folder --\n"
-            "no DXF, no macro, no tiling/placement. For a workflow that just\n"
-            "wants the raw renders themselves."
+            "Copy the rendered images, unchanged, into a folder."
         )
         self._export_images_act.triggered.connect(lambda: self._run_export("images"))
         xm.addAction(self._export_images_act)
@@ -622,10 +604,7 @@ class MainWindow(_CloudsMixin, _RenderMixin, QMainWindow):
         self._btn_add_plan = QPushButton("Add plan"); self._btn_add_plan.setFixedHeight(26)
         self._btn_add_region = QPushButton("Add region"); self._btn_add_region.setFixedHeight(26)
         self._btn_add_region.setToolTip(
-            "Add a rectangular sub-area with its own Z range to the selected\n"
-            "plan (or the plan owning the selected region) -- e.g. a wing of\n"
-            "the building with a different ceiling/floor height. Switches to\n"
-            "the top view (Plan View tab) to draw the rectangle."
+            "Draw an area of the plan with its own heights, e.g. a split-level wing."
         )
         self._btn_add_region.setEnabled(False)
         pg.addWidget(self._btn_add_plan)
