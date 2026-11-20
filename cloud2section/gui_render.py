@@ -13,7 +13,9 @@ from pathlib import Path
 from PyQt6.QtCore import QProcess
 from PyQt6.QtWidgets import QMessageBox
 
-from .gui_common import _kill_process_tree, _last_stream_percent, _spawn_env
+from .gui_common import (
+    _cli_command, _describe_command, _kill_process_tree, _last_stream_percent, _spawn_env,
+)
 from .gui_toml import _write_toml
 from .layout import images_needing_tiles
 
@@ -99,9 +101,8 @@ class _RenderMixin:
         # --no-macro: Process (all/selected) only renders PNGs now -- the macro
         # is regenerated on demand via Export > Export FreeCAD Macro, same as
         # the background render queue already does.
-        self._proc.start(sys.executable,
-                         ["-m", "cloud2section", "run", str(self._toml_path),
-                          "--no-macro"] + extra)
+        prog, argv = _cli_command(["run", str(self._toml_path), "--no-macro"] + extra)
+        self._proc.start(prog, argv)
         self._set_generating(True)
 
         label = extra[extra.index("--only") + 1] if "--only" in extra else "all sections"
@@ -217,7 +218,7 @@ class _RenderMixin:
         QMessageBox.critical(
             self, "Generation failed",
             "Could not start the cloud2section CLI subprocess.\n\n"
-            f"Command: {sys.executable} -m cloud2section run …",
+            f"Command: {_describe_command(['run'])}",
         )
 
     # ── background render queue ───────────────────────────────────────────────
@@ -284,7 +285,7 @@ class _RenderMixin:
             return
         self._bg_shadow = shadow
 
-        argv = ["-m", "cloud2section", "run", str(shadow), "--no-macro"]
+        argv = ["run", str(shadow), "--no-macro"]
         for n in names:
             argv += ["--only", n]
         self._bg_inflight = set(names)
@@ -309,7 +310,8 @@ class _RenderMixin:
         proc.readyReadStandardOutput.connect(self._bg_on_output)
         proc.finished.connect(self._bg_on_done)
         proc.errorOccurred.connect(self._bg_on_error)
-        proc.start(sys.executable, argv)
+        prog, args = _cli_command(argv)
+        proc.start(prog, args)
         return proc
 
     def _bg_on_output(self):
@@ -627,7 +629,7 @@ class _RenderMixin:
             if r != QMessageBox.StandardButton.Yes:
                 return
 
-        args = ["-m", "cloud2section", "export", kind, str(self._toml_path)]
+        args = ["export", kind, str(self._toml_path)]
         self._log_win.milestone_start(
             "export", f"▶ cloud2section export {kind} {self._toml_path.name}")
         self._export_proc = QProcess()
@@ -638,7 +640,8 @@ class _RenderMixin:
         self._export_proc.finished.connect(
             lambda code, _st, k=kind, t=target: self._on_export_done(code, k, t))
         self._export_proc.errorOccurred.connect(self._on_export_error)
-        self._export_proc.start(sys.executable, args)
+        prog, argv = _cli_command(args)
+        self._export_proc.start(prog, argv)
         self._set_exporting(True)
         self._status.showMessage(f"Exporting {label}…")
         # Export never streams progress (a pure sections.json transform) --
@@ -700,5 +703,5 @@ class _RenderMixin:
         QMessageBox.critical(
             self, "Export failed",
             "Could not start the cloud2section CLI subprocess.\n\n"
-            f"Command: {sys.executable} -m cloud2section export …",
+            f"Command: {_describe_command(['export'])}",
         )

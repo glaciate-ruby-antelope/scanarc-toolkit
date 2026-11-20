@@ -97,10 +97,12 @@ session that touches this.
 
 ## Stage 2 — CLI in Rust (single native binary)
 
-Lives in its own crate `rust-cli/` (binary `c2s`, own Cargo.lock, not
-shipped, skipped by the Flatpak manifest) so the shipped stage-1 core,
-its licence credits and `update.sh` are untouched until it replaces the
-Python CLI. Build: `cargo build --release --manifest-path rust-cli/Cargo.toml`;
+Lives in its own crate `rust-cli/` (binary `c2s`, own Cargo.lock).
+**Shipped since v0.69.0**: the Flatpak builds it into `/app/bin/c2s`; the
+Python GUI runs `run` + `export macro|dxf|images` through it
+(`gui_common._cli_command`, Python fallback, kill switch
+`CLOUD2SECTION_NO_RUST_CLI=1`); its crates are credited and updated with
+the core's. Build: `cargo build --release --manifest-path rust-cli/Cargo.toml`;
 the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
 
 - [x] LAS/LAZ reader (`rust-cli/src/clouds.rs`, `las` crate + `laz`, the
@@ -348,3 +350,7 @@ Re-run that after every change under `rust/`. Check it's active:
   packaging. Stage 3 (GUI) not started.
   init template fixed (v0.68.1, user OK). DXF export ported (same content).
   Streaming jobs share reads (faster than Python); E57 decode trimmed.
+- 2026-11-20 (later) — v0.69.0: c2s shipped and used by the Python GUI
+  (setsid for Cancel, C2S_RESOURCES from the GUI, licences + update
+  tooling for rust-cli/Cargo.lock). Waiting on the user's smoke test on a
+  real project before Stage 3.

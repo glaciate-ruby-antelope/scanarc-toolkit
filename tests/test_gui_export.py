@@ -210,8 +210,10 @@ def test_run_export_dxf_argv(win, record_proc):
     win._run_export("dxf")
     assert len(record_proc) == 1
     _, args = record_proc[0]
-    assert args[:4] == ["-m", "cloud2section", "export", "dxf"]
-    assert args[4].endswith("Proj.toml")
+    i = args.index("export")           # c2s: args start there; python: after "-m cloud2section"
+    assert args[:i] in ([], ["-m", "cloud2section"])
+    assert args[i:i + 2] == ["export", "dxf"]
+    assert args[i + 2].endswith("Proj.toml")
     assert "--force" not in args
 
 
@@ -232,7 +234,8 @@ def test_run_export_dxf_overwrite_confirmed(win, record_proc, monkeypatch):
     win._run_export("dxf")
     assert len(record_proc) == 1
     _, args = record_proc[0]
-    assert args[2:4] == ["export", "dxf"]
+    i = args.index("export")
+    assert args[i:i + 2] == ["export", "dxf"]
 
 
 def test_run_export_macro_no_prompt(win, record_proc, monkeypatch):

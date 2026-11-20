@@ -62,8 +62,7 @@ def test_batch_spawn_writes_shadow_and_argv(win):
     assert len(win._spawned) == 1
     argv = win._spawned[0]
     shadow = win._toml_path.parent / ".Proj.autogen.toml"
-    assert argv[:3] == ["-m", "cloud2section", "run"]
-    assert argv[3] == str(shadow)
+    assert argv[:2] == ["run", str(shadow)]      # CLI-neutral (see gui_common._cli_command)
     assert "--no-macro" in argv
     assert argv[argv.index("--only") + 1] == "nord"      # sorted batch
     assert argv.count("--only") == 2

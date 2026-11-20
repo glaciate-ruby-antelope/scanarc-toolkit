@@ -52,7 +52,11 @@ Full algorithm/rasterizer detail: @docs/xray-algorithm.md.
   extension, `cargo --locked`). Build/rebuild into the venv:
   `VIRTUAL_ENV=$PWD/.venv PATH=$HOME/.cargo/bin:$PATH .venv/bin/maturin develop --release -m rust/Cargo.toml`.
   `CLOUD2SECTION_NO_RUST=1` forces numpy; run the suite both ways.
-- **Rust CLI (stage 2, not shipped)**: `rust-cli/` (binary `c2s`). Its
+- **Rust CLI `c2s`** (`rust-cli/`, stage 2; shipped in the Flatpak since
+  v0.69.0 as `/app/bin/c2s`): the GUI runs `run` and `export
+  macro|dxf|images` through it (`gui_common._cli_command`), falling back
+  to `python -m cloud2section` when the binary isn't found; IFC always
+  stays Python. Kill switch: `CLOUD2SECTION_NO_RUST_CLI=1`. Its
   oracle tests `tests/test_rust_cli_*.py` run the Rust port against the
   Python code and skip when it isn't built. **Coupling**: a change to
   `project.py` / `layout.py` / `freecad_macro.py` / `template_svg.py` /
@@ -508,7 +512,7 @@ as long as it is current, open source, and everything works.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.68.1** (pyproject.toml carries the same version — keep in sync)
+Current: **0.69.0** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 

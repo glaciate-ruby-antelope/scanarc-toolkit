@@ -4,10 +4,11 @@
 #   bash tools/update.sh
 #
 # What it does:
-#   1. re-resolves requirements.lock (Python) and rust/Cargo.lock (Rust
-#      crates of the native core) to the newest compatible versions (both
-#      pin exact versions + checksums)
-#   2. installs exactly those into the dev venv and rebuilds the native core
+#   1. re-resolves requirements.lock (Python), rust/Cargo.lock (native core)
+#      and rust-cli/Cargo.lock (the c2s command-line tool) to the newest
+#      compatible versions (all pin exact versions + checksums)
+#   2. installs exactly those into the dev venv, rebuilds the native core
+#      and c2s
 #   3. regenerates the third-party licence list (+ Rust licence texts)
 #   4. runs the whole test suite twice: with the native core and without it
 # If anything fails, everything is rolled back to the previous locks and
@@ -23,11 +24,12 @@ if command -v cargo >/dev/null 2>&1 && [ -x .venv/bin/maturin ]; then HAVE_RUST=
 
 LIC=cloud2section/resources/THIRD_PARTY_LICENSES.md
 LIC_RUST=cloud2section/resources/THIRD_PARTY_LICENSES_RUST.txt
-BACKUPS=(requirements.lock rust/Cargo.lock "$LIC" "$LIC_RUST")
+BACKUPS=(requirements.lock rust/Cargo.lock rust-cli/Cargo.lock "$LIC" "$LIC_RUST")
 
 build_rust() {
     [ "$HAVE_RUST" = 1 ] || return 0
     VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -q -m rust/Cargo.toml
+    cargo build --release -q --manifest-path rust-cli/Cargo.toml
 }
 
 sync_venv() {
@@ -53,12 +55,14 @@ echo "== Resolving newest versions =="
 if [ "$HAVE_RUST" = 1 ]; then
     rustup update stable >/dev/null 2>&1 || echo "  (rustup update skipped)"
     cargo update -q --manifest-path rust/Cargo.toml
+    cargo update -q --manifest-path rust-cli/Cargo.toml
 else
     echo "  (no Rust toolchain -- Rust crates not updated; see docs/rust-migration.md)"
 fi
 
 if diff -q requirements.lock requirements.lock.bak >/dev/null \
-   && diff -q rust/Cargo.lock rust/Cargo.lock.bak >/dev/null; then
+   && diff -q rust/Cargo.lock rust/Cargo.lock.bak >/dev/null \
+   && diff -q rust-cli/Cargo.lock rust-cli/Cargo.lock.bak >/dev/null; then
     drop_backups
     echo "Already up to date -- nothing to do."
     exit 0
@@ -67,8 +71,10 @@ fi
 echo "== Changes =="
 diff <(grep -E '^[A-Za-z0-9_.-]+==' requirements.lock.bak) \
      <(grep -E '^[A-Za-z0-9_.-]+==' requirements.lock) | grep -E '^[<>]' || true
-diff <(grep -A1 '^name = ' rust/Cargo.lock.bak | grep -v '^--') \
-     <(grep -A1 '^name = ' rust/Cargo.lock | grep -v '^--') | grep -E '^[<>]' || true
+for lock in rust/Cargo.lock rust-cli/Cargo.lock; do
+    diff <(grep -A1 '^name = ' "$lock.bak" | grep -v '^--') \
+         <(grep -A1 '^name = ' "$lock" | grep -v '^--') | grep -E '^[<>]' || true
+done
 
 echo "== Installing into the dev venv (+ rebuilding the native core) =="
 sync_venv

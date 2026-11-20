@@ -37,7 +37,18 @@ fn finish(r: Result<(String, Vec<String>), c2s::commands::CmdError>) -> ExitCode
     }
 }
 
+unsafe extern "C" {
+    fn setsid() -> i32;
+}
+
 fn main() -> ExitCode {
+    // Same as `python -m cloud2section` (__main__.py): when the GUI spawned us,
+    // lead a new process group so its Cancel (killpg) reaches everything.
+    if std::env::var_os("CLOUD2SECTION_GUI_SUBPROCESS").is_some() {
+        unsafe {
+            setsid();
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("dump-project") if args.len() == 2 => match c2s::project::load_project(&PathBuf::from(&args[1])) {

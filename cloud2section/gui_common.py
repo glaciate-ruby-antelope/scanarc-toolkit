@@ -6,6 +6,7 @@ Split out of gui.py (v0.65.0); gui.py re-exports these names.
 from __future__ import annotations
 
 import os
+import sys
 import re
 import signal
 from pathlib import Path
@@ -146,7 +147,51 @@ _GUI_SUBPROCESS_ENV = "CLOUD2SECTION_GUI_SUBPROCESS"
 def _spawn_env() -> QProcessEnvironment:
     env = QProcessEnvironment.systemEnvironment()
     env.insert(_GUI_SUBPROCESS_ENV, "1")
+    # The Rust CLI (c2s) reads the bundled resources (macro header/footer,
+    # title-block SVGs, templates) from the SAME folder this package uses, so
+    # its macros reference the same template paths Python's do.
+    env.insert("C2S_RESOURCES", str(Path(__file__).resolve().parent / "resources"))
     return env
+
+
+# ── Which CLI runs a command: the Rust `c2s` or `python -m cloud2section` ──
+#
+# Stage 2 of docs/rust-migration.md: `c2s` (rust-cli/) reproduces `run`,
+# `export macro|dxf|images` exactly (oracle tests tests/test_rust_cli_*.py)
+# and is faster; IFC (and anything else) stays Python. Kill switch:
+# CLOUD2SECTION_NO_RUST_CLI=1 -> always Python.
+_RUST_CLI_COMMANDS = {("run",), ("export", "macro"), ("export", "dxf"), ("export", "images")}
+
+
+def _rust_cli_path() -> Path | None:
+    """The `c2s` binary to use, or None: next to the interpreter (Flatpak:
+    /app/bin), on PATH, or the dev build in the repo."""
+    if os.environ.get("CLOUD2SECTION_NO_RUST_CLI"):
+        return None
+    import shutil
+    candidates = [Path(sys.executable).parent / "c2s"]
+    found = shutil.which("c2s")
+    if found:
+        candidates.append(Path(found))
+    candidates.append(Path(__file__).resolve().parent.parent / "rust-cli" / "target" / "release" / "c2s")
+    for c in candidates:
+        if c.is_file() and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def _cli_command(args: list[str]) -> tuple[str, list[str]]:
+    """(program, arguments) for one CLI call such as `["run", toml, ...]`."""
+    key = tuple(args[:2]) if args[:1] == ["export"] else tuple(args[:1])
+    rust = _rust_cli_path() if key in _RUST_CLI_COMMANDS else None
+    if rust is not None:
+        return str(rust), list(args)
+    return sys.executable, ["-m", "cloud2section", *args]
+
+
+def _describe_command(args: list[str]) -> str:
+    prog, argv = _cli_command(args)
+    return " ".join([prog, *argv[:4]]) + (" …" if len(argv) > 4 else "")
 
 
 def _kill_process_tree(proc: QProcess) -> None:

@@ -29,9 +29,10 @@ modules:
     # build is repeatable and can't silently pick up a tampered/new release.
     # Refresh the pins with tools/update.sh.
     #
-    # The native core's crates come the same way: `cargo --locked` builds
-    # exactly the versions in rust/Cargo.lock and verifies every crate's
-    # checksum recorded there (refresh with tools/update.sh too).
+    # The native core's and the CLI's crates come the same way: `cargo
+    # --locked` builds exactly the versions in rust/Cargo.lock and
+    # rust-cli/Cargo.lock and verifies every crate's checksum recorded there
+    # (refresh with tools/update.sh too).
     build-options:
       append-path: /usr/lib/sdk/rust-stable/bin
       env:
@@ -50,6 +51,12 @@ modules:
       # Fail the build (not the user's first render) if it doesn't import.
       - PYTHONPATH="$(python3 -c "import sysconfig; print(sysconfig.get_path('platlib', vars={'base':'/app','platbase':'/app'}))")"
         python3 -c "import c2s_core; from cloud2section import projection; assert projection._rust is c2s_core"
+      # The Rust command-line tool (stage 2): the GUI runs renders and the
+      # macro/DXF/images exports through it (python -m cloud2section stays
+      # the fallback and does IFC). Same --locked model as the core.
+      - cargo build --release --locked --manifest-path rust-cli/Cargo.toml
+      - install -Dm755 rust-cli/target/release/c2s /app/bin/c2s
+      - /app/bin/c2s dump-layout tests/data/layout_fixture.json > /dev/null
       - install -Dm644 packaging/cloud2section.svg
         /app/share/icons/hicolor/scalable/apps/com.scanarc.Cloud2Section.svg
       - install -Dm644 packaging/flatpak/com.scanarc.Cloud2Section.desktop
@@ -61,4 +68,4 @@ modules:
         path: ../..
         skip:
           - rust/target   # local dev build output (hundreds of MB); rebuilt inside
-          - rust-cli      # stage-2 Rust CLI, not shipped yet (and its build output)
+          - rust-cli/target   # the CLI's local build output; rebuilt inside

@@ -85,11 +85,15 @@ def check_rust() -> list[str]:
     if not cargo:
         return []
     notes = []
-    r = run([cargo, "update", "--dry-run", "--manifest-path", "rust/Cargo.toml"])
-    if r.returncode != 0:
-        print("  (could not query crates.io: " + (r.stderr.strip().splitlines() or ["?"])[-1] + ")")
-    notes += [f"crate {m.group(1)} {m.group(2)} -> {m.group(3)}"
-              for m in re.finditer(r"Updating (\S+) v(\S+) -> v(\S+)", r.stderr)]
+    seen = set()
+    for manifest in ("rust/Cargo.toml", "rust-cli/Cargo.toml"):
+        r = run([cargo, "update", "--dry-run", "--manifest-path", manifest])
+        if r.returncode != 0:
+            print("  (could not query crates.io: " + (r.stderr.strip().splitlines() or ["?"])[-1] + ")")
+        for m in re.finditer(r"Updating (\S+) v(\S+) -> v(\S+)", r.stderr):
+            if m.groups() not in seen:
+                seen.add(m.groups())
+                notes.append(f"crate {m.group(1)} {m.group(2)} -> {m.group(3)}")
     if rustup:
         r = run([rustup, "check"])
         notes += [f"Rust toolchain: {line.strip()}" for line in r.stdout.splitlines()
@@ -101,7 +105,7 @@ def main() -> None:
     age_days = int((time.time() - LOCK.stat().st_mtime) / 86400)
     print(f"cloud2section update check  (requirements.lock last changed {age_days} day(s) ago)")
     sections = [("Libraries", check_libraries()), ("Flatpak runtime", check_runtime()),
-                ("Python", check_python()), ("Rust (native core)", check_rust())]
+                ("Python", check_python()), ("Rust (native core + c2s)", check_rust())]
     total = 0
     for title, items in sections:
         if title != "Python":

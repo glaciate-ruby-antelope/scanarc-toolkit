@@ -478,9 +478,18 @@ triggering that edit in the first place.
 
 ## Generate mechanism
 
-`_run_generate()` spawns `sys.executable -m cloud2section run <toml>` via
-`QProcess`. **Do not** guess the console-script path from
-`sys.executable.parent` — wrong under Flatpak. `errorOccurred` is
+`_run_generate()` spawns the CLI via `QProcess`, program + arguments from
+`gui_common._cli_command` (v0.69.0): the Rust `c2s` for `run` and `export
+macro|dxf|images` when found (next to `sys.executable` -- `/app/bin` in the
+Flatpak --, on PATH, or the dev build `rust-cli/target/release/c2s`), else
+`sys.executable -m cloud2section ...`; IFC always Python;
+`CLOUD2SECTION_NO_RUST_CLI=1` forces Python. Both CLIs print the same
+`▸ rendering` / `NAME: streaming NN%` lines the queue parses, both call
+`setsid()` under `CLOUD2SECTION_GUI_SUBPROCESS` (Cancel's killpg), and
+`_spawn_env` points `C2S_RESOURCES` at this package's resources folder so
+`c2s` macros reference the same template paths. **Do not** guess the
+Python console-script path from `sys.executable.parent` — wrong under
+Flatpak. `errorOccurred` is
 connected so a `FailedToStart` launch failure can't silently leave the
 status-bar activity pair stuck visible forever.
 

@@ -39,7 +39,7 @@ def test_direct_dependencies_are_all_locked():
 
 # ── Rust crates of the native core (rust/Cargo.lock) ─────────────────────
 
-CARGO_LOCK = ROOT / "rust" / "Cargo.lock"
+CARGO_LOCKS = [ROOT / "rust" / "Cargo.lock", ROOT / "rust-cli" / "Cargo.lock"]
 RUST_TEXTS = ROOT / "cloud2section" / "resources" / "THIRD_PARTY_LICENSES_RUST.txt"
 
 
@@ -52,12 +52,14 @@ def _rust_rows():
 
 def test_credited_rust_crates_match_cargo_lock():
     import tomllib
-    locked = {(p["name"], p["version"]) for p in tomllib.loads(CARGO_LOCK.read_text())["package"]}
+    locked = {(p["name"], p["version"]) for lock in CARGO_LOCKS
+              for p in tomllib.loads(lock.read_text())["package"]}
     rows = _rust_rows()
     assert rows, "no Rust crates credited"
     stale = rows - locked
     assert not stale, f"run tools/gen_licenses.py -- credited but not in Cargo.lock: {stale}"
-    for core in ("pyo3", "numpy", "rayon"):
+    assert not any(n in ("c2s", "c2s_core") for n, _ in rows), "our own crates must not be credited"
+    for core in ("pyo3", "numpy", "rayon", "e57", "las", "png", "toml"):
         assert any(n == core for n, _ in rows)
     text = RUST_TEXTS.read_text()
     for name, version in rows:
