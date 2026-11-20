@@ -164,3 +164,24 @@ pub fn info(toml: &Path) -> R<String> {
     o += "\n";
     Ok(o)
 }
+
+/// `cloud2section init` (template text shared: resources/init_template.toml.txt).
+pub fn init(name: &str, las_file: &str, output: Option<&str>, res: &Path) -> R<(String, Vec<String>)> {
+    use crate::pyval::py_repr_str;
+    let stem = name.replace(' ', "_");
+    let out = PathBuf::from(output.map(str::to_string).unwrap_or_else(|| format!("{stem}.toml")));
+    let tpl = std::fs::read_to_string(res.join("init_template.toml.txt")).map_err(|e| err(e.to_string()))?;
+    let cloud_name = Path::new(las_file).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let out_name = out.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let content = tpl
+        .replace("{stem}", &stem)
+        .replace("{out_name}", &out_name)
+        .replace("{name_repr}", &py_repr_str(name))
+        .replace("{cloud_name_repr}", &py_repr_str(&cloud_name))
+        .replace("{las_repr}", &py_repr_str(las_file));
+    std::fs::write(&out, content).map_err(|e| err(e.to_string()))?;
+    let o = out.display();
+    Ok((format!(
+        "Project template created: {o}\n\nNext steps:\n  1. Edit {o} -- replace placeholder points with your CloudCompare picks\n  2. Run: cloud2section run {o}\n"
+    ), vec![]))
+}

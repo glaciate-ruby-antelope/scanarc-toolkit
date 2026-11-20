@@ -157,3 +157,21 @@ def test_export_macro_oversized_image(tmp_path, case):
     meta_p.write_text(json.dumps(meta))
     files = _compare(d, ["export", "macro", "p.toml"])
     assert any("_cad" in p.name for p in files)
+
+
+@pytest.mark.parametrize("args", [
+    ["init", "Haus Müller", "cloud/scan 1.laz"],
+    ["init", "O'Neil \\\"x\\\"", "x.e57", "-o", "custom.toml"],
+])
+def test_init(tmp_path, args):
+    d = tmp_path / "proj"
+    d.mkdir()
+    _compare(d, args)
+
+
+@pytest.mark.parametrize("name", ["Nord", "A - A", "nope"])
+def test_probe(tmp_path, name):
+    from test_rust_cli_run import _write_project
+    d = tmp_path / "proj"
+    _write_project(d)
+    _compare(d, ["probe", "p.toml", name], ok=(name != "nope"))

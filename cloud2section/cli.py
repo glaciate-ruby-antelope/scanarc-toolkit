@@ -9,6 +9,7 @@ Commands
 """
 
 import json
+from importlib import resources
 import math
 import multiprocessing as mp
 import os
@@ -2304,112 +2305,17 @@ def init(project_name: str, las_file: str, output: str | None):
     """
     out_path = Path(output) if output else Path(f"{project_name.replace(' ', '_')}.toml")
 
-    content = f'''\
-# Recommended project layout:
-#
-#   {project_name.replace(' ', '_')}/        ← project root (keep everything here)
-#   ├── {out_path.name}   ← this file
-#   ├── {project_name.replace(' ', '_')}.FCMacro  ← generated macro (run in FreeCAD)
-#   ├── {project_name.replace(' ', '_')}.FCStd     ← your FreeCAD file
-#   ├── cloud/                       ← point cloud(s)
-#   │   └── scan.e57
-#   └── sections/                    ← generated images (output_dir below)
-#       ├── EG.png
-#       ├── sud.png
-#       └── sections.json
-#
-# Move the whole folder and nothing breaks — all paths are relative.
-
-[project]
-name        = {repr(project_name)}
-output_dir  = "sections"
-
-# One or more aligned point clouds. Every render uses ALL clouds merged unless it
-# names a subset with `clouds = [...]` (see the roof plan example below). Add more
-# [[clouds]] tables to merge e.g. a sparse photogrammetry roof onto a LiDAR scan.
-[[clouds]]
-name = {repr(Path(las_file).name)}
-path = {repr(las_file)}
-
-# Pixel size in metres. 5 mm is good for detailed facades at 1:50.
-# Use 0.010 (10 mm) for large facades or plans to keep file sizes manageable.
-cell_size   = 0.005
-
-# slab_depth is used by cut sections (measured behind the cut plane).
-# Facades use w_front/w_back instead (see below).
-slab_depth  = 0.10
-
-# Number of voxel depth layers. Higher = smoother X-ray gradient but slower.
-# 64 is fine for facades; use 128+ for tall plans with large Z ranges.
-n_voxel_layers = 64
-
-
-# ────────────────────────────────────────────────────────────────────────────
-# FACADES
-# Points picked in CloudCompare (Shift+P). Only X and Y matter.
-# Convention: pick left-to-right when standing outside facing the facade.
-#
-# Slab model: w_front = distance in front of plane (toward camera, default 1.0 m)
-#             w_back  = distance behind plane (into building, default = all)
-# This means: camera → [1 m cap] → facade plane → [full building depth rendered]
-# ────────────────────────────────────────────────────────────────────────────
-
-[[facades]]
-name   = "nord"
-# Replace with your actual picks:
-points = [[0.0, 0.0], [10.0, 0.0]]
-# w_front = 1.0   # metres in front of plane toward camera (default: 1.0)
-# w_back  = 20.0  # metres behind plane into building (default: all)
-# cell_size = 0.005  # override pixel size for this facade
-
-# [[facades]]
-# name   = "sud"
-# points = [[10.0, 12.0], [0.0, 12.0]]  # right-to-left = correct "outside" view
-
-# [[facades]]
-# name   = "est"
-# points = [[10.0, 0.0], [10.0, 12.0]]
-
-# [[facades]]
-# name   = "ouest"
-# points = [[0.0, 12.0], [0.0, 0.0]]
-
-
-# ────────────────────────────────────────────────────────────────────────────
-# SECTIONS (vertical cuts, same geometry as facades)
-# ────────────────────────────────────────────────────────────────────────────
-
-# [[sections]]
-# name       = "schnitt_AA"
-# points     = [[5.0, 0.0], [5.0, 12.0]]
-# slab_depth = 0.10   # depth behind the cut plane (default: project slab_depth)
-# w_front    = 0.02   # optional: show a thin layer in front of the cut too
-
-
-# ────────────────────────────────────────────────────────────────────────────
-# PLANS (horizontal sections)
-# z_bottom and z_top in your coordinate system.
-# 0.00 = main door threshold. Positive Z = above, negative Z = below.
-#
-# Tips:
-#   - EG plan: z_bottom slightly below floor slab, z_top at window-sill height
-#   - For Strickbau / Blockbau: set z_top just below the log course above
-#     to see the full log pattern without the floor above cutting through
-#   - Use more n_voxel_layers for large Z ranges to keep accumulation quality
-# ────────────────────────────────────────────────────────────────────────────
-
-[[plans]]
-name     = "EG"
-z_bottom = -0.10
-z_top    =  1.20
-# cell_size = 0.010      # 10 mm is often enough for plans
-# n_voxel_layers = 128   # more layers for large Z range
-
-# [[plans]]
-# name     = "OG"
-# z_bottom =  2.80
-# z_top    =  4.00
-'''
+    # The template text lives in resources/ so the Rust CLI (rust-cli/)
+    # renders the very same file.
+    template = resources.files("cloud2section").joinpath(
+        "resources/init_template.toml.txt").read_text(encoding="utf-8")
+    content = template.format(
+        stem=project_name.replace(' ', '_'),
+        out_name=out_path.name,
+        name_repr=repr(project_name),
+        cloud_name_repr=repr(Path(las_file).name),
+        las_repr=repr(las_file),
+    )
 
     out_path.write_text(content, encoding="utf-8")
     click.echo(f"Project template created: {out_path}")

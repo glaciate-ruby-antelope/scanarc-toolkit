@@ -172,6 +172,17 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("init") if args.len() >= 3 => {
+            let out = args.iter().position(|a| a == "-o" || a == "--output").map(|i| args[i + 1].as_str());
+            finish(c2s::commands::init(&args[1], &args[2], out, &c2s::commands::resources_dir()))
+        }
+        Some("probe") if args.len() == 3 => match c2s::run::probe(&PathBuf::from(&args[1]), &args[2]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(c2s::commands::CmdError(msg, code)) => {
+                eprintln!("Error: {msg}");
+                ExitCode::from(code)
+            }
+        },
         Some("info") if args.len() == 2 => finish(c2s::commands::info(&PathBuf::from(&args[1])).map(|o| (o, vec![]))),
         Some("export") if args.len() >= 3 && matches!(args[1].as_str(), "macro" | "images") => {
             let toml = PathBuf::from(&args[2]);

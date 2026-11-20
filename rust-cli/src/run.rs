@@ -179,9 +179,7 @@ fn load_all(clouds: &[CloudDef], t: &Transform, out: &mut dyn FnMut(String)) -> 
         let mut c = load_cloud(&cd.path)?;
         apply_transform(&mut c.xyz, t);
         let n = c.xyz.len() / 3;
-        if clouds.len() == 1 || !is_e57(&cd.path) {
-            out(format!("  {} points loaded{}", commas(n as u64), if c.rgb.is_some() { "  (RGB)" } else { "  (no RGB)" }));
-        }
+        out(format!("  {} points loaded{}", commas(n as u64), if c.rgb.is_some() { "  (RGB)" } else { "  (no RGB)" }));
         match (&mut rgb, c.rgb) {
             (Some(dst), Some(src)) => dst.extend_from_slice(&src),
             (Some(dst), None) => dst.extend(std::iter::repeat_n(128u8, n * 3)),
@@ -714,6 +712,104 @@ pub fn run(toml: &Path, only: &[String], jobs: i64, no_macro: bool, res_dir: &Pa
         println!("Next step in FreeCAD:");
         println!("  Macro > Macros... > {mn} > Execute");
     }
+    println!();
+    Ok(())
+}
+
+/// `cloud2section probe`: where the cloud sits relative to one
+/// facade/section plane (histogram of signed distances).
+pub fn probe(toml: &Path, section: &str) -> R<()> {
+    use crate::pyval::py_repr_str;
+    let proj = load_project(toml).map_err(|e| click_err(e.to_string()))?;
+    let all: Vec<(&SectionDef, &str)> = proj.facades.iter().map(|s| (s, "facade")).chain(proj.sections.iter().map(|s| (s, "section"))).collect();
+    let Some(&(sec, kind)) = all.iter().find(|(s, _)| s.name == section).or_else(|| all.iter().find(|(s, _)| s.title == section)) else {
+        let names: Vec<String> = all.iter().map(|(s, _)| py_repr_str(&s.name)).collect();
+        return Err(click_err(format!("No facade or section named '{section}'. Available: [{}]", names.join(", "))));
+    };
+    let bboxes: Vec<(String, Option<[f64; 4]>)> = proj.clouds.iter().map(|c| {
+        (c.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), cloud_bbox(&c.path))
+    }).collect();
+    let flags: Vec<(&String, bool, [f64; 4])> = bboxes.iter().filter_map(|(n, b)| b.map(|b| (n, is_georeferenced(Some(b), 1000.0), b))).collect();
+    if let (true, Some(a), Some(b)) = (flags.len() >= 2, flags.iter().find(|f| f.1), flags.iter().find(|f| !f.1)) {
+        let c = |x: &[f64; 4]| ((x[0] + x[2]) / 2.0, (x[1] + x[3]) / 2.0);
+        let ((ax, ay), (bx, by)) = (c(&a.2), c(&b.2));
+        return Err(click_err(format!(
+            "Cloud coordinate mismatch: '{}' looks georeferenced (CH1903+/LV95 -- raw XY centre ({}, {})) but '{}' does not (local centre ({}, {})) -- mixing a georeferenced cloud with a local one in the same project silently skips translation for BOTH (is_georeferenced reads their UNION as not georeferenced), corrupting every render -- remove one of the mismatched [[clouds]] entries from the project TOML before probing.",
+            a.0, commas_f0(ax), commas_f0(ay), b.0, commas_f0(bx), commas_f0(by)
+        )));
+    }
+    let merged = flags.iter().fold(None::<[f64; 4]>, |acc, f| Some(match acc {
+        None => f.2,
+        Some(a) => [a[0].min(f.2[0]), a[1].min(f.2[1]), a[2].max(f.2[2]), a[3].max(f.2[3])],
+    }));
+    let georef = is_georeferenced(merged, 1000.0);
+    if georef && (proj.origin_e.is_none() || proj.origin_n.is_none()) {
+        return Err(click_err("This project's point cloud(s) look georeferenced (CH1903+/LV95 -- their bounding box is nowhere near the origin), but no local zero is set. Set origin_e/origin_n (and usually origin_elevation) under [project] before probing."));
+    }
+    let transform = resolve_world_transform(&proj, georef);
+    if !transform.is_identity() {
+        println!("  [NOTE] project origin/rotation set -- coordinates below are in the LOCAL frame (post-transform), not raw LV95/scanner coordinates (see CLAUDE.md's Georeference section).");
+    }
+    let res = load_all(&proj.clouds, &transform, &mut |l| println!("{l}")).map_err(click_err)?;
+    let (cloud, _, _) = subset(&res, &sec.clouds).map_err(click_err)?;
+    if let Some(c) = sec.clouds.as_ref().filter(|c| !c.is_empty()) {
+        println!("  (clouds: {})", c.join(", "));
+    }
+    let (o, u, v, n) = vertical_plane(sec.points[0], sec.points[1]).map_err(click_err)?;
+    let _ = v;
+    let n_pts = cloud.len() / 3;
+    let ow = render::dot3(&o, &n);
+    let single = n_pts == 1;
+    let w: Vec<f64> = cloud.chunks_exact(3).map(|p| {
+        (if single { n[2].mul_add(p[2], n[1].mul_add(p[1], n[0] * p[0])) } else { n[2].mul_add(p[2], n[0].mul_add(p[0], n[1] * p[1])) }) - ow
+    }).collect();
+    let ((w_min, _), (w_max, _)) = vertical_bounds(sec, kind).map_err(click_err)?;
+    let wb = if w_min > -INF_DEPTH / 2.0 { format!("{} m", py_fixed(-w_min, 2)) } else { "∞".into() };
+    let wf = if w_max < INF_DEPTH / 2.0 { format!("{} m", py_fixed(w_max, 2)) } else { "∞".into() };
+    println!("\nProbe: {kind} '{section}'");
+    println!("  P1 = ({}, {})", py_fixed(sec.points[0][0], 4), py_fixed(sec.points[0][1], 4));
+    println!("  P2 = ({}, {})", py_fixed(sec.points[1][0], 4), py_fixed(sec.points[1][1], 4));
+    println!("  u_hat (along facade) : ({}, {})", py_fixed(u[0], 3), py_fixed(u[1], 3));
+    println!("  n_hat (outward normal): ({}, {})", py_fixed(n[0], 3), py_fixed(n[1], 3));
+    println!("  slab: +{wf} in front (camera side) / {wb} behind");
+    println!("  w range: [{}, {}] m", py_fixed(w_min, 3), py_fixed(w_max, 3));
+    let axis = |k: usize| {
+        let it = cloud.iter().skip(k).step_by(3);
+        (it.clone().cloned().fold(f64::INFINITY, f64::min), it.cloned().fold(f64::NEG_INFINITY, f64::max))
+    };
+    for (k, l) in ["X", "Y", "Z"].iter().enumerate() {
+        let (a, b) = axis(k);
+        println!("  Cloud {l} : {} → {} m", py_fixed(a, 3), py_fixed(b, 3));
+    }
+    let in_slab = w.iter().filter(|&&x| x >= w_min && x <= w_max).count();
+    println!("  Points in slab : {} / {}", commas(in_slab as u64), commas(w.len() as u64));
+    println!("\nSigned distance from plane (w), 0.25 m bins:");
+    println!("  (+) = camera side / outward      (−) = into building");
+    let edges: Vec<f64> = (0..121).map(|i| -15.0 + i as f64 * 0.25).collect();
+    let mut counts = [0u64; 120];
+    for &x in &w {
+        let x = x.clamp(-15.0, 15.0);
+        if x.is_nan() {
+            continue;
+        }
+        let i = (edges.partition_point(|&e| e <= x)).saturating_sub(1).min(119);
+        counts[i] += 1;
+    }
+    let max_count = counts.iter().cloned().max().filter(|&m| m > 0).unwrap_or(1);
+    for (i, &c) in counts.iter().enumerate() {
+        if c == 0 {
+            continue;
+        }
+        let (lo, hi) = (edges[i], edges[i + 1]);
+        let mid = (lo + hi) / 2.0;
+        let bar = "█".repeat(((c as f64 / max_count as f64 * 36.0) as usize).max(1));
+        let tag = if w_min <= mid && mid <= w_max { "◄ IN SLAB" } else { "" };
+        println!("  {:+6.2} → {:+6.2} m  {bar:<38} {tag}", lo, hi);
+    }
+    println!();
+    println!("If all bars are far from 0, the plane normal points the wrong way");
+    println!("or the picks are not on the facade surface.");
+    println!("Tip: positive w = outward (camera/scanner side of the plane).");
     println!();
     Ok(())
 }

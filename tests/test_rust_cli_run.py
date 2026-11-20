@@ -123,6 +123,7 @@ def _compare_run(d, args):
     assert rs[0] == 0, rs[2]
     rs_files = _snapshot(d)
     assert _warnings(rs[2]) == _warnings(py[2])
+    assert rs[1] == py[1]                     # the whole console output
     assert sorted(rs_files) == sorted(py_files)
     for rel in py_files:
         if rel.suffix == ".png" and rs_files[rel] != py_files[rel]:

@@ -190,7 +190,10 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       same for a `--only` re-run. Not yet: the streaming render (a job too
       big for RAM is refused with a message) and parallel worker processes
       (`--jobs` accepted, jobs run in sequence -- each already uses every
-      core). `probe` / `init` not ported.
+      core). Console output identical too.
+- [x] `c2s init` (template now in `resources/init_template.toml.txt`, read
+      by both CLIs -- Python output verified byte-identical before/after
+      the move) and `c2s probe` (same text, histogram included).
 - [ ] DXF export (hand-written DXF text; Rust DXF crates are weak on IMAGE)
 - [x] First whole commands (`rust-cli/src/commands.rs`): `c2s info`,
       `c2s export macro` (template variants + sticky-anchor persist, via a
