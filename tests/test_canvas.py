@@ -572,10 +572,10 @@ def test_logged_mouse_wheel_on_touchpad_device_zooms(app):
     canvas.fit_view()
     s0 = canvas.transform().m11()
     h0, v0 = canvas.horizontalScrollBar().value(), canvas.verticalScrollBar().value()
-    canvas.wheelEvent(_logged_wheel(-24, -2, Qt.ScrollPhase.NoScrollPhase))
-    assert canvas.transform().m11() > s0          # physical wheel-up (inverted) -> zoom in
-    s1 = canvas.transform().m11()
     canvas.wheelEvent(_logged_wheel(24, 2, Qt.ScrollPhase.NoScrollPhase))
+    assert canvas.transform().m11() > s0          # delivered delta as-is (user's choice,
+    s1 = canvas.transform().m11()                 # same as panoViewer)
+    canvas.wheelEvent(_logged_wheel(-24, -2, Qt.ScrollPhase.NoScrollPhase))
     assert canvas.transform().m11() < s1
 
 

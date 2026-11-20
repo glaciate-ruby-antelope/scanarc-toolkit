@@ -1,2 +1,2 @@
 """cloud2section — X-ray orthographic sections from LiDAR point clouds."""
-__version__ = "0.69.2"
+__version__ = "0.69.3"

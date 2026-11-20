@@ -1528,11 +1528,9 @@ class _CloudCanvas(QGraphicsView):
         if delta == 0:
             event.accept()
             return
-        # Zoom follows the PHYSICAL wheel direction (away from you = zoom
-        # in) even with "natural scrolling" on, which Qt reports as
-        # inverted=True with the delta's sign flipped.
-        if event.inverted():
-            delta = -delta
+        # The delta is used as delivered (natural-scrolling setting
+        # included, no `inverted()` correction): the user prefers it this
+        # way round, and it matches panoViewer's zoom (v0.69.3).
         self._zoom_by(1.15 ** (delta / 120.0))
         event.accept()
 

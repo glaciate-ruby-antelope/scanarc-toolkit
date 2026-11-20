@@ -179,9 +179,10 @@ ONLY (trackpads report Begin/Update/End/Momentum, a wheel `NoScrollPhase`).
 Not by the device: on the user's Wayland laptop Qt reports every wheel
 event, the external mouse's too, as the `TouchPad` device (v0.69.2, logged
 with `CLOUD2SECTION_DEBUG_INPUT=1`), so the old "or a TouchPad device"
-rule made the wheel pan and never zoom. Wheel zoom follows the physical
-wheel direction (an `inverted` = natural-scrolling event's delta is
-flipped back). Also never by whether `pixelDelta` is present: a
+rule made the wheel pan and never zoom. Wheel zoom uses the delta as Qt
+delivers it (natural-scrolling setting included, no `inverted()`
+correction) -- the user's preferred direction, same as panoViewer (v0.69.3;
+v0.69.2's physical-direction flip felt reversed). Also never by whether `pixelDelta` is present: a
 high-resolution mouse wheel on Wayland can carry a `pixelDelta` too, and
 the old "pixelDelta = trackpad" rule would make such a wheel pan instead
 of zoom (defensive choice, v0.64.0).

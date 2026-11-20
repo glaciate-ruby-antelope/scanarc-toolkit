@@ -411,6 +411,14 @@ time; cloud preview loading is non-modal and streams per-file to bound
 memory. Every background activity's progress (cloud loading, the render
 queue, export, and "Process all/selected") shows as a non-blocking
 status-bar indicator — nothing in the app locks the window while rendering.
+**Preview navigation** (both canvases): mouse wheel zooms (delta as Qt
+delivers it, no natural-scrolling correction -- user's choice, matches
+panoViewer), trackpad pinch zooms, two-finger trackpad scroll pans; pan
+with right-, middle- or left-drag on empty canvas (Shift+left too).
+Wheel vs trackpad is told apart by scroll PHASE only -- on the user's
+Wayland laptop Qt tags every wheel event, the mouse's too, as the
+`TouchPad` device, so never key on the device (or on pixelDelta).
+`CLOUD2SECTION_DEBUG_INPUT=1` logs each wheel event for diagnosis.
 The UI follows the system light/dark setting live (GNOME and KDE, via
 the xdg-desktop-portal colour-scheme key), with a Window > Appearance
 override (`theme.py`); the X-ray preview is kept as white ink (for a dark
@@ -512,7 +520,7 @@ as long as it is current, open source, and everything works.
 ## Versioning
 
 `__version__` is set in `cloud2section/__init__.py`.
-Current: **0.69.2** (pyproject.toml carries the same version — keep in sync)
+Current: **0.69.3** (pyproject.toml carries the same version — keep in sync)
 
 ## License
 
