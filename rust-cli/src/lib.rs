@@ -9,3 +9,4 @@ pub mod freecad_macro;
 pub mod layout;
 pub mod project;
 pub mod pyval;
+pub mod template_svg;

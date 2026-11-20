@@ -10,6 +10,8 @@
 //!                                  (.las/.laz/.e57; --raw also writes those bytes)
 //!   c2s render-macro <sections.json> [--toml P] [--resources DIR] [--variants PLAN OTHER]
 //!                                  the .FCMacro text (freecad_macro.render_macro) on stdout
+//!   c2s derive-templates <svg> <out_dir> <scale> <north_deg>
+//!                                  per-kind title-block variants (template_svg)
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -122,6 +124,13 @@ fn main() -> ExitCode {
                     ExitCode::from(1)
                 }
             }
+        }
+        Some("derive-templates") if args.len() == 5 => {
+            let nd: f64 = args[4].parse().expect("north_deg");
+            let ((plan, other), warnings) = c2s::template_svg::derive_page_templates(
+                &PathBuf::from(&args[1]), &PathBuf::from(&args[2]), &args[3], nd);
+            println!("{}", serde_json::json!({"plan": plan, "other": other, "warnings": warnings}));
+            ExitCode::SUCCESS
         }
         Some("_hypot") => {
             // test hook: "x y" per line -> "<py_hypot bits> <libm hypot bits>"

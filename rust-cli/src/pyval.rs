@@ -188,6 +188,31 @@ pub fn py_fixed(v: f64, prec: usize) -> String {
     format!("{:.*}", prec, v)
 }
 
+/// Python `f"{v:g}"` (6 significant digits, trailing zeros stripped,
+/// scientific when the exponent is < -4 or >= 6).
+pub fn py_g(v: f64) -> String {
+    if v.is_nan() {
+        return "nan".into();
+    }
+    if v.is_infinite() {
+        return if v > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    if v == 0.0 {
+        return if v.is_sign_negative() { "-0".into() } else { "0".into() };
+    }
+    let sci = format!("{:.5e}", v);
+    let (mant, exp) = sci.split_once('e').unwrap();
+    let exp: i32 = exp.parse().unwrap();
+    let strip = |t: &str| -> String {
+        if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t.to_string() }
+    };
+    if (-4..6).contains(&exp) {
+        strip(&format!("{:.*}", (5 - exp) as usize, v))
+    } else {
+        format!("{}e{}{:02}", strip(mant), if exp < 0 { '-' } else { '+' }, exp.abs())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

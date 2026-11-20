@@ -118,8 +118,15 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       here, test allows 1 ulp); float invalid states (some PDAL files)
       untested -- the crate can't write them. Speed: 0.40 s vs pye57 0.26 s
       on 2.1M pts (per-point Vec in the raw iterator) -- optimise later.
-- [ ] `template_svg.py` (north-sign/scale-bar SVG variants) -- bar is
-      "same parsed SVG content", not byte identity (user decision 2026-11-20).
+- [x] `template_svg.py` (`rust-cli/src/template_svg.rs`, `c2s
+      derive-templates`): bar is "same parsed SVG content", not byte
+      identity (user decision 2026-11-20). Edits the source text in place
+      (cut removed elements' byte ranges, rewrite the north sign's
+      `transform`) instead of re-serialising, so the output is the template
+      byte-for-byte apart from those edits. `tests/test_rust_cli_template_svg.py`:
+      both bundled templates x 3 scales x 7 angles + 10 synthetic templates
+      (missing ids, nested bar, untransformed sign, relative path commands)
+      give the same ElementTree tree and the same warnings.
 - [x] TOML schema + `project.py` rules (`rust-cli/src/project.rs`, `toml`
       crate): loader, qualified names, duplicates, drawing numbers,
       georeference transform, LV95->WGS84, origin/Z0 texts. Python builtin
@@ -147,7 +154,6 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       header/footer moved to `resources/freecad_macro_{header,footer}.txt`,
       read by BOTH implementations (no drift). Not yet: writing CAD tile /
       `_cadview` sidecars — an oversized image is refused, not mis-emitted.
-- [ ] SVG template variants (`template_svg.py`)
 - [ ] DXF export (hand-written DXF text; Rust DXF crates are weak on IMAGE)
 - [ ] Commands: init / run (jobs, streaming decision) / probe / info / export
 - [ ] IFC4 export (last; keep Python until then)
@@ -245,3 +251,4 @@ Re-run that after every change under `rust/`. Check it's active:
 - 2026-11-20 — user smoke-tested the first Rust Flatpak (fine), answered
   both open questions (see Decisions). Tooltips shortened to 1-2
   sentences. E57 reader in rust-cli, bit-identical (see its item).
+  Title-block SVG variants ported too (see its item).
