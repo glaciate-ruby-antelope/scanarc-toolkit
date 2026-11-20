@@ -4,10 +4,13 @@
 can't (scaled-integer / float colours, float invalid states); pye57 reads
 them as the oracle. Skipped when rust-cli isn't built.
 
-Bar (user decision 2026-11-20): identical renders. In practice the reader
-is bit-identical -- pye57's BLAS products are reproduced as forward FMA
-chains -- except spherical coordinates, whose sin/cos are only checked to
-1 ulp (numpy's vs glibc's)."""
+Bar (user decision 2026-11-20): identical renders. Files without a pose
+(no BLAS involved) must be bit-identical on any machine. A posed scan goes
+through numpy's BLAS, whose rounding order depends on the CPU's OpenBLAS
+kernel (the Rust side reproduces the order measured on the dev laptop), and
+spherical scans through sin/cos -- those are held to <= 1 ulp, and the real
+files additionally to identical X-ray + surface renders, so the Flatpak
+build gate can't fail on a machine whose BLAS rounds differently."""
 
 import hashlib
 import json
@@ -18,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cloud2section import cli
+from cloud2section import cli, geometry, projection
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "rust-cli" / "target" / "release" / "c2s"
@@ -109,13 +112,20 @@ def _load_both(p, monkeypatch, chunk=None):
     return (xyz, rgb), (rs_xyz, rs_rgb)
 
 
+POSED_OR_TRIG = {"scaled_pose_invalid_colour", "colour_then_none", "none_then_colour", "spherical"}
+
+
+def _max_ulp(a, b):
+    assert a.shape == b.shape
+    return int(np.abs(a.view(np.int64) - b.view(np.int64)).max()) if a.size else 0
+
+
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_synthetic(tmp_path, monkeypatch, case):
     p = _write(tmp_path, case)
     (xyz, rgb), (rx, rr) = _load_both(p, monkeypatch, chunk=CHUNK)
-    if case == "spherical":
-        ulp = np.abs(rx.view(np.int64) - xyz.view(np.int64)).max()
-        assert ulp <= 1, ulp
+    if case in POSED_OR_TRIG:
+        assert _max_ulp(rx, xyz) <= 1
     else:
         assert np.array_equal(rx, xyz)
     assert (rgb is None) == (rr is None)
@@ -143,15 +153,30 @@ def test_unrepresentable_colour_fails_both(tmp_path):
     assert subprocess.run([str(BIN), "dump-cloud", str(p)], capture_output=True).returncode != 0
 
 
+def _renders(xyz, rgb):
+    """X-ray plan + surface facade PNG bytes of a cloud (the user's bar)."""
+    lo, hi = xyz.min(0), xyz.max(0)
+    mid = (lo + hi) / 2
+    out = []
+    img, *_ = projection.generate_xray(xyz, np.zeros(3), np.array([1.0, 0, 0]), np.array([0, 1.0, 0]),
+                                       np.array([0, 0, 1.0]), 0.02, lo[2], hi[2])
+    out.append(img.tobytes())
+    origin, u, v, n, _len = geometry.define_vertical_plane([lo[0], mid[1]], [hi[0], mid[1]])
+    img, *_ = projection.generate_surface(xyz, rgb, origin, u, v, n, 0.02,
+                                          -10000.0, 100.0, point_size=2)
+    out.append(img.tobytes())
+    return out
+
+
 @pytest.mark.parametrize("name", ["Scan data to keep.e57", "Residual reflection and through glass.e57"])
-def test_real_e57_bit_identical(name, monkeypatch):
+def test_real_e57(tmp_path, monkeypatch, name):
     p = ROOT / "TestProject" / name
     if not p.exists():
         pytest.skip("TestProject not present")
-    out = subprocess.run([str(BIN), "dump-cloud", str(p)], capture_output=True, text=True)
-    assert out.returncode == 0, out.stderr
-    xyz, rgb = cli._load_e57(p)
-    assert json.loads(out.stdout) == {
-        "n": len(xyz),
-        "xyz": hashlib.sha256(np.ascontiguousarray(xyz, "<f8").tobytes()).hexdigest(),
-        "rgb": None if rgb is None else hashlib.sha256(np.ascontiguousarray(rgb).tobytes()).hexdigest()}
+    (xyz, rgb), (rx, rr) = _load_both(p, monkeypatch)   # production chunk size
+    assert _max_ulp(rx, xyz) <= 1
+    print(f"{name}: {int((rx != xyz).any(1).sum())} of {len(xyz)} points differ in the last bit")
+    assert (rgb is None) == (rr is None)
+    if rgb is not None:
+        assert np.array_equal(rr, rgb)
+    assert _renders(rx, rr) == _renders(xyz, rgb)

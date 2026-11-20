@@ -113,8 +113,11 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       conversions (float colour truncated, scaled colour rounded, out of
       range = error); colour rules per 8M-record chunk / per cloud exactly
       as Python. Caveats: the FMA orders were measured on this laptop's
-      OpenBLAS kernel (another CPU may differ by 1 ulp -- the agreed bar is
-      identical renders anyway); spherical scans use glibc sin/cos (match
+      OpenBLAS kernel (another CPU may differ by 1 ulp), so the test holds
+      posed/spherical data to <= 1 ulp + identical X-ray and surface
+      renders of the real files, and only unposed files to exact bits --
+      the Flatpak build gate must not fail on a CPU whose BLAS rounds
+      differently; spherical scans use glibc sin/cos (match
       here, test allows 1 ulp); float invalid states (some PDAL files)
       untested -- the crate can't write them. Speed: 0.40 s vs pye57 0.26 s
       on 2.1M pts (per-point Vec in the raw iterator) -- optimise later.
