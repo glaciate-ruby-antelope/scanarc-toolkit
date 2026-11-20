@@ -6,7 +6,8 @@
 //!   c2s dump-project <toml>        load the project, print it + derived rules as JSON
 //!   c2s dump-layout <sections.json> the flat sheet layout (layout.compute_layout)
 //!   c2s tile-geometry              stdin JSON {image,w,h,mode,tile} -> CAD tile grid
-//!   c2s dump-cloud <file>          point count + sha256 of xyz (f64 LE) and rgb (u8)
+//!   c2s dump-cloud <file> [--raw OUT] point count + sha256 of xyz (f64 LE) and rgb (u8)
+//!                                  (.las/.laz/.e57; --raw also writes those bytes)
 //!   c2s render-macro <sections.json> [--toml P] [--resources DIR] [--variants PLAN OTHER]
 //!                                  the .FCMacro text (freecad_macro.render_macro) on stdout
 
@@ -62,16 +63,28 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Some("dump-cloud") if args.len() == 2 => {
+        Some("dump-cloud") if args.len() == 2 || (args.len() == 4 && args[2] == "--raw") => {
             use sha2::{Digest, Sha256};
             let p = PathBuf::from(&args[1]);
             let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             let cloud = match ext.as_str() {
                 "las" | "laz" => c2s::clouds::load_las(&p),
+                "e57" => c2s::clouds::load_e57(&p),
                 _ => Err(format!("unsupported: {ext}")),
             };
             match cloud {
                 Ok(c) => {
+                    if args.len() == 4 {
+                        // test hook: raw f64 LE xyz, then u8 rgb (if any)
+                        let mut buf: Vec<u8> = Vec::with_capacity(c.xyz.len() * 8);
+                        for v in &c.xyz {
+                            buf.extend_from_slice(&v.to_le_bytes());
+                        }
+                        if let Some(r) = &c.rgb {
+                            buf.extend_from_slice(r);
+                        }
+                        std::fs::write(&args[3], buf).expect("write raw");
+                    }
                     let mut h = Sha256::new();
                     for v in &c.xyz {
                         h.update(v.to_le_bytes());
@@ -96,6 +109,19 @@ fn main() -> ExitCode {
             );
             println!("{}", serde_json::to_string(&out).unwrap());
             ExitCode::SUCCESS
+        }
+        Some("_write-e57") if args.len() == 2 => {
+            // test hook: stdin JSON spec -> synthetic E57 (any prototype)
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text).unwrap();
+            let spec: serde_json::Value = serde_json::from_str(&text).unwrap();
+            match c2s::clouds::write_test_e57(&spec, &PathBuf::from(&args[1])) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::from(1)
+                }
+            }
         }
         Some("_hypot") => {
             // test hook: "x y" per line -> "<py_hypot bits> <libm hypot bits>"

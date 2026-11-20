@@ -25,6 +25,9 @@ session that touches this.
   `CLOUD2SECTION_NO_RUST=1`. Shipped in the Flatpak since v0.68.0
   (compiled in-sandbox); the numpy path stays as fallback + oracle.
 - Licence stays AGPL-3.0-or-later; only open-source crates.
+- **Equivalence bars** (user, 2026-11-20): E57 reading -- identical
+  renders is enough (bit-identical XYZ not required, though achieved);
+  `template_svg` -- same parsed SVG content, not byte-identical XML.
 
 ## Stage 1 — Rust engine inside the Python app (PyO3 + maturin)
 
@@ -99,18 +102,24 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       the "all-zero colour -> None" rule (`tests/test_rust_cli_clouds.py`,
       synthetic files + real roof LAZ). Single-threaded for now (0.69 s vs
       laspy 0.23 s on 2.9M pts) -- try las' LazParallelism.
-- [ ] E57 reader (`e57` crate). **Open question for the user:** pye57
-      applies the scan pose with `np.dot` (BLAS, summation order/FMA not
-      specified) after pyquaternion's 4x4-product rotation matrix, so
-      last-bit identity of posed E57 XYZ may be unreachable. Measure the
-      actual diff first; if it is <= 1 ulp float64 (far below the float32
-      cast the renderer does), accept "renders identical" as the bar for
-      E57 instead of "XYZ bit-identical". Re-verify the posed
-      `cartesianBounds` georeference fix against real Cyclone exports.
-- [ ] `template_svg.py` (north-sign/scale-bar SVG variants) -- byte identity
-      needs ElementTree's exact serialisation (namespace prefixes, escaping,
-      dropped comments); FreeCAD only reads the content, so consider
-      "same parsed SVG" as the bar instead.
+- [x] E57 reader (`rust-cli/src/clouds.rs`, `e57` crate, raw records):
+      bit-identical f64 XYZ + u8 RGB to `cli._load_e57` on both TestProject
+      E57s and 12 synthetic files (`tests/test_rust_cli_e57.py`; written by
+      the crate via `c2s _write-e57` so they can hold scaled-integer / float
+      colours pye57 can't write). What it took: pose read from the XML in
+      document order (as pye57), pyquaternion's matrix and pye57's
+      `np.dot(R, P.T)` reproduced as BLAS's forward FMA chains -- and a
+      1-point chunk goes through dgemv, a different order; libE57's buffer
+      conversions (float colour truncated, scaled colour rounded, out of
+      range = error); colour rules per 8M-record chunk / per cloud exactly
+      as Python. Caveats: the FMA orders were measured on this laptop's
+      OpenBLAS kernel (another CPU may differ by 1 ulp -- the agreed bar is
+      identical renders anyway); spherical scans use glibc sin/cos (match
+      here, test allows 1 ulp); float invalid states (some PDAL files)
+      untested -- the crate can't write them. Speed: 0.40 s vs pye57 0.26 s
+      on 2.1M pts (per-point Vec in the raw iterator) -- optimise later.
+- [ ] `template_svg.py` (north-sign/scale-bar SVG variants) -- bar is
+      "same parsed SVG content", not byte identity (user decision 2026-11-20).
 - [x] TOML schema + `project.py` rules (`rust-cli/src/project.rs`, `toml`
       crate): loader, qualified names, duplicates, drawing numbers,
       georeference transform, LV95->WGS84, origin/Z0 texts. Python builtin
@@ -233,3 +242,6 @@ Re-run that after every change under `rust/`. Check it's active:
   goldens byte-identical), LAS/LAZ reader — each with an oracle test.
   Stage 3 (GUI) deliberately NOT started: it needs the Stage 2 CLI to
   drive and can't be checked against gui-behavior.md overnight.
+- 2026-11-20 — user smoke-tested the first Rust Flatpak (fine), answered
+  both open questions (see Decisions). Tooltips shortened to 1-2
+  sentences. E57 reader in rust-cli, bit-identical (see its item).
