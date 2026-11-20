@@ -196,6 +196,40 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("_render-xray") => {
+            // test hook: stdin spec JSON -> PNG + bounds JSON (projection.generate_xray)
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text).unwrap();
+            let q: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let p = PathBuf::from(q["cloud"].as_str().unwrap());
+            let cloud = match p.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+                Some("e57") => c2s::clouds::load_e57(&p),
+                _ => c2s::clouds::load_las(&p),
+            }
+            .expect("load cloud");
+            let v3 = |k: &str| -> [f64; 3] {
+                let a = q[k].as_array().unwrap();
+                [a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap()]
+            };
+            let f = |k: &str| q[k].as_f64().unwrap();
+            let v_clip = q["v_clip"].as_array().map(|a| (a[0].as_f64().unwrap(), a[1].as_f64().unwrap()));
+            match c2s::render::generate_xray(
+                &cloud.xyz, &v3("origin"), &v3("u"), &v3("v"), &v3("n"), f("cell"), f("w_min"), f("w_max"),
+                q["layers"].as_u64().unwrap() as usize, f("padding"), f("clip"), v_clip,
+                q["transparent"].as_bool().unwrap(), q["dark"].as_bool().unwrap(), 0,
+            ) {
+                Ok(r) => {
+                    c2s::cadimage::write_png(&PathBuf::from(q["out"].as_str().unwrap()), &r.img, None).unwrap();
+                    let g = r.grid;
+                    println!("{}", serde_json::json!([g.u_min, g.u_max, g.v_min, g.v_max, g.cell, g.n_cols, g.n_rows]));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         Some("_hypot") => {
             // test hook: "x y" per line -> "<py_hypot bits> <libm hypot bits>"
             let mut text = String::new();

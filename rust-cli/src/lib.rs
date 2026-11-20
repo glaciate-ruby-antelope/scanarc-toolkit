@@ -11,5 +11,6 @@ pub mod layout;
 pub mod commands;
 pub mod project;
 pub mod pyjson;
+pub mod render;
 pub mod pyval;
 pub mod template_svg;

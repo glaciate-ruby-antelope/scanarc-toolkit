@@ -170,6 +170,14 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       header/footer moved to `resources/freecad_macro_{header,footer}.txt`,
       read by BOTH implementations (no drift). Oversized images: tiles /
       `_cadview` written as in Python (see the layout file-side item).
+- [ ] `run` render pipeline (`rust-cli/src/render.rs`, on the shared
+      engine). Done: in-memory X-ray (`generate_xray`) -- project/slab
+      filter, numpy-exact `np.histogram`/`np.percentile` bounds trim,
+      `fit_cell_size`, tone map; bounds float-exact and pixels identical on
+      both real TestProject clouds (`tests/test_rust_cli_render.py`). The
+      projection reproduces numpy's BLAS dgemv/ddot FMA order measured on
+      this laptop (1-row chunks differ!). To do: surface mode, plan
+      regions, cut overlay, streaming, then the command itself.
 - [ ] DXF export (hand-written DXF text; Rust DXF crates are weak on IMAGE)
 - [x] First whole commands (`rust-cli/src/commands.rs`): `c2s info`,
       `c2s export macro` (template variants + sticky-anchor persist, via a
@@ -283,3 +291,4 @@ Re-run that after every change under `rust/`. Check it's active:
   CAD tile / `_cadview` PNG writing ported (Pillow's resize reimplemented,
   pixel-identical), so `c2s export macro` now handles oversized renders.
   Render engine split out of the PyO3 bindings (shared with rust-cli).
+  First render in Rust: in-memory X-ray, identical bounds + pixels.
