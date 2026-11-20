@@ -149,6 +149,29 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("run") if args.len() >= 2 => {
+            // c2s run <toml> [--only NAME]... [--jobs N] [--no-macro]
+            let mut only = Vec::new();
+            let mut jobs = 1i64;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--only" | "-o" => { only.push(args[i + 1].clone()); i += 2; }
+                    "--jobs" | "-j" => { jobs = args[i + 1].parse().unwrap_or(1); i += 2; }
+                    "--no-macro" => { i += 1; }
+                    _ => { i += 1; }
+                }
+            }
+            let no_macro = args.iter().any(|a| a == "--no-macro");
+            let res = c2s::commands::resources_dir();
+            match c2s::run::run(&PathBuf::from(&args[1]), &only, jobs, no_macro, &res) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(c2s::commands::CmdError(msg, code)) => {
+                    eprintln!("Error: {msg}");
+                    ExitCode::from(code)
+                }
+            }
+        }
         Some("info") if args.len() == 2 => finish(c2s::commands::info(&PathBuf::from(&args[1])).map(|o| (o, vec![]))),
         Some("export") if args.len() >= 3 && matches!(args[1].as_str(), "macro" | "images") => {
             let toml = PathBuf::from(&args[2]);

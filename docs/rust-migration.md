@@ -179,7 +179,18 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       this laptop (1-row chunks differ!). Also identical: surface mode
       (auto cell, explicit/disk sizes, per-cloud overrides, no-colour
       grey), plan regions (rotated, overlapping), section cut overlay on
-      xray + surface. To do: streaming, then the command itself.
+      xray + surface.
+- [x] `c2s run` (`rust-cli/src/run.rs`): georeference check + transform,
+      resident multi-cloud load (source tags, grey fill for colourless
+      clouds), per-element render, numbered filenames, `--only` merge +
+      renumber, stale-PNG cleanup, sticky `layout` carry-over,
+      sections.json (byte-identical), macro. `tests/test_rust_cli_run.py`
+      runs Python then Rust on the TestProject clouds: same files, same
+      sections.json/macro bytes, same PNG pixels, same warnings, then the
+      same for a `--only` re-run. Not yet: the streaming render (a job too
+      big for RAM is refused with a message) and parallel worker processes
+      (`--jobs` accepted, jobs run in sequence -- each already uses every
+      core). `probe` / `init` not ported.
 - [ ] DXF export (hand-written DXF text; Rust DXF crates are weak on IMAGE)
 - [x] First whole commands (`rust-cli/src/commands.rs`): `c2s info`,
       `c2s export macro` (template variants + sticky-anchor persist, via a
@@ -294,3 +305,4 @@ Re-run that after every change under `rust/`. Check it's active:
   pixel-identical), so `c2s export macro` now handles oversized renders.
   Render engine split out of the PyO3 bindings (shared with rust-cli).
   First render in Rust: in-memory X-ray, identical bounds + pixels.
+  `c2s run` works end to end on real clouds, identical outputs.

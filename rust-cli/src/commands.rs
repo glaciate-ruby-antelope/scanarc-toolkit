@@ -76,11 +76,10 @@ fn parent_join(toml: &Path, name: &str) -> PathBuf {
     toml.parent().unwrap_or(Path::new("")).join(name)
 }
 
-/// `cloud2section export macro`. Returns stdout text.
-pub fn export_macro(toml: &Path, output: Option<&Path>, res: &Path) -> R<(String, Vec<String>)> {
-    let (proj, meta_path, base) = export_paths(toml)?;
-    let macro_path = output.map(Path::to_path_buf).unwrap_or_else(|| parent_join(toml, &format!("{base}.FCMacro")));
-    let layout = load_layout_persist(&meta_path)?;
+/// `freecad_macro.generate_macro(meta_path, macro_path, proj, persist_anchors=True)`:
+/// returns the warnings.
+pub fn generate_macro(proj: &Project, meta_path: &Path, macro_path: &Path, res: &Path) -> R<Vec<String>> {
+    let layout = load_layout_persist(meta_path)?;
     let mut warnings = Vec::new();
     let mut variants: Option<(String, String)> = None;
     if let Some(ps) = &proj.page_template {
@@ -92,9 +91,17 @@ pub fn export_macro(toml: &Path, output: Option<&Path>, res: &Path) -> R<(String
         variants = Some((plan.to_string_lossy().into_owned(), other.to_string_lossy().into_owned()));
     }
     let tv = variants.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
-    let text = crate::freecad_macro::render_macro(&layout, &mut warnings, Some(&proj), tv, res)
+    let text = crate::freecad_macro::render_macro(&layout, &mut warnings, Some(proj), tv, res)
         .map_err(|e| err(e.to_string()))?;
-    std::fs::write(&macro_path, text).map_err(|e| err(e.to_string()))?;
+    std::fs::write(macro_path, text).map_err(|e| err(e.to_string()))?;
+    Ok(warnings)
+}
+
+/// `cloud2section export macro`. Returns stdout text.
+pub fn export_macro(toml: &Path, output: Option<&Path>, res: &Path) -> R<(String, Vec<String>)> {
+    let (proj, meta_path, base) = export_paths(toml)?;
+    let macro_path = output.map(Path::to_path_buf).unwrap_or_else(|| parent_join(toml, &format!("{base}.FCMacro")));
+    let warnings = generate_macro(&proj, &meta_path, &macro_path, res)?;
     Ok((format!("✓  FreeCAD macro → {}\n", macro_path.display()), warnings))
 }
 

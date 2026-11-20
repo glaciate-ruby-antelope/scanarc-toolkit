@@ -85,6 +85,14 @@ fn xml_poses(xml: &str) -> Result<Vec<Option<Pose>>, String> {
     Ok(out)
 }
 
+/// Per scan: Some((rotation matrix, translation)) for a posed scan.
+pub fn xml_pose_matrices(xml: &str) -> Result<Vec<Option<([[f64; 3]; 3], [f64; 3])>>, String> {
+    Ok(xml_poses(xml)?
+        .into_iter()
+        .map(|p| p.map(|p| (rotation_matrix(&p.q), [p.t[0], p.t[1], p.t[2]])))
+        .collect())
+}
+
 /// pyquaternion's `rotation_matrix`: normalise unless |1 - q.q| < 1e-14,
 /// then `(Q @ Qbar^T)[1:, 1:]`. Every numpy dot here goes through BLAS,
 /// which (measured, x86-64 OpenBLAS) is a forward fused-multiply-add chain:

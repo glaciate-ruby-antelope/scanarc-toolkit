@@ -1,0 +1,719 @@
+//! `cloud2section run` (port of cli.py's `run` + `_process_vertical` /
+//! `_process_plan`): render every (or `--only` the selected) facade,
+//! section and plan into PNGs, write sections.json, optionally the macro.
+//!
+//! Same images (pixels), same sections.json bytes, same macro as Python
+//! (`tests/test_rust_cli_run.py`). Not ported yet: the streaming render
+//! (a job that would stream is refused with a clear message) and parallel
+//! worker processes (`--jobs` is accepted; jobs run one after another, each
+//! using every core through the engine's thread pool).
+
+use crate::cadimage::write_png;
+use crate::clouds::{load_e57, load_las, Cloud};
+use crate::commands::{generate_macro, CmdError};
+use crate::project::{compute_drawing_numbers, is_georeferenced, load_project, resolve_world_transform, CloudDef, PlanDef, Project, SectionDef, Transform};
+use crate::pyjson::dumps_indent2;
+use crate::pyval::{py_fixed, py_float, py_float_repr, py_int, py_str, truthy};
+use crate::render::{self, Region, Render};
+use serde_json::{json, Map, Value as J};
+use std::path::{Path, PathBuf};
+use toml::Value;
+
+const INF_DEPTH: f64 = 10_000.0;
+const BYTES_PER_POINT_ESTIMATE: f64 = 27.0;
+const STREAM_RAM_FRACTION: f64 = 0.8;
+
+type R<T> = Result<T, CmdError>;
+
+fn click_err(m: impl Into<String>) -> CmdError {
+    CmdError(m.into(), 1)
+}
+
+/// Python `f"{n:,}"` for an integer.
+fn commas(n: u64) -> String {
+    let s = n.to_string();
+    let mut o = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            o.push(',');
+        }
+        o.push(c);
+    }
+    o
+}
+
+/// Python `f"{x:,.0f}"`.
+fn commas_f0(x: f64) -> String {
+    let s = py_fixed(x, 0);
+    let (sign, digits) = if let Some(d) = s.strip_prefix('-') { ("-", d) } else { ("", s.as_str()) };
+    match digits.parse::<u64>() {
+        Ok(n) => format!("{sign}{}", commas(n)),
+        Err(_) => s.clone(),
+    }
+}
+
+fn available_ram_gb() -> Option<f64> {
+    let t = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb: u64 = t.lines().find(|l| l.starts_with("MemAvailable:"))?.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb as f64 / (1024.0 * 1024.0))
+}
+
+fn is_e57(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("e57"))
+}
+
+/// `_cloud_point_count` (header only).
+pub fn cloud_point_count(p: &Path) -> Option<u64> {
+    if is_e57(p) {
+        let r = e57::E57Reader::from_file(p).ok()?;
+        Some(r.pointclouds().iter().map(|pc| pc.records).sum())
+    } else {
+        let r = las::Reader::from_path(p).ok()?;
+        Some(r.header().number_of_points())
+    }
+}
+
+/// `_cloud_bbox`: raw XY bbox from the header (E57: posed declared bounds).
+pub fn cloud_bbox(p: &Path) -> Option<[f64; 4]> {
+    if is_e57(p) {
+        let r = e57::E57Reader::from_file(p).ok()?;
+        let poses = crate::clouds::xml_pose_matrices(r.xml()).ok()?;
+        let mut acc: Option<[f64; 4]> = None;
+        let pcs = r.pointclouds();
+        for (i, pc) in pcs.iter().enumerate() {
+            if pc.records == 0 {
+                continue;
+            }
+            let b = pc.cartesian_bounds.as_ref().and_then(|b| Some([b.x_min?, b.x_max?, b.y_min?, b.y_max?, b.z_min?, b.z_max?]));
+            let (bx0, by0, bx1, by1) = match b {
+                Some([x0, x1, y0, y1, z0, z1]) => match poses.get(i).and_then(|p| p.as_ref()) {
+                    Some((rm, t)) => {
+                        let mut xs = vec![];
+                        let mut ys = vec![];
+                        for x in [x0, x1] {
+                            for y in [y0, y1] {
+                                for z in [z0, z1] {
+                                    let g = |k: usize| rm[k][2].mul_add(z, rm[k][1].mul_add(y, rm[k][0] * x)) + t[k];
+                                    xs.push(g(0));
+                                    ys.push(g(1));
+                                }
+                            }
+                        }
+                        let mn = |v: &[f64]| v.iter().cloned().fold(f64::INFINITY, f64::min);
+                        let mx = |v: &[f64]| v.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                        (mn(&xs), mn(&ys), mx(&xs), mx(&ys))
+                    }
+                    None => (x0, y0, x1, y1),
+                },
+                None => {
+                    // no declared bounds: Python samples the first chunk; the
+                    // whole scan's extent answers the same LV95-vs-local question
+                    let c = load_e57(p).ok()?;
+                    let xs: Vec<f64> = c.xyz.iter().step_by(3).cloned().collect();
+                    let ys: Vec<f64> = c.xyz.iter().skip(1).step_by(3).cloned().collect();
+                    if xs.is_empty() {
+                        continue;
+                    }
+                    let mn = |v: &[f64]| v.iter().cloned().fold(f64::INFINITY, f64::min);
+                    let mx = |v: &[f64]| v.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                    (mn(&xs), mn(&ys), mx(&xs), mx(&ys))
+                }
+            };
+            acc = Some(match acc {
+                None => [bx0, by0, bx1, by1],
+                Some(a) => [a[0].min(bx0), a[1].min(by0), a[2].max(bx1), a[3].max(by1)],
+            });
+        }
+        acc
+    } else {
+        let r = las::Reader::from_path(p).ok()?;
+        let b = r.header().bounds();
+        Some([b.min.x, b.min.y, b.max.x, b.max.y])
+    }
+}
+
+/// `_apply_transform` (in place, float64, numpy's separate mul/add).
+pub fn apply_transform(xyz: &mut [f64], t: &Transform) {
+    if t.is_identity() {
+        return;
+    }
+    let [tx, ty, tz] = t.translate;
+    if tx != 0.0 || ty != 0.0 || tz != 0.0 {
+        for p in xyz.chunks_exact_mut(3) {
+            p[0] += tx;
+            p[1] += ty;
+            p[2] += tz;
+        }
+    }
+    if t.rotate_ccw_deg != 0.0 {
+        let rad = t.rotate_ccw_deg * (std::f64::consts::PI / 180.0);
+        let (c, s) = (rad.cos(), rad.sin());
+        for p in xyz.chunks_exact_mut(3) {
+            let (x, y) = (p[0], p[1]);
+            p[0] = c * x - s * y;
+            p[1] = s * x + c * y;
+        }
+    }
+}
+
+fn load_cloud(p: &Path) -> Result<Cloud, String> {
+    if is_e57(p) { load_e57(p) } else { load_las(p) }
+}
+
+struct Resident {
+    xyz: Vec<f64>,
+    rgb: Option<Vec<u8>>,
+    source: Vec<u16>,
+    name_to_idx: Vec<(String, u16)>,
+}
+
+/// `_load_all_clouds` (+ its echo lines).
+fn load_all(clouds: &[CloudDef], t: &Transform, out: &mut dyn FnMut(String)) -> Result<Resident, String> {
+    let name_to_idx: Vec<(String, u16)> = clouds.iter().enumerate().map(|(i, c)| (c.name.clone(), i as u16)).collect();
+    let mut xyz = Vec::new();
+    let mut rgb: Option<Vec<u8>> = None;
+    let mut source = Vec::new();
+    for (i, cd) in clouds.iter().enumerate() {
+        let fname = cd.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        out(format!("  Loading {fname} ..."));
+        let mut c = load_cloud(&cd.path)?;
+        apply_transform(&mut c.xyz, t);
+        let n = c.xyz.len() / 3;
+        if clouds.len() == 1 || !is_e57(&cd.path) {
+            out(format!("  {} points loaded{}", commas(n as u64), if c.rgb.is_some() { "  (RGB)" } else { "  (no RGB)" }));
+        }
+        match (&mut rgb, c.rgb) {
+            (Some(dst), Some(src)) => dst.extend_from_slice(&src),
+            (Some(dst), None) => dst.extend(std::iter::repeat_n(128u8, n * 3)),
+            (None, Some(src)) => {
+                let mut v = vec![128u8; xyz.len()];
+                v.extend_from_slice(&src);
+                rgb = Some(v);
+            }
+            (None, None) => {}
+        }
+        xyz.extend_from_slice(&c.xyz);
+        source.extend(std::iter::repeat_n(i as u16, n));
+    }
+    Ok(Resident { xyz, rgb, source, name_to_idx })
+}
+
+/// What one job renders.
+struct Job {
+    kind: &'static str,
+    name: String,
+    cell: Value,
+    layers: usize,
+    mode: String,
+    point_size: usize,
+    clouds: Option<Vec<String>>,
+    cloud_point_sizes: Option<Vec<(String, i64)>>,
+    file_stem: Option<String>,
+    vertical: Option<(SectionDef, (f64, J), (f64, J), Option<usize>)>, // sec, w_min, w_max, cut point size
+    plan: Option<PlanDef>,
+}
+
+/// `_vertical_bounds`: (w_min, w_max) as float + the JSON value Python
+/// would store (an int stays an int).
+fn vertical_bounds(sec: &SectionDef, kind: &str) -> Result<((f64, J), (f64, J)), String> {
+    if kind == "facade" {
+        return Ok(((-INF_DEPTH, json!(-INF_DEPTH)), (0.0, json!(0.0))));
+    }
+    let neg = |v: &Value| -> Result<(f64, J), String> {
+        Ok(match v {
+            Value::Integer(i) => (-(*i as f64), json!(-i)),
+            o => {
+                let f = py_float(o)?;
+                (-f, crate::project::float_json(-f))
+            }
+        })
+    };
+    let pos = |v: &Value| -> Result<(f64, J), String> {
+        Ok(match v {
+            Value::Integer(i) => (*i as f64, json!(i)),
+            o => {
+                let f = py_float(o)?;
+                (f, crate::project::float_json(f))
+            }
+        })
+    };
+    let w_front = match &sec.w_front {
+        Some(v) => neg(v)?,
+        None => (-2.0, json!(-2.0)),
+    };
+    let w_back = match (&sec.w_back, &sec.slab_depth) {
+        (Some(v), _) => pos(v)?,
+        (None, Some(v)) => pos(v)?,
+        _ => (0.0, json!(0.0)),
+    };
+    Ok((w_front, w_back))
+}
+
+fn or_value(a: &Option<Value>, b: &Value) -> Value {
+    match a {
+        Some(v) if truthy(v) => v.clone(),
+        _ => b.clone(),
+    }
+}
+
+/// `define_vertical_plane` (numpy: ddot norm, cross product formula).
+pub fn vertical_plane(p1: [f64; 2], p2: [f64; 2]) -> Result<([f64; 3], [f64; 3], [f64; 3], [f64; 3]), String> {
+    let d = [p2[0] - p1[0], p2[1] - p1[1], 0.0 - 0.0];
+    let length = render::dot3(&d, &d).sqrt();
+    if length < 1e-6 {
+        return Err(format!(
+            "Points are too close together: [{}, {}], [{}, {}] (distance {length:.6} m)",
+            py_float_repr(p1[0]), py_float_repr(p1[1]), py_float_repr(p2[0]), py_float_repr(p2[1])
+        ));
+    }
+    let u = [d[0] / length, d[1] / length, d[2] / length];
+    let v = [0.0, 0.0, 1.0];
+    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    Ok(([p1[0], p1[1], 0.0], u, v, n))
+}
+
+fn subset<'a>(res: &'a Resident, clouds: &Option<Vec<String>>) -> Result<(std::borrow::Cow<'a, [f64]>, Option<std::borrow::Cow<'a, [u8]>>, std::borrow::Cow<'a, [u16]>), String> {
+    use std::borrow::Cow;
+    match clouds {
+        None => Ok((Cow::Borrowed(&res.xyz[..]), res.rgb.as_deref().map(Cow::Borrowed), Cow::Borrowed(&res.source[..]))),
+        Some(names) => {
+            let mut ids = Vec::new();
+            for n in names {
+                ids.push(res.name_to_idx.iter().find(|(k, _)| k == n).map(|(_, i)| *i).ok_or_else(|| format!("'{n}'"))?);
+            }
+            let (mut x, mut c, mut s) = (Vec::new(), res.rgb.as_ref().map(|_| Vec::new()), Vec::new());
+            for (i, &src) in res.source.iter().enumerate() {
+                if ids.contains(&src) {
+                    x.extend_from_slice(&res.xyz[i * 3..i * 3 + 3]);
+                    if let (Some(dst), Some(all)) = (c.as_mut(), res.rgb.as_ref()) {
+                        dst.extend_from_slice(&all[i * 3..i * 3 + 3]);
+                    }
+                    s.push(src);
+                }
+            }
+            Ok((Cow::Owned(x), c.map(Cow::Owned), Cow::Owned(s)))
+        }
+    }
+}
+
+fn overrides(cps: &Option<Vec<(String, i64)>>, res: &Resident) -> Vec<(u16, usize)> {
+    cps.iter()
+        .flatten()
+        .filter_map(|(n, v)| res.name_to_idx.iter().find(|(k, _)| k == n).map(|(_, i)| (*i, *v as usize)))
+        .collect()
+}
+
+/// `_warn_if_coarsened`.
+fn warn_if_coarsened(name: &str, requested: f64, used: f64, w: f64, h: f64) {
+    if used <= requested {
+        return;
+    }
+    let nc = ((w / requested).ceil() as i64).max(1) as u64;
+    let nr = ((h / requested).ceil() as i64).max(1) as u64;
+    if nc * nr <= render::MAX_GRID_CELLS {
+        return;
+    }
+    eprintln!(
+        "    [WARNING] {name}: {} x {} m at {} mm/px exceeds the {}M-pixel limit -- auto-coarsened to {} mm/px. Choose a coarser cell size (e.g. 7 or 10 mm) to silence this.",
+        py_fixed(w, 1), py_fixed(h, 1), py_fixed(requested * 1000.0, 1), render::MAX_GRID_CELLS / 1_000_000, py_fixed(used * 1000.0, 1)
+    );
+}
+
+/// The effective cell as Python returns it: the requested value itself
+/// (int stays int) unless it was changed.
+fn cell_json(requested: &Value, used: f64) -> J {
+    match requested {
+        Value::Integer(i) if *i as f64 == used => json!(i),
+        _ => crate::project::float_json(used),
+    }
+}
+
+fn png_path(out_dir: &Path, stem: &str) -> PathBuf {
+    out_dir.join(format!("{stem}.png"))
+}
+
+fn process(job: &Job, res: &Resident, proj: &Project) -> Result<J, String> {
+    let (pts, col, src) = subset(res, &job.clouds)?;
+    let mut mode = job.mode.clone();
+    let requested = py_float(&job.cell)?;
+    let ov = overrides(&job.cloud_point_sizes, res);
+    let (tr, dk, pad) = (proj.transparent_background, proj.dark_background, proj.padding);
+    let ps = job.point_size;
+    let out_dir = &proj.output_dir;
+    let stem = job.file_stem.clone().unwrap_or_else(|| job.name.clone());
+    if let Some((sec, (w_min, w_min_j), (w_max, w_max_j), cut)) = &job.vertical {
+        let (o, u, v, n) = vertical_plane(sec.points[0], sec.points[1])?;
+        if mode == "surface" && col.is_none() {
+            println!("    {}: no RGB data — using xray", job.name);
+            mode = "xray".into();
+        }
+        let Render { mut img, grid } = if mode == "surface" {
+            render::generate_surface(&pts, col.as_deref(), &o, &u, &v, &n, requested, *w_min, *w_max, ps, pad, 0.001, true, Some(&src), &ov, tr, dk, 0)?
+        } else {
+            render::generate_xray(&pts, &o, &u, &v, &n, requested, *w_min, *w_max, job.layers, pad, 0.001, None, tr, dk, 0)?
+        };
+        if let Some(cps) = cut.filter(|c| *c > 0) {
+            render::overlay_section_cut(&mut img, &pts, &o, &u, &v, &n, grid.u_min, grid.v_min, grid.cell, 0.05, cps, dk);
+        }
+        let png = png_path(out_dir, &stem);
+        write_png(&png, &img, None)?;
+        let (wm, hm) = (grid.u_max - grid.u_min, grid.v_max - grid.v_min);
+        warn_if_coarsened(&job.name, requested, grid.cell, wm, hm);
+        let cx = o[0] + (grid.u_min + wm / 2.0) * u[0];
+        let cy = o[1] + (grid.u_min + wm / 2.0) * u[1];
+        let cz = grid.v_min + hm / 2.0;
+        let alpha = u[1].atan2(u[0]) * (180.0 / std::f64::consts::PI);
+        let wb = if *w_min > -INF_DEPTH / 2.0 { py_fixed(-w_min, 2) } else { "∞".into() };
+        let wf = if *w_max < INF_DEPTH / 2.0 { py_fixed(*w_max, 2) } else { "∞".into() };
+        println!(
+            "    {}: {}×{} px  |  {} × {} m  |  α={}°  |  w=[-{wb}…+{wf}] m  |  {mode} @ {} mm/px",
+            job.name, img.w, img.h, py_fixed(wm, 3), py_fixed(hm, 3), py_fixed(alpha, 1), py_fixed(grid.cell * 1000.0, 1)
+        );
+        let f = crate::project::float_json;
+        let mut m = Map::new();
+        m.insert("type".into(), json!(job.kind));
+        m.insert("name".into(), json!(job.name));
+        m.insert("filepath".into(), json!(crate::project::py_resolve(&png).to_string_lossy()));
+        m.insert("center_mm".into(), json!([f(cx * 1000.0), f(cy * 1000.0), f(cz * 1000.0)]));
+        m.insert("xsize_mm".into(), f(wm * 1000.0));
+        m.insert("ysize_mm".into(), f(hm * 1000.0));
+        m.insert("alpha_deg".into(), f(alpha));
+        m.insert("cell_size".into(), cell_json(&job.cell, grid.cell));
+        m.insert("w_min_m".into(), w_min_j.clone());
+        m.insert("w_max_m".into(), w_max_j.clone());
+        m.insert("render_mode".into(), json!(mode));
+        m.insert("u_min_m".into(), f(grid.u_min));
+        m.insert("u_max_m".into(), f(grid.u_max));
+        m.insert("v_min_m".into(), f(grid.v_min));
+        m.insert("v_max_m".into(), f(grid.v_max));
+        m.insert("p1_xy".into(), json!([f(sec.points[0][0]), f(sec.points[0][1])]));
+        m.insert("p2_xy".into(), json!([f(sec.points[1][0]), f(sec.points[1][1])]));
+        return Ok(J::Object(m));
+    }
+    let plan = job.plan.as_ref().unwrap();
+    let (o, x, y, z) = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let Render { img, grid } = if mode == "surface" {
+        if !plan.regions.is_empty() {
+            eprintln!("    [WARNING] {}: regions are only supported for xray plans, ignored for this surface-mode render", plan.name);
+        }
+        render::generate_surface(&pts, col.as_deref(), &o, &x, &y, &z, requested, plan.z_bottom, plan.z_top, ps, pad, 0.001, true, Some(&src), &ov, tr, dk, 0)?
+    } else if !plan.regions.is_empty() {
+        let regions: Vec<Region> = plan
+            .regions
+            .iter()
+            .map(|r| {
+                let c = |i: usize, k: usize| r.points[i].as_array().and_then(|a| a.get(k)).map(py_float).unwrap_or(Ok(0.0));
+                Ok((c(0, 0)?, c(0, 1)?, c(1, 0)?, c(1, 1)?, r.angle_deg, r.z_bottom, r.z_top))
+            })
+            .collect::<Result<_, String>>()?;
+        render::generate_xray_plan_regions(&pts, plan.z_bottom, plan.z_top, &regions, requested, job.layers, pad, 0.001, tr, dk, 0)?
+    } else {
+        render::generate_xray(&pts, &o, &x, &y, &z, requested, plan.z_bottom, plan.z_top, job.layers, pad, 0.001, None, tr, dk, 0)?
+    };
+    let png = png_path(out_dir, &stem);
+    write_png(&png, &img, None)?;
+    let (wm, hm) = (grid.u_max - grid.u_min, grid.v_max - grid.v_min);
+    warn_if_coarsened(&plan.name, requested, grid.cell, wm, hm);
+    let (cx, cy, cz) = ((grid.u_min + grid.u_max) / 2.0, (grid.v_min + grid.v_max) / 2.0, plan.z_bottom);
+    println!(
+        "    {}: {}×{} px  |  {} × {} m  |  Z {} → {} m  |  {mode} @ {} mm/px",
+        plan.name, img.w, img.h, py_fixed(wm, 3), py_fixed(hm, 3), py_fixed(plan.z_bottom, 3), py_fixed(plan.z_top, 3), py_fixed(grid.cell * 1000.0, 1)
+    );
+    let f = crate::project::float_json;
+    let mut m = Map::new();
+    m.insert("type".into(), json!("plan"));
+    m.insert("name".into(), json!(plan.name));
+    m.insert("filepath".into(), json!(crate::project::py_resolve(&png).to_string_lossy()));
+    m.insert("center_mm".into(), json!([f(cx * 1000.0), f(cy * 1000.0), f(cz * 1000.0)]));
+    m.insert("xsize_mm".into(), f(wm * 1000.0));
+    m.insert("ysize_mm".into(), f(hm * 1000.0));
+    m.insert("alpha_deg".into(), json!(0.0));
+    m.insert("cell_size".into(), cell_json(&job.cell, grid.cell));
+    m.insert("render_mode".into(), json!(mode));
+    m.insert("z_bottom".into(), f(plan.z_bottom));
+    m.insert("z_top".into(), f(plan.z_top));
+    m.insert("u_min_m".into(), f(grid.u_min));
+    m.insert("u_max_m".into(), f(grid.u_max));
+    m.insert("v_min_m".into(), f(grid.v_min));
+    m.insert("v_max_m".into(), f(grid.v_max));
+    Ok(J::Object(m))
+}
+
+fn read_json(p: &Path) -> Option<J> {
+    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+}
+
+/// `_unlink_render_artifacts`.
+fn unlink_render_artifacts(png: &Path) {
+    let stem = png.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let _ = std::fs::remove_file(png);
+    for suf in ["_cadview.png", "_fcview.png", "_dxfview.png"] {
+        let _ = std::fs::remove_file(png.with_file_name(format!("{stem}{suf}")));
+    }
+    let prefix = format!("{stem}_cadtile_r");
+    if let Ok(rd) = std::fs::read_dir(png.parent().unwrap_or(Path::new("."))) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.strip_prefix(&prefix).and_then(|r| r.strip_suffix(".png")).is_some_and(|m| m.contains("_c")) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// `_merge_images` (for `--only`).
+fn merge_images(fresh: Vec<J>, meta_path: &Path, proj: &Project) -> Vec<J> {
+    let key = |j: &J| (j["type"].as_str().unwrap_or("").to_string(), j["name"].as_str().unwrap_or("").to_string());
+    let old: Vec<J> = read_json(meta_path).and_then(|m| m.get("images").and_then(J::as_array).cloned()).unwrap_or_default();
+    let mut order: Vec<(String, String)> = Vec::new();
+    order.extend(proj.facades.iter().map(|s| ("facade".to_string(), s.name.clone())));
+    order.extend(proj.sections.iter().map(|s| ("section".to_string(), s.name.clone())));
+    order.extend(proj.plans.iter().map(|p| ("plan".to_string(), p.name.clone())));
+    let mut out = Vec::new();
+    for k in order {
+        // dict(...) keeps the LAST entry for a repeated key
+        if let Some(f) = fresh.iter().rev().find(|j| key(j) == k) {
+            out.push(f.clone());
+        } else if let Some(o) = old.iter().rev().find(|j| key(j) == k) {
+            out.push(o.clone());
+        }
+    }
+    out
+}
+
+/// `_reconcile_numbered_filenames`.
+fn reconcile_numbered(images: &mut [J], proj: &Project) {
+    if proj.page_template.is_none() {
+        return;
+    }
+    let numbers = compute_drawing_numbers(proj);
+    for img in images.iter_mut() {
+        let (t, n) = (img["type"].as_str().unwrap_or("").to_string(), img["name"].as_str().unwrap_or("").to_string());
+        let Some(num) = numbers.get(&t).and_then(|m| m.get(&n)).filter(|v| !v.is_null()) else { continue };
+        let Some(fp) = img["filepath"].as_str().filter(|s| !s.is_empty()).map(PathBuf::from) else { continue };
+        let expected = format!("{num} {n}");
+        if fp.file_stem().map(|s| s.to_string_lossy() == expected).unwrap_or(false) {
+            continue;
+        }
+        let ext = fp.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        let new = fp.with_file_name(format!("{expected}{ext}"));
+        if !fp.is_file() || new.exists() || std::fs::rename(&fp, &new).is_err() {
+            continue;
+        }
+        unlink_render_artifacts(&fp);
+        img["filepath"] = json!(new.to_string_lossy());
+    }
+}
+
+/// `_cleanup_replaced_pngs`.
+fn cleanup_replaced(meta_path: &Path, images: &[J], out_dir: &Path) {
+    let Some(old) = read_json(meta_path).and_then(|m| m.get("images").and_then(J::as_array).cloned()) else { return };
+    let resolve = |s: &str| crate::project::py_resolve(Path::new(s));
+    let keep: Vec<PathBuf> = images.iter().filter_map(|i| i["filepath"].as_str().filter(|s| !s.is_empty()).map(resolve)).collect();
+    let out_res = crate::project::py_resolve(out_dir);
+    for img in old {
+        let Some(fp) = img["filepath"].as_str().filter(|s| !s.is_empty()) else { continue };
+        let p = resolve(fp);
+        let png = p.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("png"));
+        if keep.contains(&p) || p.parent() != Some(out_res.as_path()) || !png {
+            continue;
+        }
+        unlink_render_artifacts(&p);
+    }
+}
+
+/// `cloud2section run`.
+pub fn run(toml: &Path, only: &[String], jobs: i64, no_macro: bool, res_dir: &Path) -> R<()> {
+    let tname = toml.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    println!("\ncloud2section :: {tname}");
+    println!("{}", "─".repeat(52));
+    let proj = load_project(toml).map_err(|e| click_err(e.to_string()))?;
+    std::fs::create_dir_all(&proj.output_dir).map_err(|e| click_err(e.to_string()))?;
+    let named: Vec<(String, String)> = proj.facades.iter().map(|e| ("facade".to_string(), e.name.clone()))
+        .chain(proj.sections.iter().map(|e| ("section".to_string(), e.name.clone())))
+        .chain(proj.plans.iter().map(|e| ("plan".to_string(), e.name.clone())))
+        .collect();
+    for group in crate::project::duplicate_names(&named) {
+        let listed: Vec<String> = group.iter().map(|(k, n)| format!("{k} '{n}'")).collect();
+        eprintln!(
+            "    [WARNING] Duplicate element name: {} -- only one of these will be rendered/imported; rename them to be unique, or give them different `building` values.",
+            listed.join(", ")
+        );
+    }
+
+    // georeference: per-cloud frame check, then the merged bbox
+    let bboxes: Vec<(String, Option<[f64; 4]>)> = proj.clouds.iter().map(|c| {
+        (c.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), cloud_bbox(&c.path))
+    }).collect();
+    let flags: Vec<(&String, bool, [f64; 4])> = bboxes.iter().filter_map(|(n, b)| b.map(|b| (n, is_georeferenced(Some(b), 1000.0), b))).collect();
+    if flags.len() >= 2 {
+        let geo = flags.iter().find(|f| f.1);
+        let local = flags.iter().find(|f| !f.1);
+        if let (Some(a), Some(b)) = (geo, local) {
+            let c = |x: &[f64; 4]| ((x[0] + x[2]) / 2.0, (x[1] + x[3]) / 2.0);
+            let ((ax, ay), (bx, by)) = (c(&a.2), c(&b.2));
+            return Err(click_err(format!(
+                "Cloud coordinate mismatch: '{}' looks georeferenced (CH1903+/LV95 -- raw XY centre ({}, {})) but '{}' does not (local centre ({}, {})) -- mixing a georeferenced cloud with a local one in the same project silently skips translation for BOTH (is_georeferenced reads their UNION as not georeferenced), corrupting every render -- remove one of the mismatched [[clouds]] entries from the project TOML before rendering.",
+                a.0, commas_f0(ax), commas_f0(ay), b.0, commas_f0(bx), commas_f0(by)
+            )));
+        }
+    }
+    let merged = flags.iter().fold(None::<[f64; 4]>, |acc, f| Some(match acc {
+        None => f.2,
+        Some(a) => [a[0].min(f.2[0]), a[1].min(f.2[1]), a[2].max(f.2[2]), a[3].max(f.2[3])],
+    }));
+    let georef = is_georeferenced(merged, 1000.0);
+    if georef && (proj.origin_e.is_none() || proj.origin_n.is_none()) {
+        return Err(click_err("This project's point cloud(s) look georeferenced (CH1903+/LV95 -- their bounding box is nowhere near the origin), but no local zero is set. Set origin_e/origin_n (and usually origin_elevation) under [project] before rendering."));
+    }
+    let transform = resolve_world_transform(&proj, georef);
+
+    // --only
+    let mut filter: Option<Vec<String>> = (!only.is_empty()).then(|| only.to_vec());
+    if let Some(f) = filter.as_mut() {
+        let all: Vec<(&String, &String)> = proj.facades.iter().map(|e| (&e.name, &e.title))
+            .chain(proj.sections.iter().map(|e| (&e.name, &e.title)))
+            .chain(proj.plans.iter().map(|e| (&e.name, &e.title)))
+            .collect();
+        let extra: Vec<String> = f.iter().filter(|n| !all.iter().any(|(id, _)| id == n))
+            .flat_map(|n| all.iter().filter(move |(_, t)| *t == n).map(|(id, _)| (*id).clone()))
+            .collect();
+        f.extend(extra);
+    }
+    let should = |n: &str| filter.as_ref().is_none_or(|f| f.iter().any(|x| x == n));
+    let numbers = proj.page_template.as_ref().map(|_| compute_drawing_numbers(&proj));
+    let stem = |kind: &str, name: &str| -> Option<String> {
+        numbers.as_ref()?.get(kind)?.get(name).filter(|v| !v.is_null()).map(|n| format!("{n} {name}"))
+    };
+    let pint = |v: &Value| py_int(v).map_err(click_err);
+
+    let mut jobs_list: Vec<Job> = Vec::new();
+    for (kind, secs) in [("facade", &proj.facades), ("section", &proj.sections)] {
+        for sec in secs.iter().filter(|s| should(&s.name)) {
+            let (w_min, w_max) = vertical_bounds(sec, kind).map_err(click_err)?;
+            let cut = (kind == "section").then(|| sec.cut_point_size.as_ref().map(|v| pint(v).map(|x| x.max(0) as usize)).transpose()).transpose()?;
+            let cut = if kind == "section" { Some(cut.flatten().unwrap_or(1)) } else { None };
+            jobs_list.push(Job {
+                kind: if kind == "facade" { "facade" } else { "section" },
+                name: sec.name.clone(),
+                cell: or_value(&sec.cell_size, &Value::Float(proj.cell_size)),
+                layers: pint(&or_value(&sec.n_voxel_layers, &Value::Integer(proj.n_voxel_layers)))? as usize,
+                mode: py_str(&or_value(&sec.render_mode, &proj.render_mode)),
+                point_size: pint(&or_value(&sec.point_size, &Value::Integer(proj.point_size)))?.max(0) as usize,
+                clouds: sec.clouds.clone(),
+                cloud_point_sizes: sec.cloud_point_sizes.clone(),
+                file_stem: stem(kind, &sec.name),
+                vertical: Some((sec.clone(), w_min, w_max, cut)),
+                plan: None,
+            });
+        }
+    }
+    for plan in proj.plans.iter().filter(|p| should(&p.name)) {
+        jobs_list.push(Job {
+            kind: "plan",
+            name: plan.name.clone(),
+            cell: or_value(&plan.cell_size, &Value::Float(proj.cell_size)),
+            layers: pint(&or_value(&plan.n_voxel_layers, &Value::Integer(proj.n_voxel_layers)))? as usize,
+            mode: py_str(&or_value(&plan.render_mode, &proj.render_mode)),
+            point_size: pint(&or_value(&plan.point_size, &Value::Integer(proj.point_size)))?.max(0) as usize,
+            clouds: plan.clouds.clone(),
+            cloud_point_sizes: plan.cloud_point_sizes.clone(),
+            file_stem: stem("plan", &plan.name),
+            vertical: None,
+            plan: Some(plan.clone()),
+        });
+    }
+
+    // streaming decision: not ported -- refuse rather than risk an OOM
+    let avail = available_ram_gb();
+    let job_clouds = |j: &Job| -> Vec<CloudDef> {
+        match &j.clouds {
+            None => proj.clouds.clone(),
+            Some(n) => proj.clouds.iter().filter(|c| n.contains(&c.name)).cloned().collect(),
+        }
+    };
+    for j in &jobs_list {
+        let cds = job_clouds(j);
+        let counts: Option<Vec<u64>> = cds.iter().map(|c| cloud_point_count(&c.path)).collect();
+        let (Some(counts), Some(avail)) = (counts, avail) else { continue };
+        let n: u64 = counts.iter().sum();
+        let bpp = if j.mode == "surface" { 72.0 } else { 24.0 };
+        let est = n as f64 * BYTES_PER_POINT_ESTIMATE / 1024f64.powi(3) + n as f64 * bpp / 1024f64.powi(3);
+        if est > STREAM_RAM_FRACTION * avail {
+            return Err(click_err(format!(
+                "{}: {:.1} GB > {:.1} GB available RAM -- needs the streaming render, which the Rust CLI doesn't have yet; use `cloud2section run` for this project.",
+                j.name, est, avail
+            )));
+        }
+    }
+
+    // resident clouds
+    let resident_clouds: Vec<CloudDef> = if jobs_list.iter().any(|j| j.clouds.is_none()) {
+        proj.clouds.clone()
+    } else {
+        let wanted: Vec<&String> = jobs_list.iter().flat_map(|j| j.clouds.iter().flatten()).collect();
+        proj.clouds.iter().filter(|c| wanted.contains(&&c.name)).cloned().collect()
+    };
+    let res = if jobs_list.is_empty() {
+        Resident { xyz: vec![], rgb: None, source: vec![], name_to_idx: vec![] }
+    } else {
+        let r = load_all(&resident_clouds, &transform, &mut |l| println!("{l}")).map_err(click_err)?;
+        for (name, idx) in &r.name_to_idx {
+            println!("  {name}: {} points", commas(r.source.iter().filter(|s| *s == idx).count() as u64));
+        }
+        if resident_clouds.len() > 1 {
+            println!("  total: {} points{}", commas((r.xyz.len() / 3) as u64), if r.rgb.is_some() { "  (RGB)" } else { "  (no RGB)" });
+        }
+        r
+    };
+    println!();
+    let _ = jobs;
+    println!("Generating {} image(s) (sequential):", jobs_list.len());
+    let mut images: Vec<J> = Vec::new();
+    for j in &jobs_list {
+        println!("  ▸ rendering {} …", j.name);
+        match process(j, &res, &proj) {
+            Ok(m) => images.push(m),
+            Err(e) => eprintln!("    [WARNING] {}: {e}", j.name),
+        }
+    }
+    println!();
+
+    let meta_path = proj.output_dir.join("sections.json");
+    let macro_name = py_str(&proj.name).replace(' ', "_");
+    let macro_path = toml.parent().unwrap_or(Path::new("")).join(format!("{macro_name}.FCMacro"));
+    let n_fresh = images.len();
+    if filter.is_some() {
+        images = merge_images(images, &meta_path, &proj);
+        reconcile_numbered(&mut images, &proj);
+    }
+    cleanup_replaced(&meta_path, &images, &proj.output_dir);
+    let mut meta = Map::new();
+    meta.insert("project".into(), crate::project::to_json(&proj.name));
+    meta.insert("images".into(), J::Array(images));
+    if let Some(prev) = read_json(&meta_path).and_then(|m| m.get("layout").cloned()).filter(J::is_object) {
+        meta.insert("layout".into(), prev);
+    }
+    std::fs::write(&meta_path, dumps_indent2(&J::Object(meta.clone()))).map_err(|e| click_err(e.to_string()))?;
+    if !no_macro {
+        for w in generate_macro(&proj, &meta_path, &macro_path, res_dir)? {
+            eprintln!("  [WARNING] {w}");
+        }
+    }
+    let n = meta["images"].as_array().map(Vec::len).unwrap_or(0);
+    let od = proj.output_dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if filter.is_some() {
+        println!("✓  {n_fresh} image(s) re-rendered, {n} total in macro → {od}/");
+    } else {
+        println!("✓  {n} image(s) → {od}/");
+    }
+    if !no_macro {
+        let mn = macro_path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        println!("✓  FreeCAD macro → {mn}  (project root)");
+        println!();
+        println!("Next step in FreeCAD:");
+        println!("  Macro > Macros... > {mn} > Execute");
+    }
+    println!();
+    Ok(())
+}
