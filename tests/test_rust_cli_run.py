@@ -315,7 +315,16 @@ def test_run_streaming(tmp_path, chunk, tr):
     env = dict(os.environ, C2S_AVAILABLE_RAM_GB="0.001", C2S_STREAM_CHUNK_PTS=str(chunk))
     r = subprocess.run([str(BIN), "run", "p.toml", "--jobs", "0"], cwd=d, capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr
-    assert r.stdout == py[1]
+    # Rust renders all streaming elements over the same clouds together
+    # (one shared read per pass), so its "▸ rendering" / progress lines come
+    # in a different order; everything else matches line for line.
+    import re
+    drop = lambda out: [l for l in out.splitlines()  # noqa: E731
+                        if "▸ rendering" not in l and not re.search(r": streaming \d+%", l)]
+    assert drop(r.stdout) == drop(py[1])
+    names = re.findall(r"▸ rendering (.+?) …", py[1])
+    assert sorted(re.findall(r"▸ rendering (.+?) …", r.stdout)) == sorted(names)
+    assert ": streaming 100%" in r.stdout
     assert _warnings(r.stderr) == _warnings(py[2])
     rs_files = _snapshot(d)
     assert sorted(rs_files) == sorted(py_files)

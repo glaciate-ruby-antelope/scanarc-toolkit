@@ -618,7 +618,7 @@ pub trait Feed {
 
 /// Python dict with insertion order: bin -> count.
 #[derive(Default)]
-struct Hist {
+pub struct Hist {
     order: Vec<i64>,
     counts: std::collections::HashMap<i64, u64>,
 }
@@ -715,11 +715,29 @@ fn percentile_from_hist(h: &Hist, bin: f64, total: u64, pct: f64) -> f64 {
     (*keys.last().unwrap() + 1) as f64 * bin
 }
 
-struct Pass1 {
+/// Pass-1 statistics (exact sparse histograms + extents) of one job.
+pub struct Pass1 {
     uh: Hist,
     vh: Hist,
     ex: [f64; 4],
     total: u64,
+}
+
+impl Pass1 {
+    fn new() -> Self {
+        Pass1 { uh: Hist::default(), vh: Hist::default(), ex: [f64::NAN; 4], total: 0 }
+    }
+    fn add(&mut self, us: &[f64], vs: &[f64]) {
+        if us.is_empty() {
+            return;
+        }
+        self.uh.update(us, TRIM_BIN_M);
+        self.vh.update(vs, TRIM_BIN_M);
+        let mm = |x: &[f64]| x.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+        let ((a, b), (c, d)) = (mm(us), mm(vs));
+        self.ex = if self.total == 0 { [a, b, c, d] } else { [self.ex[0].min(a), self.ex[1].max(b), self.ex[2].min(c), self.ex[3].max(d)] };
+        self.total += us.len() as u64;
+    }
 }
 
 /// Plane coords of one unit (whole-unit BLAS order: 1-row = `single`).
@@ -749,45 +767,6 @@ fn slab_test(u: f64, v: f64, w: f64, w_min: f64, w_max: f64, regions: Option<&[R
         }
     }
     (w >= a && w <= b, a, b)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn stream_pass1(feed: &dyn Feed, o: &[f64; 3], u_hat: &[f64; 3], v_hat: &[f64; 3], n_hat: &[f64; 3], w_min: f64, w_max: f64, regions: Option<&[Region]>, progress: &mut dyn FnMut(usize, usize)) -> Result<Pass1, String> {
-    let n_units = feed.n_units();
-    let mut p = Pass1 { uh: Hist::default(), vh: Hist::default(), ex: [f64::NAN; 4], total: 0 };
-    let mut first = true;
-    feed.pass(false, &mut |i, _cid, pts, _rgb| {
-        progress(i, 2 * n_units);
-        let (u, v, w) = project_unit(pts, o, u_hat, v_hat, n_hat);
-        let mut us = Vec::new();
-        let mut vs = Vec::new();
-        for k in 0..u.len() {
-            if slab_test(u[k], v[k], w[k], w_min, w_max, regions).0 {
-                us.push(u[k]);
-                vs.push(v[k]);
-            }
-        }
-        if !us.is_empty() {
-            p.uh.update(&us, TRIM_BIN_M);
-            p.vh.update(&vs, TRIM_BIN_M);
-            let mm = |x: &[f64]| x.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
-            let ((a, b), (c, d)) = (mm(&us), mm(&vs));
-            if first {
-                p.ex = [a, b, c, d];
-                first = false;
-            } else {
-                p.ex = [p.ex[0].min(a), p.ex[1].max(b), p.ex[2].min(c), p.ex[3].max(d)];
-            }
-            p.total += us.len() as u64;
-        }
-        Ok(())
-    })?;
-    if p.total == 0 {
-        return Err(format!(
-            "No points found in slab (w_min={w_min:.3}, w_max={w_max:.3}). Check slab_depth and section placement."
-        ));
-    }
-    Ok(p)
 }
 
 fn grid_from_hist(p: &Pass1, cell: f64, clip: f64, padding: f64) -> Result<Grid, String> {
@@ -822,111 +801,146 @@ pub struct StreamRender {
     pub cut: Option<Vec<bool>>,
 }
 
-/// `generate_xray_streaming`.
-#[allow(clippy::too_many_arguments)]
-pub fn generate_xray_streaming(
-    feed: &dyn Feed,
-    o: &[f64; 3],
-    u_hat: &[f64; 3],
-    v_hat: &[f64; 3],
-    n_hat: &[f64; 3],
-    cell: f64,
-    w_min: f64,
-    w_max: f64,
-    n_layers: usize,
-    padding: f64,
-    regions: Option<&[Region]>,
-    cut_half_width: Option<f64>,
-    transparent: bool,
-    dark: bool,
-    progress: &mut dyn FnMut(usize, usize),
-) -> Result<StreamRender, String> {
-    let n_units = feed.n_units();
-    if n_units == 0 {
-        return Err("No cloud units to render.".into());
-    }
-    let p = stream_pass1(feed, o, u_hat, v_hat, n_hat, w_min, w_max, regions, progress)?;
-    let g = grid_from_hist(&p, cell, 0.001, padding)?;
-    drop(p);
-    let depth_range = w_max - w_min;
-    let acc = engine::Xray::new(g.n_cols, g.n_rows, n_layers, 0).map_err(|e| e.to_string())?;
-    let mut cut = cut_half_width.map(|_| vec![false; g.n_cols * g.n_rows]);
-    let use_regions = regions.is_some_and(|r| !r.is_empty());
-    feed.pass(false, &mut |i, _cid, pts, _rgb| {
-        progress(n_units + i, 2 * n_units);
-        let (u, v, w) = project_unit(pts, o, u_hat, v_hat, n_hat);
-        let (mut us, mut vs, mut ws, mut lo, mut hi) = (vec![], vec![], vec![], vec![], vec![]);
-        for k in 0..u.len() {
-            let (ok, a, b) = slab_test(u[k], v[k], w[k], w_min, w_max, regions);
-            if ok {
-                us.push(u[k] as f32);
-                vs.push(v[k] as f32);
-                ws.push(w[k] as f32);
-                if use_regions {
-                    lo.push(a as f32);
-                    hi.push(b as f32);
-                }
-            }
-        }
-        if let (Some(hit), Some(hw)) = (cut.as_mut(), cut_half_width) {
-            mark_cut(hit, &u, &v, &w, hw, &g);
-        }
-        if use_regions {
-            acc.add_chunk_ranges(&us, &vs, &ws, &lo, &hi, g.u_min, g.v_min, g.cell).map_err(|e| e.to_string())
-        } else {
-            acc.add_chunk(&us, &vs, if depth_range >= 1e-9 { Some(&ws) } else { None }, g.u_min, g.v_min, g.cell, w_min, depth_range)
-                .map_err(|e| e.to_string())
-        }
-    })?;
-    let mut acc = acc;
-    let a = acc.finish().map_err(|e| e.to_string())?;
-    let img = tonemap_xray(&a, g.n_rows, g.n_cols, transparent, dark);
-    progress(2 * n_units, 2 * n_units);
-    Ok(StreamRender { render: Render { img, grid: g }, cut })
+/// The plane + slab of a streaming job.
+#[derive(Clone)]
+pub struct Plane {
+    pub o: [f64; 3],
+    pub u: [f64; 3],
+    pub v: [f64; 3],
+    pub n: [f64; 3],
+    pub w_min: f64,
+    pub w_max: f64,
 }
 
-/// `generate_surface_streaming` (`unit_cloud_id` comes from the feed).
-#[allow(clippy::too_many_arguments)]
-pub fn generate_surface_streaming(
-    feed: &dyn Feed,
-    o: &[f64; 3],
-    u_hat: &[f64; 3],
-    v_hat: &[f64; 3],
-    n_hat: &[f64; 3],
-    cell: f64,
-    w_min: f64,
-    w_max: f64,
-    point_size: usize,
-    padding: f64,
-    auto_cell: bool,
-    overrides: &[(u16, usize)],
-    cut_half_width: Option<f64>,
-    transparent: bool,
-    dark: bool,
-    progress: &mut dyn FnMut(usize, usize),
-) -> Result<StreamRender, String> {
-    let n_units = feed.n_units();
-    if n_units == 0 {
-        return Err("No cloud units to render.".into());
+/// One streaming render as a state machine, so several jobs over the same
+/// clouds can share each read of the file (`run_stream_jobs`): pass 1 per
+/// unit, then `begin_pass2`, pass 2 per unit, `finish`. Every job sees the
+/// units in the same order as when it runs alone, so its output is the same.
+pub enum StreamJob {
+    Xray {
+        pl: Plane,
+        cell: f64,
+        n_layers: usize,
+        padding: f64,
+        regions: Option<Vec<Region>>,
+        cut_half_width: Option<f64>,
+        transparent: bool,
+        dark: bool,
+        p1: Pass1,
+        g: Option<Grid>,
+        acc: Option<engine::Xray>,
+        cut: Option<Vec<bool>>,
+    },
+    Surface {
+        pl: Plane,
+        cell: f64,
+        point_size: usize,
+        padding: f64,
+        auto_cell: bool,
+        overrides: Vec<(u16, usize)>,
+        cut_half_width: Option<f64>,
+        transparent: bool,
+        dark: bool,
+        p1: Pass1,
+        g: Option<Grid>,
+        pd: Vec<f32>,
+        pc: Vec<u8>,
+        cur: Option<(usize, engine::Depth)>,
+        seen: Vec<usize>,
+        cut: Option<Vec<bool>>,
+    },
+}
+
+impl StreamJob {
+    #[allow(clippy::too_many_arguments)]
+    pub fn xray(pl: Plane, cell: f64, n_layers: usize, padding: f64, regions: Option<Vec<Region>>, cut_half_width: Option<f64>, transparent: bool, dark: bool) -> Self {
+        let regions = regions.filter(|r| !r.is_empty());
+        StreamJob::Xray { pl, cell, n_layers, padding, regions, cut_half_width, transparent, dark, p1: Pass1::new(), g: None, acc: None, cut: None }
     }
-    let p = stream_pass1(feed, o, u_hat, v_hat, n_hat, w_min, w_max, None, progress)?;
-    let cell = if auto_cell {
-        let (n, du, dv) = (p.total, p.ex[1] - p.ex[0], p.ex[3] - p.ex[2]);
-        let area = du * dv;
-        if n < 2 || area <= 0.0 { cell } else { (2.0 * area / n as f64).sqrt().max(cell).min(0.10) }
-    } else {
-        cell
-    };
-    let g = grid_from_hist(&p, cell, 0.001, padding)?;
-    drop(p);
-    let grouped = point_size == 1 && !overrides.is_empty();
-    let n_pix = g.n_rows * g.n_cols;
-    let mut pd = vec![f32::NEG_INFINITY; n_pix];
-    let mut pc = vec![0u8; n_pix * 3];
-    let mut cur: Option<(usize, engine::Depth)> = None;
-    let mut seen: Vec<usize> = Vec::new();
-    let mut cut = cut_half_width.map(|_| vec![false; n_pix]);
-    let flush = |cur: &mut Option<(usize, engine::Depth)>, pd: &mut Vec<f32>, pc: &mut Vec<u8>| -> Result<(), String> {
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn surface(pl: Plane, cell: f64, point_size: usize, padding: f64, auto_cell: bool, overrides: Vec<(u16, usize)>, cut_half_width: Option<f64>, transparent: bool, dark: bool) -> Self {
+        StreamJob::Surface { pl, cell, point_size, padding, auto_cell, overrides, cut_half_width, transparent, dark, p1: Pass1::new(), g: None, pd: vec![], pc: vec![], cur: None, seen: vec![], cut: None }
+    }
+
+    fn plane(&self) -> &Plane {
+        match self { StreamJob::Xray { pl, .. } | StreamJob::Surface { pl, .. } => pl }
+    }
+
+    pub fn needs_colours(&self) -> bool {
+        matches!(self, StreamJob::Surface { .. })
+    }
+
+    pub fn pass1_unit(&mut self, pts: &[f64]) {
+        let pl = self.plane().clone();
+        let (u, v, w) = project_unit(pts, &pl.o, &pl.u, &pl.v, &pl.n);
+        let (regions, p1) = match self {
+            StreamJob::Xray { regions, p1, .. } => (regions.as_deref(), p1),
+            StreamJob::Surface { p1, .. } => (None, p1),
+        };
+        let (mut us, mut vs) = (Vec::new(), Vec::new());
+        for k in 0..u.len() {
+            if slab_test(u[k], v[k], w[k], pl.w_min, pl.w_max, regions).0 {
+                us.push(u[k]);
+                vs.push(v[k]);
+            }
+        }
+        p1.add(&us, &vs);
+    }
+
+    fn no_points(pl: &Plane) -> String {
+        format!("No points found in slab (w_min={:.3}, w_max={:.3}). Check slab_depth and section placement.", pl.w_min, pl.w_max)
+    }
+
+    /// Grid from pass 1 (+ surface auto cell); allocates pass-2 state.
+    pub fn begin_pass2(&mut self) -> Result<(), String> {
+        match self {
+            StreamJob::Xray { pl, cell, n_layers, padding, cut_half_width, p1, g, acc, cut, .. } => {
+                if p1.total == 0 {
+                    return Err(Self::no_points(pl));
+                }
+                let gg = grid_from_hist(p1, *cell, 0.001, *padding)?;
+                *p1 = Pass1::new();
+                *acc = Some(engine::Xray::new(gg.n_cols, gg.n_rows, *n_layers, 0).map_err(|e| e.to_string())?);
+                *cut = cut_half_width.map(|_| vec![false; gg.n_cols * gg.n_rows]);
+                *g = Some(gg);
+            }
+            StreamJob::Surface { pl, cell, padding, auto_cell, cut_half_width, p1, g, pd, pc, cut, .. } => {
+                if p1.total == 0 {
+                    return Err(Self::no_points(pl));
+                }
+                let c = if *auto_cell {
+                    let (n, du, dv) = (p1.total, p1.ex[1] - p1.ex[0], p1.ex[3] - p1.ex[2]);
+                    let area = du * dv;
+                    if n < 2 || area <= 0.0 { *cell } else { (2.0 * area / n as f64).sqrt().max(*cell).min(0.10) }
+                } else {
+                    *cell
+                };
+                let gg = grid_from_hist(p1, c, 0.001, *padding)?;
+                *p1 = Pass1::new();
+                let n_pix = gg.n_rows * gg.n_cols;
+                *pd = vec![f32::NEG_INFINITY; n_pix];
+                *pc = vec![0u8; n_pix * 3];
+                *cut = cut_half_width.map(|_| vec![false; n_pix]);
+                *g = Some(gg);
+            }
+        }
+        Ok(())
+    }
+
+    /// Bytes pass 2 will hold for this job (decides how many share a read).
+    pub fn pass2_bytes(&self) -> u64 {
+        let g = match self { StreamJob::Xray { g, .. } | StreamJob::Surface { g, .. } => g.as_ref() };
+        let Some(g) = g else { return 0 };
+        let n_pix = (g.n_rows * g.n_cols) as u64;
+        match self {
+            StreamJob::Xray { n_layers, .. } => n_pix * (n_layers.div_ceil(64) as u64 * 8 + 4 + 2),
+            StreamJob::Surface { .. } => n_pix * (7 + 16 + 7 + 4),
+        }
+    }
+
+    fn surface_flush(cur: &mut Option<(usize, engine::Depth)>, pd: &mut [f32], pc: &mut [u8], g: &Grid, point_size: usize, overrides: &[(u16, usize)]) -> Result<(), String> {
+        let grouped = point_size == 1 && !overrides.is_empty();
         if let Some((gid, mut acc)) = cur.take() {
             let (d, c) = acc.finish().map_err(|e| e.to_string())?;
             let size = if grouped {
@@ -936,7 +950,7 @@ pub fn generate_surface_streaming(
             } else {
                 point_size
             };
-            let (d, c) = dilate(d, c, &g, size, 0)?;
+            let (d, c) = dilate(d, c, g, size, 0)?;
             for k in 0..d.len() {
                 if d[k] > pd[k] {
                     pd[k] = d[k];
@@ -945,40 +959,170 @@ pub fn generate_surface_streaming(
             }
         }
         Ok(())
-    };
-    feed.pass(true, &mut |i, cid, pts, rgb| {
-        progress(n_units + i, 2 * n_units);
-        let gid = if grouped { cid } else { 0 };
-        if cur.as_ref().map(|c| c.0) != Some(gid) {
-            flush(&mut cur, &mut pd, &mut pc)?;
-            if seen.contains(&gid) {
-                return Err(format!("generate_surface_streaming requires unit_cloud_id grouped contiguously per cloud (see cli._stream_units_by_cloud) -- a non-contiguous group id {gid} reappeared after being flushed"));
-            }
-            seen.push(gid);
-            cur = Some((gid, engine::Depth::new(g.n_cols, g.n_rows, 0).map_err(|e| e.to_string())?));
-        }
-        let (u, v, w) = project_unit(pts, o, u_hat, v_hat, n_hat);
-        if let (Some(hit), Some(hw)) = (cut.as_mut(), cut_half_width) {
-            mark_cut(hit, &u, &v, &w, hw, &g);
-        }
-        let (mut us, mut vs, mut ws, mut cs) = (vec![], vec![], vec![], rgb.map(|_| Vec::new()));
-        for k in 0..u.len() {
-            if w[k] >= w_min && w[k] <= w_max {
-                us.push(u[k] as f32);
-                vs.push(v[k] as f32);
-                ws.push(w[k] as f32);
-                if let (Some(dst), Some(src)) = (cs.as_mut(), rgb) {
-                    dst.extend_from_slice(&src[k * 3..k * 3 + 3]);
+    }
+
+    pub fn pass2_unit(&mut self, cid: usize, pts: &[f64], rgb: Option<&[u8]>) -> Result<(), String> {
+        match self {
+            StreamJob::Xray { pl, regions, cut_half_width, g, acc, cut, .. } => {
+                let g = g.as_ref().unwrap();
+                let (u, v, w) = project_unit(pts, &pl.o, &pl.u, &pl.v, &pl.n);
+                let use_regions = regions.is_some();
+                let (mut us, mut vs, mut ws, mut lo, mut hi) = (vec![], vec![], vec![], vec![], vec![]);
+                for k in 0..u.len() {
+                    let (ok, a, b) = slab_test(u[k], v[k], w[k], pl.w_min, pl.w_max, regions.as_deref());
+                    if ok {
+                        us.push(u[k] as f32);
+                        vs.push(v[k] as f32);
+                        ws.push(w[k] as f32);
+                        if use_regions {
+                            lo.push(a as f32);
+                            hi.push(b as f32);
+                        }
+                    }
+                }
+                if let (Some(hit), Some(hw)) = (cut.as_mut(), *cut_half_width) {
+                    mark_cut(hit, &u, &v, &w, hw, g);
+                }
+                let acc = acc.as_ref().unwrap();
+                let depth_range = pl.w_max - pl.w_min;
+                if use_regions {
+                    acc.add_chunk_ranges(&us, &vs, &ws, &lo, &hi, g.u_min, g.v_min, g.cell).map_err(|e| e.to_string())
+                } else {
+                    acc.add_chunk(&us, &vs, if depth_range >= 1e-9 { Some(&ws) } else { None }, g.u_min, g.v_min, g.cell, pl.w_min, depth_range)
+                        .map_err(|e| e.to_string())
                 }
             }
+            StreamJob::Surface { pl, point_size, overrides, cut_half_width, g, pd, pc, cur, seen, cut, .. } => {
+                let g = g.as_ref().unwrap();
+                let grouped = *point_size == 1 && !overrides.is_empty();
+                let gid = if grouped { cid } else { 0 };
+                if cur.as_ref().map(|c| c.0) != Some(gid) {
+                    Self::surface_flush(cur, pd, pc, g, *point_size, overrides)?;
+                    if seen.contains(&gid) {
+                        return Err(format!("generate_surface_streaming requires unit_cloud_id grouped contiguously per cloud (see cli._stream_units_by_cloud) -- a non-contiguous group id {gid} reappeared after being flushed"));
+                    }
+                    seen.push(gid);
+                    *cur = Some((gid, engine::Depth::new(g.n_cols, g.n_rows, 0).map_err(|e| e.to_string())?));
+                }
+                let (u, v, w) = project_unit(pts, &pl.o, &pl.u, &pl.v, &pl.n);
+                if let (Some(hit), Some(hw)) = (cut.as_mut(), *cut_half_width) {
+                    mark_cut(hit, &u, &v, &w, hw, g);
+                }
+                let (mut us, mut vs, mut ws, mut cs) = (vec![], vec![], vec![], rgb.map(|_| Vec::new()));
+                for k in 0..u.len() {
+                    if w[k] >= pl.w_min && w[k] <= pl.w_max {
+                        us.push(u[k] as f32);
+                        vs.push(v[k] as f32);
+                        ws.push(w[k] as f32);
+                        if let (Some(dst), Some(src)) = (cs.as_mut(), rgb) {
+                            dst.extend_from_slice(&src[k * 3..k * 3 + 3]);
+                        }
+                    }
+                }
+                if !us.is_empty() {
+                    cur.as_mut().unwrap().1.add_chunk(&us, &vs, &ws, cs.as_deref(), g.u_min, g.v_min, g.cell).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }
         }
-        if !us.is_empty() {
-            cur.as_mut().unwrap().1.add_chunk(&us, &vs, &ws, cs.as_deref(), g.u_min, g.v_min, g.cell).map_err(|e| e.to_string())?;
+    }
+
+    pub fn finish(self) -> Result<StreamRender, String> {
+        match self {
+            StreamJob::Xray { transparent, dark, g, acc, cut, .. } => {
+                let g = g.unwrap();
+                let a = acc.unwrap().finish().map_err(|e| e.to_string())?;
+                let img = tonemap_xray(&a, g.n_rows, g.n_cols, transparent, dark);
+                Ok(StreamRender { render: Render { img, grid: g }, cut })
+            }
+            StreamJob::Surface { point_size, overrides, transparent, dark, g, mut pd, mut pc, mut cur, cut, .. } => {
+                let g = g.unwrap();
+                Self::surface_flush(&mut cur, &mut pd, &mut pc, &g, point_size, &overrides)?;
+                let img = compose_surface(&pd, &pc, g.n_rows, g.n_cols, transparent, dark);
+                Ok(StreamRender { render: Render { img, grid: g }, cut })
+            }
+        }
+    }
+}
+
+/// Run several streaming jobs over the SAME feed: pass 1 for all of them in
+/// one read, then pass 2 in batches whose combined pass-2 memory fits
+/// `budget` bytes (each batch = one more read). Results in job order;
+/// `progress(done, total)` covers the whole group.
+pub fn run_stream_jobs(feed: &dyn Feed, jobs: Vec<StreamJob>, budget: u64, progress: &mut dyn FnMut(usize, usize)) -> Vec<Result<StreamRender, String>> {
+    let n_units = feed.n_units();
+    let mut out: Vec<Option<Result<StreamRender, String>>> = (0..jobs.len()).map(|_| None).collect();
+    if n_units == 0 {
+        return jobs.iter().map(|_| Err("No cloud units to render.".to_string())).collect();
+    }
+    let mut jobs: Vec<Option<StreamJob>> = jobs.into_iter().map(Some).collect();
+    // estimated read count for the progress bar: pass 1 + (guess) one pass 2
+    let mut total = 2 * n_units;
+    let mut done = 0usize;
+    let r = feed.pass(false, &mut |_i, _cid, pts, _rgb| {
+        progress(done, total);
+        done += 1;
+        for j in jobs.iter_mut().flatten() {
+            j.pass1_unit(pts);
         }
         Ok(())
-    })?;
-    flush(&mut cur, &mut pd, &mut pc)?;
-    let img = compose_surface(&pd, &pc, g.n_rows, g.n_cols, transparent, dark);
-    progress(2 * n_units, 2 * n_units);
-    Ok(StreamRender { render: Render { img, grid: g }, cut })
+    });
+    if let Err(e) = r {
+        return jobs.iter().map(|_| Err(e.clone())).collect();
+    }
+    for (k, slot) in jobs.iter_mut().enumerate() {
+        if let Some(j) = slot.as_mut() {
+            if let Err(e) = j.begin_pass2() {
+                out[k] = Some(Err(e));
+                *slot = None;
+            }
+        }
+    }
+    // batches, in job order
+    let mut batches: Vec<Vec<usize>> = Vec::new();
+    let mut cur: Vec<usize> = Vec::new();
+    let mut used = 0u64;
+    for (k, j) in jobs.iter().enumerate() {
+        let Some(j) = j else { continue };
+        let b = j.pass2_bytes();
+        if !cur.is_empty() && used + b > budget {
+            batches.push(std::mem::take(&mut cur));
+            used = 0;
+        }
+        cur.push(k);
+        used += b;
+    }
+    if !cur.is_empty() {
+        batches.push(cur);
+    }
+    total = n_units * (1 + batches.len().max(1));
+    for batch in batches {
+        let colours = batch.iter().any(|&k| jobs[k].as_ref().is_some_and(|j| j.needs_colours()));
+        let mut failed: Vec<(usize, String)> = Vec::new();
+        let r = feed.pass(colours, &mut |_i, cid, pts, rgb| {
+            progress(done, total);
+            done += 1;
+            for &k in &batch {
+                if failed.iter().any(|(f, _)| *f == k) {
+                    continue;
+                }
+                if let Some(j) = jobs[k].as_mut() {
+                    if let Err(e) = j.pass2_unit(cid, pts, rgb) {
+                        failed.push((k, e));
+                    }
+                }
+            }
+            Ok(())
+        });
+        for &k in &batch {
+            let j = jobs[k].take().unwrap();
+            out[k] = Some(match (&r, failed.iter().find(|(f, _)| *f == k)) {
+                (Err(e), _) => Err(e.clone()),
+                (_, Some((_, e))) => Err(e.clone()),
+                _ => j.finish(),
+            });
+        }
+    }
+    progress(total, total);
+    out.into_iter().map(|o| o.unwrap_or_else(|| Err("not rendered".into()))).collect()
 }

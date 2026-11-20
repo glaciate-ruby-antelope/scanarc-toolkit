@@ -123,10 +123,58 @@ pub fn rotation_matrix(q: &[f64]) -> [[f64; 3]; 3] {
 /// libE57's conversion of a stored value into pye57's numpy buffer dtype:
 /// floats are truncated (`static_cast`), scaled integers are
 /// `raw * scale + offset` and then rounded; out of range is an error.
+#[allow(dead_code)]
 fn rv_f64(v: &e57::RecordValue, dt: &e57::RecordDataType) -> Result<f64, String> {
     v.to_f64(dt).map_err(|e| e.to_string())
 }
 
+/// One field's conversion, resolved once per scan (the per-record hot path
+/// then only matches the value).
+#[derive(Clone, Copy)]
+enum Conv {
+    Plain,
+    Scaled(f64, f64),
+}
+
+fn conv_of(dt: &e57::RecordDataType) -> Conv {
+    match dt {
+        e57::RecordDataType::ScaledInteger { scale, offset, .. } => Conv::Scaled(*scale, *offset),
+        _ => Conv::Plain,
+    }
+}
+
+/// `rv_f64` without the per-call data-type lookup.
+#[inline(always)]
+fn fast_f64(v: &e57::RecordValue, c: Conv) -> f64 {
+    match (v, c) {
+        (e57::RecordValue::Double(d), _) => *d,
+        (e57::RecordValue::Single(s), _) => *s as f64,
+        (e57::RecordValue::ScaledInteger(i), Conv::Scaled(sc, off)) => *i as f64 * sc + off,
+        (e57::RecordValue::ScaledInteger(i), Conv::Plain) => *i as f64,
+        (e57::RecordValue::Integer(i), _) => *i as f64,
+    }
+}
+
+/// `to_int_dtype` without the per-call data-type lookup.
+#[inline(always)]
+fn fast_int(v: &e57::RecordValue, c: Conv, lo: f64, hi: f64) -> Result<i64, String> {
+    let x = match v {
+        e57::RecordValue::Integer(i) => {
+            if *i >= lo as i64 && *i <= hi as i64 {
+                return Ok(*i);
+            }
+            *i as f64
+        }
+        e57::RecordValue::ScaledInteger(_) => (fast_f64(v, c) + 0.5).floor(),
+        _ => fast_f64(v, c).trunc(),
+    };
+    if !(x >= lo && x <= hi) {
+        return Err(format!("E57 value {x} not representable in buffer"));
+    }
+    Ok(x as i64)
+}
+
+#[allow(dead_code)]
 fn to_int_dtype(v: &e57::RecordValue, dt: &e57::RecordDataType, lo: f64, hi: f64) -> Result<i64, String> {
     let x = match v {
         e57::RecordValue::Integer(i) => *i as f64,
@@ -180,6 +228,7 @@ pub fn e57_scan_chunks(
         };
         let rot = poses.get(si).and_then(Option::as_ref).map(|p| (rotation_matrix(&p.q), [p.t[0], p.t[1], p.t[2]]));
         let proto = pc.prototype.clone();
+        let cv: Vec<Conv> = proto.iter().map(|r| conv_of(&r.data_type)).collect();
         let cap = chunk_pts.min(pc.records as usize);
         let mut it = reader.pointcloud_raw(pc).map_err(|e| e.to_string())?;
         loop {
@@ -197,20 +246,20 @@ pub fn e57_scan_chunks(
                     Some(ci) => {
                         let mut c = [0f32; 3];
                         for k in 0..3 {
-                            c[k] = to_int_dtype(&p[ci[k]], &proto[ci[k]].data_type, 0.0, 255.0)? as f32;
+                            c[k] = fast_int(&p[ci[k]], cv[ci[k]], 0.0, 255.0)? as f32;
                         }
                         Some(c)
                     }
                     None => None,
                 };
                 if let Some(vi) = valid_i {
-                    if to_int_dtype(&p[vi], &proto[vi].data_type, -128.0, 127.0)? != 0 {
+                    if fast_int(&p[vi], cv[vi], -128.0, 127.0)? != 0 {
                         continue;
                     }
                 }
-                let a = rv_f64(&p[coords[0]], &proto[coords[0]].data_type)?;
-                let b = rv_f64(&p[coords[1]], &proto[coords[1]].data_type)?;
-                let e = rv_f64(&p[coords[2]], &proto[coords[2]].data_type)?;
+                let a = fast_f64(&p[coords[0]], cv[coords[0]]);
+                let b = fast_f64(&p[coords[1]], cv[coords[1]]);
+                let e = fast_f64(&p[coords[2]], cv[coords[2]]);
                 let v = if spherical {
                     let rcp = a * e.cos();
                     [rcp * b.cos(), rcp * b.sin(), a * e.sin()]

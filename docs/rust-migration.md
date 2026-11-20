@@ -200,8 +200,17 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       pixels, per-cloud groups dilated once, `NAME: streaming NN%` lines.
       `test_run_streaming` forces it on both sides (Python: monkeypatched
       RAM / chunk size in a wrapper; Rust: `C2S_AVAILABLE_RAM_GB`,
-      `C2S_STREAM_CHUNK_PTS`), incl. 300k-record chunks: identical files
-      and console output.
+      `C2S_STREAM_CHUNK_PTS`), incl. 300k-record chunks: identical files.
+      **Improvement over Python**: streaming elements over the same clouds
+      share each read (`render::run_stream_jobs`: pass 1 for all at once,
+      pass 2 in batches fitting half the free RAM, >= 256 MB) -- Python
+      decodes the file twice PER element (a 10-element project on a 28 GB
+      scan = 20 full reads; Rust ~2-3). Same per-element arithmetic, same
+      images; only the order of "▸ rendering" / progress lines differs.
+      TestProject bench (4 streamed elements): rust 1.9 s / 266 MB vs
+      python 2.55 s / 388 MB (was 3.2 s before sharing). The E57 decode
+      itself is ~1.4x slower than pye57 (e57 crate's per-value queues);
+      per-record conversion was trimmed (358 -> 331 ms on 2.1M pts).
 - Parallel worker processes deliberately NOT ported: every Rust job
   already uses all cores; outputs are identical. Only console difference:
   Python's `--jobs 0` prints "with N parallel job(s)" and skips the
@@ -338,3 +347,4 @@ Re-run that after every change under `rust/`. Check it's active:
   stage 2: DXF (waiting on the user's equivalence-bar answer), IFC (last),
   packaging. Stage 3 (GUI) not started.
   init template fixed (v0.68.1, user OK). DXF export ported (same content).
+  Streaming jobs share reads (faster than Python); E57 decode trimmed.

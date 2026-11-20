@@ -399,57 +399,125 @@ fn png_path(out_dir: &Path, stem: &str) -> PathBuf {
     out_dir.join(format!("{stem}.png"))
 }
 
-fn process(job: &Job, res: &Resident, proj: &Project, transform: &Transform) -> Result<J, String> {
-    let stream = job.stream.as_ref().map(|c| (E57Feed::new(c, *transform), c));
-    let empty = Resident { xyz: vec![], rgb: None, source: vec![], name_to_idx: vec![] };
-    let (pts, col, src) = if stream.is_some() { subset(&empty, &None)? } else { subset(res, &job.clouds)? };
+fn plan_regions(plan: &PlanDef) -> Result<Vec<Region>, String> {
+    plan.regions
+        .iter()
+        .map(|r| {
+            let c = |i: usize, k: usize| r.points[i].as_array().and_then(|a| a.get(k)).map(py_float).unwrap_or(Ok(0.0));
+            Ok((c(0, 0)?, c(0, 1)?, c(1, 0)?, c(1, 1)?, r.angle_deg, r.z_bottom, r.z_top))
+        })
+        .collect()
+}
+
+const PLAN_AXES: ([f64; 3], [f64; 3], [f64; 3], [f64; 3]) = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+
+/// The job's plane: (origin, u, v, n, w_min, w_max).
+fn job_plane(job: &Job) -> Result<render::Plane, String> {
+    if let Some((sec, (w_min, _), (w_max, _), _)) = &job.vertical {
+        let (o, u, v, n) = vertical_plane(sec.points[0], sec.points[1])?;
+        Ok(render::Plane { o, u, v, n, w_min: *w_min, w_max: *w_max })
+    } else {
+        let plan = job.plan.as_ref().unwrap();
+        let (o, u, v, n) = PLAN_AXES;
+        Ok(render::Plane { o, u, v, n, w_min: plan.z_bottom, w_max: plan.z_top })
+    }
+}
+
+/// Resident (in-memory) render of one job: (image, grid, effective mode).
+fn render_resident(job: &Job, res: &Resident, proj: &Project) -> Result<(crate::cadimage::Img, render::Grid, String), String> {
+    let (pts, col, src) = subset(res, &job.clouds)?;
     let mut mode = job.mode.clone();
     let requested = py_float(&job.cell)?;
     let ov = overrides(&job.cloud_point_sizes, res);
-    let (tr, dk, pad) = (proj.transparent_background, proj.dark_background, proj.padding);
-    let ps = job.point_size;
-    let out_dir = &proj.output_dir;
-    let stem = job.file_stem.clone().unwrap_or_else(|| job.name.clone());
-    if let Some((sec, (w_min, w_min_j), (w_max, w_max_j), cut)) = &job.vertical {
-        let (o, u, v, n) = vertical_plane(sec.points[0], sec.points[1])?;
-        let no_rgb = match &stream {
-            Some((_, c)) => !c.iter().any(|cd| e57_has_rgb(&cd.path)),
-            None => col.is_none(),
-        };
-        if mode == "surface" && no_rgb {
+    let (tr, dk, pad, ps) = (proj.transparent_background, proj.dark_background, proj.padding, job.point_size);
+    let pl = job_plane(job)?;
+    let (o, u, v, n) = (pl.o, pl.u, pl.v, pl.n);
+    if let Some((_, _, _, cut)) = &job.vertical {
+        if mode == "surface" && col.is_none() {
             println!("    {}: no RGB data — using xray", job.name);
             mode = "xray".into();
         }
-        let Render { mut img, grid } = if let Some((feed, cds)) = &stream {
-            let cut_hw = cut.filter(|c| *c > 0).map(|_| 0.05);
-            let mut prog = progress_echo(&job.name);
-            let r = if mode == "surface" {
-                let local: Vec<(u16, usize)> = if ps == 1 {
-                    job.cloud_point_sizes.iter().flatten().filter_map(|(nm, v)| cds.iter().position(|c| &c.name == nm).map(|i| (i as u16, *v as usize))).collect()
-                } else {
-                    vec![]
-                };
-                render::generate_surface_streaming(feed, &o, &u, &v, &n, requested, *w_min, *w_max, ps, pad, true, &local, cut_hw, tr, dk, &mut prog)?
-            } else {
-                render::generate_xray_streaming(feed, &o, &u, &v, &n, requested, *w_min, *w_max, job.layers, pad, None, cut_hw, tr, dk, &mut prog)?
-            };
-            let mut rr = r.render;
-            if let (Some(hit), Some(cps)) = (r.cut.as_ref(), cut.filter(|c| *c > 0)) {
-                render::paint_cut_pixels(&mut rr.img, hit, cps, dk);
-            }
-            rr
-        } else if mode == "surface" {
-            render::generate_surface(&pts, col.as_deref(), &o, &u, &v, &n, requested, *w_min, *w_max, ps, pad, 0.001, true, Some(&src), &ov, tr, dk, 0)?
+        let Render { mut img, grid } = if mode == "surface" {
+            render::generate_surface(&pts, col.as_deref(), &o, &u, &v, &n, requested, pl.w_min, pl.w_max, ps, pad, 0.001, true, Some(&src), &ov, tr, dk, 0)?
         } else {
-            render::generate_xray(&pts, &o, &u, &v, &n, requested, *w_min, *w_max, job.layers, pad, 0.001, None, tr, dk, 0)?
+            render::generate_xray(&pts, &o, &u, &v, &n, requested, pl.w_min, pl.w_max, job.layers, pad, 0.001, None, tr, dk, 0)?
         };
-        if let Some(cps) = cut.filter(|c| *c > 0).filter(|_| stream.is_none()) {
+        if let Some(cps) = cut.filter(|c| *c > 0) {
             render::overlay_section_cut(&mut img, &pts, &o, &u, &v, &n, grid.u_min, grid.v_min, grid.cell, 0.05, cps, dk);
         }
-        let png = png_path(out_dir, &stem);
-        write_png(&png, &img, None)?;
-        let (wm, hm) = (grid.u_max - grid.u_min, grid.v_max - grid.v_min);
-        warn_if_coarsened(&job.name, requested, grid.cell, wm, hm);
+        return Ok((img, grid, mode));
+    }
+    let plan = job.plan.as_ref().unwrap();
+    let regions = plan_regions(plan)?;
+    let Render { img, grid } = if mode == "surface" {
+        if !plan.regions.is_empty() {
+            eprintln!("    [WARNING] {}: regions are only supported for xray plans, ignored for this surface-mode render", plan.name);
+        }
+        render::generate_surface(&pts, col.as_deref(), &o, &u, &v, &n, requested, pl.w_min, pl.w_max, ps, pad, 0.001, true, Some(&src), &ov, tr, dk, 0)?
+    } else if !regions.is_empty() {
+        render::generate_xray_plan_regions(&pts, plan.z_bottom, plan.z_top, &regions, requested, job.layers, pad, 0.001, tr, dk, 0)?
+    } else {
+        render::generate_xray(&pts, &o, &u, &v, &n, requested, pl.w_min, pl.w_max, job.layers, pad, 0.001, None, tr, dk, 0)?
+    };
+    Ok((img, grid, mode))
+}
+
+/// A streaming job's state machine (+ its effective mode), printing the
+/// same per-job notes as Python's streaming branches.
+fn prepare_stream(job: &Job, cds: &[CloudDef], proj: &Project) -> Result<(render::StreamJob, String), String> {
+    let mut mode = job.mode.clone();
+    let requested = py_float(&job.cell)?;
+    let (tr, dk, pad, ps) = (proj.transparent_background, proj.dark_background, proj.padding, job.point_size);
+    let pl = job_plane(job)?;
+    let has_rgb = || cds.iter().any(|cd| e57_has_rgb(&cd.path));
+    let cut_hw = match &job.vertical {
+        Some((_, _, _, cut)) => cut.filter(|c| *c > 0).map(|_| 0.05),
+        None => None,
+    };
+    if job.vertical.is_some() {
+        if mode == "surface" && !has_rgb() {
+            println!("    {}: no RGB data — using xray", job.name);
+            mode = "xray".into();
+        }
+    } else if mode == "surface" {
+        let plan = job.plan.as_ref().unwrap();
+        if !plan.regions.is_empty() {
+            eprintln!("    [WARNING] {}: regions are only supported for xray plans, ignored for this surface-mode render", plan.name);
+        }
+        if !has_rgb() {
+            println!("    {}: no RGB data — using xray", plan.name);
+            mode = "xray".into();
+        }
+    }
+    let sj = if mode == "surface" {
+        let local: Vec<(u16, usize)> = if ps == 1 {
+            job.cloud_point_sizes.iter().flatten().filter_map(|(nm, v)| cds.iter().position(|c| &c.name == nm).map(|i| (i as u16, *v as usize))).collect()
+        } else {
+            vec![]
+        };
+        render::StreamJob::surface(pl, requested, ps, pad, true, local, cut_hw, tr, dk)
+    } else {
+        let regions = match &job.plan {
+            Some(plan) => Some(plan_regions(plan)?),
+            None => None,
+        };
+        render::StreamJob::xray(pl, requested, job.layers, pad, regions, cut_hw, tr, dk)
+    };
+    Ok((sj, mode))
+}
+
+/// Save the PNG, print the summary line, build the sections.json entry.
+fn emit(job: &Job, img: &crate::cadimage::Img, grid: &render::Grid, mode: &str, proj: &Project) -> Result<J, String> {
+    let requested = py_float(&job.cell)?;
+    let stem = job.file_stem.clone().unwrap_or_else(|| job.name.clone());
+    let png = png_path(&proj.output_dir, &stem);
+    write_png(&png, img, None)?;
+    let (wm, hm) = (grid.u_max - grid.u_min, grid.v_max - grid.v_min);
+    warn_if_coarsened(&job.name, requested, grid.cell, wm, hm);
+    let f = crate::project::float_json;
+    let mut m = Map::new();
+    if let Some((sec, (w_min, w_min_j), (w_max, w_max_j), _)) = &job.vertical {
+        let (o, u, _, _) = vertical_plane(sec.points[0], sec.points[1])?;
         let cx = o[0] + (grid.u_min + wm / 2.0) * u[0];
         let cy = o[1] + (grid.u_min + wm / 2.0) * u[1];
         let cz = grid.v_min + hm / 2.0;
@@ -460,8 +528,6 @@ fn process(job: &Job, res: &Resident, proj: &Project, transform: &Transform) -> 
             "    {}: {}×{} px  |  {} × {} m  |  α={}°  |  w=[-{wb}…+{wf}] m  |  {mode} @ {} mm/px",
             job.name, img.w, img.h, py_fixed(wm, 3), py_fixed(hm, 3), py_fixed(alpha, 1), py_fixed(grid.cell * 1000.0, 1)
         );
-        let f = crate::project::float_json;
-        let mut m = Map::new();
         m.insert("type".into(), json!(job.kind));
         m.insert("name".into(), json!(job.name));
         m.insert("filepath".into(), json!(crate::project::py_resolve(&png).to_string_lossy()));
@@ -482,58 +548,11 @@ fn process(job: &Job, res: &Resident, proj: &Project, transform: &Transform) -> 
         return Ok(J::Object(m));
     }
     let plan = job.plan.as_ref().unwrap();
-    let (o, x, y, z) = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
-    let regions: Vec<Region> = plan
-        .regions
-        .iter()
-        .map(|r| {
-            let c = |i: usize, k: usize| r.points[i].as_array().and_then(|a| a.get(k)).map(py_float).unwrap_or(Ok(0.0));
-            Ok((c(0, 0)?, c(0, 1)?, c(1, 0)?, c(1, 1)?, r.angle_deg, r.z_bottom, r.z_top))
-        })
-        .collect::<Result<_, String>>()?;
-    let Render { img, grid } = if let Some((feed, cds)) = &stream {
-        if mode == "surface" {
-            if !plan.regions.is_empty() {
-                eprintln!("    [WARNING] {}: regions are only supported for xray plans, ignored for this surface-mode render", plan.name);
-            }
-            if !cds.iter().any(|cd| e57_has_rgb(&cd.path)) {
-                println!("    {}: no RGB data — using xray", plan.name);
-                mode = "xray".into();
-            }
-        }
-        let mut prog = progress_echo(&plan.name);
-        if mode == "surface" {
-            let local: Vec<(u16, usize)> = if ps == 1 {
-                plan.cloud_point_sizes.iter().flatten().filter_map(|(nm, v)| cds.iter().position(|c| &c.name == nm).map(|i| (i as u16, *v as usize))).collect()
-            } else {
-                vec![]
-            };
-            render::generate_surface_streaming(feed, &o, &x, &y, &z, requested, plan.z_bottom, plan.z_top, ps, pad, true, &local, None, tr, dk, &mut prog)?.render
-        } else {
-            let rg = if regions.is_empty() { None } else { Some(&regions[..]) };
-            render::generate_xray_streaming(feed, &o, &x, &y, &z, requested, plan.z_bottom, plan.z_top, job.layers, pad, rg, None, tr, dk, &mut prog)?.render
-        }
-    } else if mode == "surface" {
-        if !plan.regions.is_empty() {
-            eprintln!("    [WARNING] {}: regions are only supported for xray plans, ignored for this surface-mode render", plan.name);
-        }
-        render::generate_surface(&pts, col.as_deref(), &o, &x, &y, &z, requested, plan.z_bottom, plan.z_top, ps, pad, 0.001, true, Some(&src), &ov, tr, dk, 0)?
-    } else if !plan.regions.is_empty() {
-        render::generate_xray_plan_regions(&pts, plan.z_bottom, plan.z_top, &regions, requested, job.layers, pad, 0.001, tr, dk, 0)?
-    } else {
-        render::generate_xray(&pts, &o, &x, &y, &z, requested, plan.z_bottom, plan.z_top, job.layers, pad, 0.001, None, tr, dk, 0)?
-    };
-    let png = png_path(out_dir, &stem);
-    write_png(&png, &img, None)?;
-    let (wm, hm) = (grid.u_max - grid.u_min, grid.v_max - grid.v_min);
-    warn_if_coarsened(&plan.name, requested, grid.cell, wm, hm);
     let (cx, cy, cz) = ((grid.u_min + grid.u_max) / 2.0, (grid.v_min + grid.v_max) / 2.0, plan.z_bottom);
     println!(
         "    {}: {}×{} px  |  {} × {} m  |  Z {} → {} m  |  {mode} @ {} mm/px",
         plan.name, img.w, img.h, py_fixed(wm, 3), py_fixed(hm, 3), py_fixed(plan.z_bottom, 3), py_fixed(plan.z_top, 3), py_fixed(grid.cell * 1000.0, 1)
     );
-    let f = crate::project::float_json;
-    let mut m = Map::new();
     m.insert("type".into(), json!("plan"));
     m.insert("name".into(), json!(plan.name));
     m.insert("filepath".into(), json!(crate::project::py_resolve(&png).to_string_lossy()));
@@ -550,6 +569,49 @@ fn process(job: &Job, res: &Resident, proj: &Project, transform: &Transform) -> 
     m.insert("v_min_m".into(), f(grid.v_min));
     m.insert("v_max_m".into(), f(grid.v_max));
     Ok(J::Object(m))
+}
+
+/// Pass-2 memory allowed for jobs sharing one read: half the available RAM,
+/// but never below 256 MB (so even a starved machine still shares small
+/// grids instead of re-reading a huge file per element).
+fn shared_pass_budget() -> u64 {
+    let avail = available_ram_gb().unwrap_or(4.0) * 1024f64.powi(3);
+    ((avail * 0.5) as u64).max(256 << 20)
+}
+
+/// Render a group of streaming jobs over the same clouds, sharing reads.
+fn render_stream_group(jobs: &[&Job], cds: &[CloudDef], proj: &Project, transform: &Transform) -> Vec<Result<J, String>> {
+    let mut states = Vec::new();
+    let mut prepared: Vec<Result<String, String>> = Vec::new();
+    for j in jobs {
+        println!("  ▸ rendering {} …", j.name);
+        match prepare_stream(j, cds, proj) {
+            Ok((sj, mode)) => {
+                states.push(sj);
+                prepared.push(Ok(mode));
+            }
+            Err(e) => prepared.push(Err(e)),
+        }
+    }
+    let feed = E57Feed::new(cds, *transform);
+    let label = jobs.iter().zip(&prepared).filter(|(_, p)| p.is_ok()).map(|(j, _)| j.name.as_str()).collect::<Vec<_>>().join(", ");
+    let mut prog = progress_echo(&label);
+    let mut results = render::run_stream_jobs(&feed, states, shared_pass_budget(), &mut prog).into_iter();
+    let dk = proj.dark_background;
+    jobs.iter()
+        .zip(prepared)
+        .map(|(j, p)| {
+            let mode = p?;
+            let r = results.next().unwrap()?;
+            let mut img = r.render.img;
+            if let (Some(hit), Some((_, _, _, Some(cps)))) = (r.cut.as_ref(), j.vertical.as_ref()) {
+                if *cps > 0 {
+                    render::paint_cut_pixels(&mut img, hit, *cps, dk);
+                }
+            }
+            emit(j, &img, &r.render.grid, &mode, proj)
+        })
+        .collect()
 }
 
 fn read_json(p: &Path) -> Option<J> {
@@ -800,14 +862,40 @@ pub fn run(toml: &Path, only: &[String], jobs: i64, no_macro: bool, res_dir: &Pa
         println!("  [note] streaming render(s) in this batch -- forcing sequential execution (ignoring --jobs)");
     }
     println!("Generating {} image(s) (sequential):", jobs_list.len());
-    let mut images: Vec<J> = Vec::new();
-    for j in &jobs_list {
-        println!("  ▸ rendering {} …", j.name);
-        match process(j, &res, &proj, &transform) {
-            Ok(m) => images.push(m),
-            Err(e) => eprintln!("    [WARNING] {}: {e}", j.name),
+    // Streaming jobs over the same clouds render together (one shared read
+    // per pass -- Python re-reads the file twice per element); each group
+    // runs when its first member comes up, results keep job order.
+    let mut results: Vec<Option<Result<J, String>>> = (0..jobs_list.len()).map(|_| None).collect();
+    for k in 0..jobs_list.len() {
+        if results[k].is_some() {
+            continue;
+        }
+        let j = &jobs_list[k];
+        match &j.stream {
+            None => {
+                println!("  ▸ rendering {} …", j.name);
+                let r = render_resident(j, &res, &proj).and_then(|(img, grid, mode)| emit(j, &img, &grid, &mode, &proj));
+                if let Err(e) = &r {
+                    eprintln!("    [WARNING] {}: {e}", j.name);
+                }
+                results[k] = Some(r);
+            }
+            Some(cds) => {
+                let names: Vec<&String> = cds.iter().map(|c| &c.name).collect();
+                let members: Vec<usize> = (k..jobs_list.len())
+                    .filter(|&m| results[m].is_none() && jobs_list[m].stream.as_ref().is_some_and(|c| c.iter().map(|x| &x.name).collect::<Vec<_>>() == names))
+                    .collect();
+                let refs: Vec<&Job> = members.iter().map(|&m| &jobs_list[m]).collect();
+                for (m, r) in members.iter().zip(render_stream_group(&refs, cds, &proj, &transform)) {
+                    if let Err(e) = &r {
+                        eprintln!("    [WARNING] {}: {e}", jobs_list[*m].name);
+                    }
+                    results[*m] = Some(r);
+                }
+            }
         }
     }
+    let mut images: Vec<J> = results.into_iter().flatten().filter_map(Result::ok).collect();
     println!();
 
     let meta_path = proj.output_dir.join("sections.json");
