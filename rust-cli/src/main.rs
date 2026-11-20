@@ -213,11 +213,43 @@ fn main() -> ExitCode {
             };
             let f = |k: &str| q[k].as_f64().unwrap();
             let v_clip = q["v_clip"].as_array().map(|a| (a[0].as_f64().unwrap(), a[1].as_f64().unwrap()));
-            match c2s::render::generate_xray(
-                &cloud.xyz, &v3("origin"), &v3("u"), &v3("v"), &v3("n"), f("cell"), f("w_min"), f("w_max"),
-                q["layers"].as_u64().unwrap() as usize, f("padding"), f("clip"), v_clip,
-                q["transparent"].as_bool().unwrap(), q["dark"].as_bool().unwrap(), 0,
-            ) {
+            let (tr, dk) = (q["transparent"].as_bool().unwrap(), q["dark"].as_bool().unwrap());
+            let res = if q["mode"].as_str() == Some("surface") {
+                // optional per-point source tags: split the cloud in two halves
+                let n = cloud.xyz.len() / 3;
+                let src: Option<Vec<u16>> = q["split_sources"].as_bool().unwrap_or(false).then(|| (0..n).map(|i| (i * 2 / n.max(1)) as u16).collect());
+                let ov: Vec<(u16, usize)> = q["overrides"].as_array().map(|a| a.iter().map(|p| (p[0].as_u64().unwrap() as u16, p[1].as_u64().unwrap() as usize)).collect()).unwrap_or_default();
+                let colours = if q["no_colour"].as_bool().unwrap_or(false) { None } else { cloud.rgb.as_deref() };
+                c2s::render::generate_surface(
+                    &cloud.xyz, colours, &v3("origin"), &v3("u"), &v3("v"), &v3("n"), f("cell"), f("w_min"), f("w_max"),
+                    q["point_size"].as_u64().unwrap() as usize, f("padding"), f("clip"), q["auto_cell"].as_bool().unwrap(),
+                    src.as_deref(), &ov, tr, dk, 0,
+                )
+            } else if let Some(rs) = q["regions"].as_array() {
+                let regions: Vec<c2s::render::Region> = rs.iter().map(|r| {
+                    let g = |i: usize| r[i].as_f64().unwrap();
+                    (g(0), g(1), g(2), g(3), g(4), g(5), g(6))
+                }).collect();
+                c2s::render::generate_xray_plan_regions(
+                    &cloud.xyz, f("w_min"), f("w_max"), &regions, f("cell"),
+                    q["layers"].as_u64().unwrap() as usize, f("padding"), f("clip"), tr, dk, 0,
+                )
+            } else {
+                c2s::render::generate_xray(
+                    &cloud.xyz, &v3("origin"), &v3("u"), &v3("v"), &v3("n"), f("cell"), f("w_min"), f("w_max"),
+                    q["layers"].as_u64().unwrap() as usize, f("padding"), f("clip"), v_clip, tr, dk, 0,
+                )
+            };
+            let res = res.map(|mut r| {
+                if let Some(cut) = q["cut"].as_array() {
+                    let (hw, ps) = (cut[0].as_f64().unwrap(), cut[1].as_u64().unwrap() as usize);
+                    let g = &r.grid;
+                    let (um, vm, cs) = (g.u_min, g.v_min, g.cell);
+                    c2s::render::overlay_section_cut(&mut r.img, &cloud.xyz, &v3("origin"), &v3("u"), &v3("v"), &v3("n"), um, vm, cs, hw, ps, dk);
+                }
+                r
+            });
+            match res {
                 Ok(r) => {
                     c2s::cadimage::write_png(&PathBuf::from(q["out"].as_str().unwrap()), &r.img, None).unwrap();
                     let g = r.grid;

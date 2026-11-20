@@ -176,8 +176,10 @@ the `tests/test_rust_cli_*.py` oracle tests skip when it isn't built.
       `fit_cell_size`, tone map; bounds float-exact and pixels identical on
       both real TestProject clouds (`tests/test_rust_cli_render.py`). The
       projection reproduces numpy's BLAS dgemv/ddot FMA order measured on
-      this laptop (1-row chunks differ!). To do: surface mode, plan
-      regions, cut overlay, streaming, then the command itself.
+      this laptop (1-row chunks differ!). Also identical: surface mode
+      (auto cell, explicit/disk sizes, per-cloud overrides, no-colour
+      grey), plan regions (rotated, overlapping), section cut overlay on
+      xray + surface. To do: streaming, then the command itself.
 - [ ] DXF export (hand-written DXF text; Rust DXF crates are weak on IMAGE)
 - [x] First whole commands (`rust-cli/src/commands.rs`): `c2s info`,
       `c2s export macro` (template variants + sticky-anchor persist, via a

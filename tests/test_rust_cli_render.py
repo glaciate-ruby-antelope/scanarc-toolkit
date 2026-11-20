@@ -99,3 +99,102 @@ def test_percentile_and_connected_range_small(tmp_path, n):
     assert json.loads(r.stdout)[:5] == [float(b) for b in bounds]
     with Image.open(tmp_path / "x.png") as g:
         assert np.array_equal(np.asarray(g), np.asarray(img))
+
+
+@pytest.fixture(scope="module", params=CLOUDS)
+def colour_cloud(request):
+    p = ROOT / "TestProject" / request.param
+    if not p.exists():
+        pytest.skip("TestProject not present")
+    return p, *(cli._load_las(p) if p.suffix == ".laz" else cli._load_e57(p))
+
+
+SURFACE = {  # point_size, auto_cell, split_sources, overrides, transparent, dark, no_colour
+    "default_size": (1, True, False, None, False, False, False),
+    "explicit_size_4_disk": (4, False, False, None, True, False, False),
+    "per_cloud_overrides": (1, True, True, {1: 5}, False, True, False),
+    "no_colour_grey": (3, False, False, None, False, False, True),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SURFACE))
+def test_generate_surface(tmp_path, colour_cloud, case):
+    path, xyz, rgb = colour_cloud
+    size, auto, split, ov, tr, dk, nocol = SURFACE[case]
+    lo, hi = xyz.min(0), xyz.max(0)
+    mid = (lo + hi) / 2
+    o, u, v, n, _ = geometry.define_vertical_plane([lo[0], mid[1]], [hi[0], mid[1] + 0.3])
+    n_pts = len(xyz)
+    src = (np.arange(n_pts) * 2 // n_pts).astype(np.uint16) if split else None
+    img, *bounds = projection.generate_surface(
+        xyz, None if nocol else rgb, o, u, v, n, 0.01, -10000.0, 0.5, point_size=size,
+        auto_cell=auto, source=src, point_size_overrides=ov, transparent=tr, dark_background=dk)
+    spec = dict(mode="surface", cloud=str(path), origin=[float(x) for x in o], u=[float(x) for x in u],
+                v=[float(x) for x in v], n=[float(x) for x in n], cell=0.01, w_min=-10000.0, w_max=0.5,
+                point_size=size, padding=0.0, clip=0.001, auto_cell=auto, split_sources=split,
+                overrides=[[k, s] for k, s in (ov or {}).items()], transparent=tr, dark=dk,
+                no_colour=nocol, out=str(tmp_path / "s.png"))
+    r = subprocess.run([str(BIN), "_render-xray"], input=json.dumps(spec), capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    assert got[:5] == [float(b) for b in bounds]
+    with Image.open(tmp_path / "s.png") as g:
+        assert g.mode == img.mode
+        assert np.array_equal(np.asarray(g), np.asarray(img))
+
+
+def _spec_base(path, o, u, v, n, tmp_path, **kw):
+    d = dict(cloud=str(path), origin=[float(x) for x in o], u=[float(x) for x in u],
+             v=[float(x) for x in v], n=[float(x) for x in n], layers=64, padding=0.0, clip=0.001,
+             v_clip=None, out=str(tmp_path / "r.png"))
+    d.update(kw)
+    return d
+
+
+def _run_and_compare(spec, img, bounds, tmp_path):
+    r = subprocess.run([str(BIN), "_render-xray"], input=json.dumps(spec), capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)[:5] == [float(b) for b in bounds]
+    with Image.open(tmp_path / "r.png") as g:
+        assert g.mode == img.mode
+        assert np.array_equal(np.asarray(g), np.asarray(img))
+
+
+@pytest.mark.parametrize("angle", [0.0, 33.0, -90.0])
+def test_plan_regions(tmp_path, cloud, angle):
+    path, xyz = cloud
+    lo, hi = xyz.min(0), xyz.max(0)
+    mid = (lo + hi) / 2
+    q = (hi - lo) / 4
+    regions = [
+        (float(mid[0] - q[0]), float(mid[1] - q[1]), float(mid[0] + q[0]), float(mid[1]), angle,
+         float(lo[2]), float(mid[2] + q[2])),
+        (float(mid[0]), float(mid[1]), float(hi[0]), float(mid[1] - 2 * q[1]), 0.0,
+         float(mid[2]), float(hi[2])),
+    ]
+    zb, zt = float(lo[2]), float(mid[2])
+    img, *b = projection.generate_xray_plan_regions(xyz, zb, zt, regions, 0.01, transparent=True,
+                                                    dark_background=True)
+    X, Y, Z = np.eye(3)
+    spec = _spec_base(path, np.zeros(3), X, Y, Z, tmp_path, cell=0.01, w_min=zb, w_max=zt,
+                      regions=[list(r) for r in regions], transparent=True, dark=True)
+    _run_and_compare(spec, img, b, tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["xray", "surface"])
+@pytest.mark.parametrize("cut_size", [1, 3, 6])
+def test_section_cut_overlay(tmp_path, colour_cloud, mode, cut_size):
+    path, xyz, rgb = colour_cloud
+    lo, hi = xyz.min(0), xyz.max(0)
+    mid = (lo + hi) / 2
+    o, u, v, n, _ = geometry.define_vertical_plane([mid[0], lo[1]], [mid[0] + 0.2, hi[1]])
+    if mode == "xray":
+        img, *b = projection.generate_xray(xyz, o, u, v, n, 0.01, -2.0, 0.0, dark_background=True)
+    else:
+        img, *b = projection.generate_surface(xyz, rgb, o, u, v, n, 0.01, -2.0, 0.0, transparent=True)
+    img = projection.overlay_section_cut(img, xyz, o, u, v, n, b[0], b[2], b[4], 0.05, cut_size,
+                                         dark_background=(mode == "xray"))
+    spec = _spec_base(path, o, u, v, n, tmp_path, mode=mode, cell=0.01, w_min=-2.0, w_max=0.0,
+                      point_size=1, auto_cell=False, transparent=(mode == "surface"),
+                      dark=(mode == "xray"), cut=[0.05, cut_size])
+    _run_and_compare(spec, img, b, tmp_path)
