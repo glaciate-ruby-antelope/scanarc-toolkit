@@ -226,3 +226,101 @@ def test_run_from_symlinked_folder(tmp_path):
     link = tmp_path / "link"
     link.symlink_to(real, target_is_directory=True)
     _compare_run(link, ["run", "p.toml", "--only", "A - A"])
+
+
+STREAM_TOML = '''
+[project]
+name = "Stream"
+output_dir = "sections"
+cell_size = 0.01
+transparent_background = {tr}
+
+[[clouds]]
+name = "keep"
+path = "{keep}"
+
+[[clouds]]
+name = "glass"
+path = "{glass}"
+
+[[facades]]
+name = "Nord"
+points = [[{x0}, {ym}], [{x1}, {ym2}]]
+render_mode = "surface"
+cloud_point_sizes = {{ glass = 5 }}
+
+[[sections]]
+name = "A - A"
+points = [[{xm}, {y0}], [{xm2}, {y1}]]
+cut_point_size = 4
+
+[[plans]]
+name = "EG"
+z_bottom = {z0}
+z_top = {zm}
+
+[[plans.regions]]
+name = "r"
+points = [[{xm}, {ym}], [{x1}, {y1}]]
+z_bottom = {zm}
+z_top = {z1}
+angle_deg = 15.0
+
+[[plans]]
+name = "Dach"
+z_bottom = {zm}
+z_top = {z1}
+render_mode = "surface"
+clouds = ["keep"]
+'''
+
+PY_STREAM = """
+import sys
+import cloud2section.cli as c
+n = int(sys.argv[1])
+c._available_ram_gb = lambda: 0.001
+c._STREAM_E57_CHUNK_PTS = n
+d = c.CloudUnitReader.__init__.__defaults__
+c.CloudUnitReader.__init__.__defaults__ = (n,) + d[1:]
+sys.argv = ["cloud2section"] + sys.argv[2:]
+c.main()
+"""
+
+
+@pytest.mark.parametrize("chunk,tr", [(20_000_000, "false"), (300_000, "true")])
+def test_run_streaming(tmp_path, chunk, tr):
+    import os
+    keep, glass = TP / "Scan data to keep.e57", TP / "Residual reflection and through glass.e57"
+    if not keep.exists():
+        pytest.skip("TestProject not present")
+    xyz, _ = __import__("cloud2section.cli", fromlist=["x"])._load_e57(keep)
+    lo, hi = xyz.min(0), xyz.max(0)
+    mid = (lo + hi) / 2
+    d = tmp_path / "proj"
+    d.mkdir()
+    (d / "p.toml").write_text(STREAM_TOML.format(
+        tr=tr, keep=keep, glass=glass, x0=lo[0], x1=hi[0], xm=mid[0], xm2=mid[0] + 0.3,
+        y0=lo[1], y1=hi[1], ym=mid[1], ym2=mid[1] + 0.2, z0=lo[2] - 1, zm=mid[2], z1=hi[2] + 1))
+    script = tmp_path / "py_stream.py"
+    script.write_text(PY_STREAM)
+    before = _snapshot(d)
+    py = _run([sys.executable, str(script), str(chunk), "run", "p.toml", "--jobs", "0"], d)
+    assert py[0] == 0, py[2]
+    assert "streaming 100%" in py[1]
+    py_files = _snapshot(d)
+    for child in d.iterdir():
+        shutil.rmtree(child) if child.is_dir() else child.unlink()
+    for rel, data in before.items():
+        (d / rel).write_bytes(data)
+    env = dict(os.environ, C2S_AVAILABLE_RAM_GB="0.001", C2S_STREAM_CHUNK_PTS=str(chunk))
+    r = subprocess.run([str(BIN), "run", "p.toml", "--jobs", "0"], cwd=d, capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == py[1]
+    assert _warnings(r.stderr) == _warnings(py[2])
+    rs_files = _snapshot(d)
+    assert sorted(rs_files) == sorted(py_files)
+    for rel in py_files:
+        if rel.suffix == ".png" and rs_files[rel] != py_files[rel]:
+            _same_pixels(py_files[rel], rs_files[rel], rel)
+        else:
+            assert rs_files[rel] == py_files[rel], rel

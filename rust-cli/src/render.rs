@@ -574,6 +574,12 @@ pub fn overlay_section_cut(
         let r = engine::np_f32_to_i32((f.v[i] - vm) / cs).clamp(0, n_rows as i32 - 1) as usize;
         hit[(n_rows - 1 - r) * n_cols + c] = true;
     }
+    paint_cut_pixels(img, &hit, point_size, dark);
+}
+
+/// `_paint_cut_pixels`: `hit` = row-flipped image pixels to mark.
+pub fn paint_cut_pixels(img: &mut Img, hit: &[bool], point_size: usize, dark: bool) {
+    let (n_cols, n_rows) = (img.w, img.h);
     let ink = if dark { 255u8 } else { 0u8 };
     let mark: Vec<u8> = match img.mode {
         "L" => vec![ink],
@@ -593,4 +599,386 @@ pub fn overlay_section_cut(
             }
         }
     }
+}
+
+
+// ── Streaming renders (`generate_xray_streaming` / `_surface_streaming`) ──
+
+/// numpy `float64 -> int32` cast (x86): NaN / out of range -> i32::MIN.
+fn np_f64_to_i32(x: f64) -> i32 {
+    if x.is_nan() || x >= 2_147_483_648.0 || x < -2_147_483_648.0 { i32::MIN } else { x as i32 }
+}
+
+/// A source of streaming units: `pass(colors, f)` must call
+/// `f(unit_index, cloud_id, xyz, rgb)` once per unit, in order, every time.
+pub trait Feed {
+    fn n_units(&self) -> usize;
+    fn pass(&self, colors: bool, f: &mut dyn FnMut(usize, usize, &[f64], Option<&[u8]>) -> Result<(), String>) -> Result<(), String>;
+}
+
+/// Python dict with insertion order: bin -> count.
+#[derive(Default)]
+struct Hist {
+    order: Vec<i64>,
+    counts: std::collections::HashMap<i64, u64>,
+}
+
+impl Hist {
+    /// `_update_axis_hist`: np.unique(floor(x / bin)) per call, new keys
+    /// appended in sorted order.
+    fn update(&mut self, x: &[f64], bin: f64) {
+        let mut idx: Vec<i64> = x.iter().map(|v| {
+            let f = (v / bin).floor();
+            if f.is_nan() || f >= 9.2e18 || f < -9.2e18 { i64::MIN } else { f as i64 }
+        }).collect();
+        idx.sort_unstable();
+        let mut i = 0;
+        while i < idx.len() {
+            let k = idx[i];
+            let mut j = i;
+            while j < idx.len() && idx[j] == k {
+                j += 1;
+            }
+            let e = self.counts.entry(k).or_insert_with(|| {
+                self.order.push(k);
+                0
+            });
+            *e += (j - i) as u64;
+            i = j;
+        }
+    }
+    fn get(&self, k: i64) -> u64 {
+        self.counts.get(&k).copied().unwrap_or(0)
+    }
+}
+
+fn connected_range_from_hist(h: &Hist, bin: f64, total: u64) -> (f64, f64) {
+    if h.order.is_empty() {
+        return (0.0, 0.0);
+    }
+    let lo_bin = *h.order.iter().min().unwrap();
+    let hi_bin = *h.order.iter().max().unwrap();
+    if hi_bin == lo_bin {
+        let lo = lo_bin as f64 * bin;
+        return (lo, lo + bin);
+    }
+    let thresh = 4.0f64.max(total as f64 * TRIM_MIN_FRAC);
+    let mut start = h.order[0];
+    for &k in &h.order {
+        if h.get(k) > h.get(start) {
+            start = k;
+        }
+    }
+    let (mut top, mut gap) = (start, 0);
+    for b in start + 1..=hi_bin {
+        if h.get(b) as f64 >= thresh {
+            top = b;
+            gap = 0;
+        } else {
+            gap += 1;
+            if gap > TRIM_MAX_GAP_BINS {
+                break;
+            }
+        }
+    }
+    let (mut bottom, mut gap) = (start, 0);
+    let mut b = start - 1;
+    while b >= lo_bin {
+        if h.get(b) as f64 >= thresh {
+            bottom = b;
+            gap = 0;
+        } else {
+            gap += 1;
+            if gap > TRIM_MAX_GAP_BINS {
+                break;
+            }
+        }
+        b -= 1;
+    }
+    (bottom as f64 * bin, (top + 1) as f64 * bin)
+}
+
+fn percentile_from_hist(h: &Hist, bin: f64, total: u64, pct: f64) -> f64 {
+    if h.order.is_empty() || total == 0 {
+        return 0.0;
+    }
+    let target = pct / 100.0 * total as f64;
+    let mut keys = h.order.clone();
+    keys.sort_unstable();
+    let mut cum = 0u64;
+    for &b in &keys {
+        cum += h.get(b);
+        if cum as f64 >= target {
+            return b as f64 * bin;
+        }
+    }
+    (*keys.last().unwrap() + 1) as f64 * bin
+}
+
+struct Pass1 {
+    uh: Hist,
+    vh: Hist,
+    ex: [f64; 4],
+    total: u64,
+}
+
+/// Plane coords of one unit (whole-unit BLAS order: 1-row = `single`).
+fn project_unit(pts: &[f64], o: &[f64; 3], u_hat: &[f64; 3], v_hat: &[f64; 3], n_hat: &[f64; 3]) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let (ou, ov, ow) = (dot3(o, u_hat), dot3(o, v_hat), dot3(o, n_hat));
+    let single = pts.len() == 3;
+    let mut u = Vec::with_capacity(pts.len() / 3);
+    let mut v = Vec::with_capacity(pts.len() / 3);
+    let mut w = Vec::with_capacity(pts.len() / 3);
+    for p in pts.chunks_exact(3) {
+        u.push(gemv_row(p, u_hat, single) - ou);
+        v.push(gemv_row(p, v_hat, single) - ov);
+        w.push(gemv_row(p, n_hat, single) - ow);
+    }
+    (u, v, w)
+}
+
+/// `_stream_point_masks` for one point: (in slab, w_lo, w_hi).
+fn slab_test(u: f64, v: f64, w: f64, w_min: f64, w_max: f64, regions: Option<&[Region]>) -> (bool, f64, f64) {
+    let (mut a, mut b) = (w_min, w_max);
+    if let Some(rs) = regions.filter(|r| !r.is_empty()) {
+        for r in rs {
+            if in_region(u, v, r) {
+                a = r.5;
+                b = r.6;
+            }
+        }
+    }
+    (w >= a && w <= b, a, b)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_pass1(feed: &dyn Feed, o: &[f64; 3], u_hat: &[f64; 3], v_hat: &[f64; 3], n_hat: &[f64; 3], w_min: f64, w_max: f64, regions: Option<&[Region]>, progress: &mut dyn FnMut(usize, usize)) -> Result<Pass1, String> {
+    let n_units = feed.n_units();
+    let mut p = Pass1 { uh: Hist::default(), vh: Hist::default(), ex: [f64::NAN; 4], total: 0 };
+    let mut first = true;
+    feed.pass(false, &mut |i, _cid, pts, _rgb| {
+        progress(i, 2 * n_units);
+        let (u, v, w) = project_unit(pts, o, u_hat, v_hat, n_hat);
+        let mut us = Vec::new();
+        let mut vs = Vec::new();
+        for k in 0..u.len() {
+            if slab_test(u[k], v[k], w[k], w_min, w_max, regions).0 {
+                us.push(u[k]);
+                vs.push(v[k]);
+            }
+        }
+        if !us.is_empty() {
+            p.uh.update(&us, TRIM_BIN_M);
+            p.vh.update(&vs, TRIM_BIN_M);
+            let mm = |x: &[f64]| x.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+            let ((a, b), (c, d)) = (mm(&us), mm(&vs));
+            if first {
+                p.ex = [a, b, c, d];
+                first = false;
+            } else {
+                p.ex = [p.ex[0].min(a), p.ex[1].max(b), p.ex[2].min(c), p.ex[3].max(d)];
+            }
+            p.total += us.len() as u64;
+        }
+        Ok(())
+    })?;
+    if p.total == 0 {
+        return Err(format!(
+            "No points found in slab (w_min={w_min:.3}, w_max={w_max:.3}). Check slab_depth and section placement."
+        ));
+    }
+    Ok(p)
+}
+
+fn grid_from_hist(p: &Pass1, cell: f64, clip: f64, padding: f64) -> Result<Grid, String> {
+    let (u0, u1, v0, v1) = if clip > 0.0 && p.total > 100 {
+        let (cu0, cu1) = connected_range_from_hist(&p.uh, TRIM_BIN_M, p.total);
+        let (cv0, cv1) = connected_range_from_hist(&p.vh, TRIM_BIN_M, p.total);
+        (
+            percentile_from_hist(&p.uh, TRIM_BIN_M, p.total, clip * 100.0).min(cu0),
+            percentile_from_hist(&p.uh, TRIM_BIN_M, p.total, (1.0 - clip) * 100.0).max(cu1),
+            percentile_from_hist(&p.vh, TRIM_BIN_M, p.total, clip * 100.0).min(cv0),
+            percentile_from_hist(&p.vh, TRIM_BIN_M, p.total, (1.0 - clip) * 100.0).max(cv1),
+        )
+    } else {
+        (p.ex[0], p.ex[1], p.ex[2], p.ex[3])
+    };
+    finalize_grid_bounds(u0, u1, v0, v1, cell, padding)
+}
+
+/// Mark this unit's cut-band pixels (`_accumulate_cut_pixels`, float64).
+fn mark_cut(hit: &mut [bool], u: &[f64], v: &[f64], w: &[f64], half: f64, g: &Grid) {
+    for k in 0..u.len() {
+        if w[k] >= -half && w[k] <= half {
+            let c = np_f64_to_i32((u[k] - g.u_min) / g.cell).clamp(0, g.n_cols as i32 - 1) as usize;
+            let r = np_f64_to_i32((v[k] - g.v_min) / g.cell).clamp(0, g.n_rows as i32 - 1) as usize;
+            hit[(g.n_rows - 1 - r) * g.n_cols + c] = true;
+        }
+    }
+}
+
+pub struct StreamRender {
+    pub render: Render,
+    pub cut: Option<Vec<bool>>,
+}
+
+/// `generate_xray_streaming`.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_xray_streaming(
+    feed: &dyn Feed,
+    o: &[f64; 3],
+    u_hat: &[f64; 3],
+    v_hat: &[f64; 3],
+    n_hat: &[f64; 3],
+    cell: f64,
+    w_min: f64,
+    w_max: f64,
+    n_layers: usize,
+    padding: f64,
+    regions: Option<&[Region]>,
+    cut_half_width: Option<f64>,
+    transparent: bool,
+    dark: bool,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<StreamRender, String> {
+    let n_units = feed.n_units();
+    if n_units == 0 {
+        return Err("No cloud units to render.".into());
+    }
+    let p = stream_pass1(feed, o, u_hat, v_hat, n_hat, w_min, w_max, regions, progress)?;
+    let g = grid_from_hist(&p, cell, 0.001, padding)?;
+    drop(p);
+    let depth_range = w_max - w_min;
+    let acc = engine::Xray::new(g.n_cols, g.n_rows, n_layers, 0).map_err(|e| e.to_string())?;
+    let mut cut = cut_half_width.map(|_| vec![false; g.n_cols * g.n_rows]);
+    let use_regions = regions.is_some_and(|r| !r.is_empty());
+    feed.pass(false, &mut |i, _cid, pts, _rgb| {
+        progress(n_units + i, 2 * n_units);
+        let (u, v, w) = project_unit(pts, o, u_hat, v_hat, n_hat);
+        let (mut us, mut vs, mut ws, mut lo, mut hi) = (vec![], vec![], vec![], vec![], vec![]);
+        for k in 0..u.len() {
+            let (ok, a, b) = slab_test(u[k], v[k], w[k], w_min, w_max, regions);
+            if ok {
+                us.push(u[k] as f32);
+                vs.push(v[k] as f32);
+                ws.push(w[k] as f32);
+                if use_regions {
+                    lo.push(a as f32);
+                    hi.push(b as f32);
+                }
+            }
+        }
+        if let (Some(hit), Some(hw)) = (cut.as_mut(), cut_half_width) {
+            mark_cut(hit, &u, &v, &w, hw, &g);
+        }
+        if use_regions {
+            acc.add_chunk_ranges(&us, &vs, &ws, &lo, &hi, g.u_min, g.v_min, g.cell).map_err(|e| e.to_string())
+        } else {
+            acc.add_chunk(&us, &vs, if depth_range >= 1e-9 { Some(&ws) } else { None }, g.u_min, g.v_min, g.cell, w_min, depth_range)
+                .map_err(|e| e.to_string())
+        }
+    })?;
+    let mut acc = acc;
+    let a = acc.finish().map_err(|e| e.to_string())?;
+    let img = tonemap_xray(&a, g.n_rows, g.n_cols, transparent, dark);
+    progress(2 * n_units, 2 * n_units);
+    Ok(StreamRender { render: Render { img, grid: g }, cut })
+}
+
+/// `generate_surface_streaming` (`unit_cloud_id` comes from the feed).
+#[allow(clippy::too_many_arguments)]
+pub fn generate_surface_streaming(
+    feed: &dyn Feed,
+    o: &[f64; 3],
+    u_hat: &[f64; 3],
+    v_hat: &[f64; 3],
+    n_hat: &[f64; 3],
+    cell: f64,
+    w_min: f64,
+    w_max: f64,
+    point_size: usize,
+    padding: f64,
+    auto_cell: bool,
+    overrides: &[(u16, usize)],
+    cut_half_width: Option<f64>,
+    transparent: bool,
+    dark: bool,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<StreamRender, String> {
+    let n_units = feed.n_units();
+    if n_units == 0 {
+        return Err("No cloud units to render.".into());
+    }
+    let p = stream_pass1(feed, o, u_hat, v_hat, n_hat, w_min, w_max, None, progress)?;
+    let cell = if auto_cell {
+        let (n, du, dv) = (p.total, p.ex[1] - p.ex[0], p.ex[3] - p.ex[2]);
+        let area = du * dv;
+        if n < 2 || area <= 0.0 { cell } else { (2.0 * area / n as f64).sqrt().max(cell).min(0.10) }
+    } else {
+        cell
+    };
+    let g = grid_from_hist(&p, cell, 0.001, padding)?;
+    drop(p);
+    let grouped = point_size == 1 && !overrides.is_empty();
+    let n_pix = g.n_rows * g.n_cols;
+    let mut pd = vec![f32::NEG_INFINITY; n_pix];
+    let mut pc = vec![0u8; n_pix * 3];
+    let mut cur: Option<(usize, engine::Depth)> = None;
+    let mut seen: Vec<usize> = Vec::new();
+    let mut cut = cut_half_width.map(|_| vec![false; n_pix]);
+    let flush = |cur: &mut Option<(usize, engine::Depth)>, pd: &mut Vec<f32>, pc: &mut Vec<u8>| -> Result<(), String> {
+        if let Some((gid, mut acc)) = cur.take() {
+            let (d, c) = acc.finish().map_err(|e| e.to_string())?;
+            let size = if grouped {
+                overrides.iter().find(|(id, _)| *id as usize == gid).map(|(_, s)| *s).unwrap_or(DEFAULT_SURFACE_POINT_SIZE)
+            } else if point_size == 1 {
+                DEFAULT_SURFACE_POINT_SIZE
+            } else {
+                point_size
+            };
+            let (d, c) = dilate(d, c, &g, size, 0)?;
+            for k in 0..d.len() {
+                if d[k] > pd[k] {
+                    pd[k] = d[k];
+                    pc[k * 3..k * 3 + 3].copy_from_slice(&c[k * 3..k * 3 + 3]);
+                }
+            }
+        }
+        Ok(())
+    };
+    feed.pass(true, &mut |i, cid, pts, rgb| {
+        progress(n_units + i, 2 * n_units);
+        let gid = if grouped { cid } else { 0 };
+        if cur.as_ref().map(|c| c.0) != Some(gid) {
+            flush(&mut cur, &mut pd, &mut pc)?;
+            if seen.contains(&gid) {
+                return Err(format!("generate_surface_streaming requires unit_cloud_id grouped contiguously per cloud (see cli._stream_units_by_cloud) -- a non-contiguous group id {gid} reappeared after being flushed"));
+            }
+            seen.push(gid);
+            cur = Some((gid, engine::Depth::new(g.n_cols, g.n_rows, 0).map_err(|e| e.to_string())?));
+        }
+        let (u, v, w) = project_unit(pts, o, u_hat, v_hat, n_hat);
+        if let (Some(hit), Some(hw)) = (cut.as_mut(), cut_half_width) {
+            mark_cut(hit, &u, &v, &w, hw, &g);
+        }
+        let (mut us, mut vs, mut ws, mut cs) = (vec![], vec![], vec![], rgb.map(|_| Vec::new()));
+        for k in 0..u.len() {
+            if w[k] >= w_min && w[k] <= w_max {
+                us.push(u[k] as f32);
+                vs.push(v[k] as f32);
+                ws.push(w[k] as f32);
+                if let (Some(dst), Some(src)) = (cs.as_mut(), rgb) {
+                    dst.extend_from_slice(&src[k * 3..k * 3 + 3]);
+                }
+            }
+        }
+        if !us.is_empty() {
+            cur.as_mut().unwrap().1.add_chunk(&us, &vs, &ws, cs.as_deref(), g.u_min, g.v_min, g.cell).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })?;
+    flush(&mut cur, &mut pd, &mut pc)?;
+    let img = compose_surface(&pd, &pc, g.n_rows, g.n_cols, transparent, dark);
+    progress(2 * n_units, 2 * n_units);
+    Ok(StreamRender { render: Render { img, grid: g }, cut })
 }

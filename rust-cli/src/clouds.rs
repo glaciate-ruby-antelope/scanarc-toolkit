@@ -140,17 +140,21 @@ fn to_int_dtype(v: &e57::RecordValue, dt: &e57::RecordDataType, lo: f64, hi: f64
     Ok(x as i64)
 }
 
-/// `cli._load_e57` (via `_iter_e57_scan_chunks`): every scan's points, its
-/// pose applied (pye57 `to_global`), invalid-state points dropped, colour
-/// rules per chunk and per cloud exactly as Python.
-pub fn load_e57(path: &Path) -> Result<Cloud, String> {
+/// `cli._iter_e57_scan_chunks` over every scan of a file, in order: calls
+/// `f(scan_index, xyz, rgb)` once per read of `chunk_pts` records (posed,
+/// invalid points dropped; `rgb` = Some only when `colors(scan)` is true at
+/// the scan's start and the scan declares colour). Like pye57, a chunk whose
+/// records are all invalid still yields (with empty arrays).
+pub fn e57_scan_chunks(
+    path: &Path,
+    chunk_pts: usize,
+    colors: &dyn Fn() -> bool,
+    f: &mut dyn FnMut(usize, Vec<f64>, Option<Vec<u8>>) -> Result<(), String>,
+) -> Result<(), String> {
     use e57::RecordName as N;
     let mut reader = e57::E57Reader::from_file(path).map_err(|e| e.to_string())?;
     let poses = xml_poses(reader.xml())?;
     let pcs = reader.pointclouds();
-    let mut xyz: Vec<f64> = Vec::new();
-    let mut rgb: Option<Vec<u8>> = None;
-    let mut has_rgb = true;
     for (si, pc) in pcs.iter().enumerate() {
         if pc.records == 0 {
             continue;
@@ -165,7 +169,7 @@ pub fn load_e57(path: &Path) -> Result<Cloud, String> {
         } else {
             return Err("Scans coordinate system not supported".into());
         };
-        let colour = if has_rgb {
+        let colour = if colors() {
             match (idx(N::ColorRed), idx(N::ColorGreen), idx(N::ColorBlue)) {
                 (Some(r), Some(g), Some(b)) => Some([r, g, b]),
                 (None, _, _) => None,
@@ -174,21 +178,13 @@ pub fn load_e57(path: &Path) -> Result<Cloud, String> {
         } else {
             None
         };
-        let rot = match poses.get(si).and_then(Option::as_ref) {
-            Some(p) => Some((rotation_matrix(&p.q), [p.t[0], p.t[1], p.t[2]])),
-            None => None,
-        };
+        let rot = poses.get(si).and_then(Option::as_ref).map(|p| (rotation_matrix(&p.q), [p.t[0], p.t[1], p.t[2]]));
         let proto = pc.prototype.clone();
-        // C2S_E57_CHUNK_PTS: test hook, so the per-chunk colour rule can be
-        // exercised on small files (Python side: patch the default arg).
-        let chunk = std::env::var("C2S_E57_CHUNK_PTS").ok().and_then(|v| v.parse().ok()).unwrap_or(E57_READ_CHUNK_PTS);
-        let cap = chunk.min(pc.records as usize);
+        let cap = chunk_pts.min(pc.records as usize);
         let mut it = reader.pointcloud_raw(pc).map_err(|e| e.to_string())?;
-        let mut cxyz: Vec<f64> = Vec::with_capacity(cap * 3);
-        let mut ccol: Vec<f32> = Vec::with_capacity(cap * 3);
         loop {
-            cxyz.clear();
-            ccol.clear();
+            let mut cxyz: Vec<f64> = Vec::with_capacity(cap * 3);
+            let mut ccol: Vec<f32> = Vec::new();
             let mut got = 0usize;
             while got < cap {
                 let Some(p) = it.next() else { break };
@@ -247,26 +243,47 @@ pub fn load_e57(path: &Path) -> Result<Cloud, String> {
                     }
                 }
             }
-            if n > 0 {
-                if has_rgb {
-                    if colour.is_some() {
-                        // `if cr.max() <= 1.0: cr, cg, cb = cr*255, ...` then
-                        // float32 -> uint8 (x86: cvttss2si to int32, low byte).
-                        let scale = ccol.iter().step_by(3).fold(f32::NEG_INFINITY, |m, &v| m.max(v)) <= 1.0;
-                        let dst = rgb.get_or_insert_with(Vec::new);
-                        dst.extend(ccol.iter().map(|&v| (if scale { v * 255.0 } else { v }) as i32 as u8));
-                    } else {
-                        has_rgb = false;
-                        rgb = None;
-                    }
-                }
-                xyz.extend_from_slice(&cxyz);
-            }
+            let rgb = colour.map(|_| {
+                // `if cr.max() <= 1.0: cr, cg, cb = cr*255, ...` (red only, this
+                // chunk's valid points), then float32 -> uint8 (x86: cvttss2si
+                // to int32, low byte).
+                let scale = n > 0 && ccol.iter().step_by(3).fold(f32::NEG_INFINITY, |m, &v| m.max(v)) <= 1.0;
+                ccol.iter().map(|&v| (if scale { v * 255.0 } else { v }) as i32 as u8).collect::<Vec<u8>>()
+            });
+            f(si, cxyz, rgb)?;
             if got < cap {
                 break;
             }
         }
     }
+    Ok(())
+}
+
+/// `cli._load_e57`: every scan's points, colour rules per chunk and per
+/// cloud exactly as Python (a scan without colour drops colour for the
+/// whole cloud and later scans are read without it; all-near-zero colour
+/// = no camera).
+pub fn load_e57(path: &Path) -> Result<Cloud, String> {
+    let chunk = std::env::var("C2S_E57_CHUNK_PTS").ok().and_then(|v| v.parse().ok()).unwrap_or(E57_READ_CHUNK_PTS);
+    let has_rgb = std::cell::Cell::new(true);
+    let mut xyz: Vec<f64> = Vec::new();
+    let mut rgb: Option<Vec<u8>> = None;
+    e57_scan_chunks(path, chunk, &|| has_rgb.get(), &mut |_si, cxyz, crgb| {
+        if cxyz.is_empty() {
+            return Ok(());
+        }
+        if has_rgb.get() {
+            match crgb {
+                Some(c) => rgb.get_or_insert_with(Vec::new).extend_from_slice(&c),
+                None => {
+                    has_rgb.set(false);
+                    rgb = None;
+                }
+            }
+        }
+        xyz.extend_from_slice(&cxyz);
+        Ok(())
+    })?;
     let rgb = rgb.filter(|r| r.is_empty() || r.iter().copied().max().unwrap_or(0) >= 5);
     Ok(Cloud { xyz, rgb })
 }
