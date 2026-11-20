@@ -8,12 +8,18 @@ publish = false
 
 [lib]
 name = "c2s_core"
-crate-type = ["cdylib"]
+# cdylib: the Python extension (maturin / Flatpak). rlib: the Rust CLI
+# (rust-cli/) links the engine directly, without Python.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["python"]
+python = ["dep:pyo3", "dep:numpy"]
 
 [dependencies]
 # abi3: one build works for every Python >= 3.11 (dev venv and Flatpak alike).
-pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }
-numpy = "0.30"
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"], optional = true }
+numpy = { version = "0.30", optional = true }
 rayon = "1.11"
 
 [profile.release]

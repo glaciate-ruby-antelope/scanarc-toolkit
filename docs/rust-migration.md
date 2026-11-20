@@ -69,6 +69,11 @@ session that touches this.
       when the grid is smaller than the footprint (never for a real
       render); the native one is correct there — tests use a padded ref.
 - [ ] Section cut overlay (`overlay_section_cut` / `_accumulate_cut_pixels`)
+- [x] Engine split for sharing with stage 2: the arithmetic moved to
+      `rust/src/engine.rs` (no Python); `lib.rs` is only the PyO3 layer
+      behind the default `python` feature; crate-type `cdylib` + `rlib`.
+      `rust-cli` links it with `default-features = false`. Cargo.lock
+      unchanged, suite identical both ways, scratch Flatpak build OK.
 - [ ] Recalibrate `cli._job_render_gb` / `_RAM_BYTES_PER_PT_*` and the
       streaming threshold against the new (lower) memory profile, measured
       on a real 200M+ point project
@@ -277,3 +282,4 @@ Re-run that after every change under `rust/`. Check it's active:
   at 07:31 by something outside this session; rebuilt per CLAUDE.md.)
   CAD tile / `_cadview` PNG writing ported (Pillow's resize reimplemented,
   pixel-identical), so `c2s export macro` now handles oversized renders.
+  Render engine split out of the PyO3 bindings (shared with rust-cli).
