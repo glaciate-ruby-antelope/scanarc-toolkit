@@ -312,3 +312,22 @@ def test_symlinked_cloud_path_resolves_like_python(tmp_path):
     path = tmp_path / "p.toml"
     path.write_text(BASE + '[[clouds]]\nname = "a"\npath = "link/../link/scan.laz"\n')
     _check(path)
+
+
+def test_float_repr_matches_python():
+    """`pyval::py_float_repr` (used for every float in sections.json and the
+    macro) vs Python's repr: random doubles of every magnitude, plus dyadic
+    values whose 17-digit form is an exact decimal tie (Python rounds those
+    half-to-even; Rust's shortest formatter alone rounds up)."""
+    import struct
+    import numpy as np
+    rng = np.random.default_rng(7)
+    vals = list(rng.uniform(-1e5, 1e5, 40000)) + list(rng.normal(0, 1, 20000))
+    vals += list(10.0 ** rng.uniform(-30, 30, 20000) * rng.choice([-1, 1], 20000))
+    vals += [k / 2 ** 13 + m for k in range(1, 8192, 7) for m in (0.0, 19992.0, 3e5, 12345678.0)]
+    vals += [0.1, 1e16, 1e-5, 5e-324, 1.7976931348623157e308, 2.5, 0.0, -0.0, 123456789012345680.0]
+    hexes = "\n".join(struct.pack(">d", float(v)).hex() for v in vals)
+    out = subprocess.run([str(BIN), "_repr"], input=hexes, capture_output=True, text=True, check=True)
+    got = out.stdout.splitlines()
+    bad = [(repr(float(v)), g) for v, g in zip(vals, got) if repr(float(v)) != g]
+    assert not bad, bad[:10]

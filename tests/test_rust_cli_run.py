@@ -13,6 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from test_rust_cli_commands import _same_pixels, _snapshot
@@ -21,6 +22,12 @@ ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "rust-cli" / "target" / "release" / "c2s"
 TP = ROOT / "TestProject"
 pytestmark = pytest.mark.skipif(not BIN.exists(), reason="rust-cli not built")
+
+
+@pytest.fixture(autouse=True)
+def _dev_blas_order():
+    from _blas_guard import require_dev_blas_order
+    require_dev_blas_order()
 
 TOML = '''
 [project]
@@ -114,8 +121,8 @@ def _compare_run(d, args):
     py = _run([sys.executable, "-m", "cloud2section", *args], d)
     assert py[0] == 0, py[2]
     py_files = _snapshot(d)
-    shutil.rmtree(d)
-    d.mkdir()
+    for child in d.iterdir():            # reset the contents (d may be a symlink)
+        shutil.rmtree(child) if child.is_dir() else child.unlink()
     for rel, data in before.items():
         (d / rel).parent.mkdir(parents=True, exist_ok=True)
         (d / rel).write_bytes(data)
@@ -141,3 +148,81 @@ def test_run_full_then_only(tmp_path):
     pick = lambda out: [l for l in out.splitlines() if " px  |  " in l]  # noqa: E731
     assert pick(rs[1]) == pick(py[1])
     _compare_run(d, ["run", "p.toml", "--only", "EG", "--no-macro"])
+
+
+GEO = '''
+[project]
+name = "Geo"
+output_dir = "out"
+cell_size = 0.02
+{extra}
+[[clouds]]
+name = "lv95"
+path = "lv95.laz"
+{more_clouds}
+[[facades]]
+name = "Nord"
+points = [[-40.0, 0.0], [40.0, 5.0]]
+
+[[sections]]
+name = "A - A"
+points = [[0.0, -40.0], [3.0, 40.0]]
+
+[[plans]]
+name = "EG"
+z_bottom = -5.0
+z_top = 25.0
+'''
+
+
+def _lv95_project(d, extra, more_clouds=""):
+    from test_rust_cli_clouds import _write
+    d.mkdir()
+    _write(d / "lv95.laz", 7, 60_000, seed=5,
+           colour=lambda r, n: r.integers(0, 65536, n, dtype=np.uint16))
+    (d / "p.toml").write_text(GEO.format(extra=extra, more_clouds=more_clouds))
+
+
+@pytest.mark.parametrize("extra", [
+    "origin_e = 2600000.0\norigin_n = 1200000.0\norigin_elevation = 400.0",
+    "origin_e = 2600010.5\norigin_n = 1199990.25\norigin_elevation = 405.0\nnorth_deg = 12.5",
+])
+def test_run_georeferenced_and_rotated(tmp_path, extra):
+    d = tmp_path / "proj"
+    _lv95_project(d, extra)
+    _compare_run(d, ["run", "p.toml"])
+
+
+def test_run_rotated_local_cloud(tmp_path):
+    """north_deg alone (the GUI's Align tool on a local cloud): rotation, no
+    translation."""
+    d = tmp_path / "proj"
+    _write_project(d)
+    t = d / "p.toml"
+    t.write_text(t.read_text().replace('page_template = "<built-in>"', 'north_deg = 12.5'))
+    _compare_run(d, ["run", "p.toml", "--no-macro"])
+
+
+@pytest.mark.parametrize("case", ["missing_origin", "mixed_frames"])
+def test_run_refusals(tmp_path, case):
+    d = tmp_path / "proj"
+    roof, _scan = _clouds()
+    more = f'[[clouds]]\nname = "local"\npath = "{roof}"\n' if case == "mixed_frames" else ""
+    _lv95_project(d, "origin_e = 2600000.0\norigin_n = 1200000.0" if case == "mixed_frames" else "", more)
+    py = _run([sys.executable, "-m", "cloud2section", "run", "p.toml"], d)
+    rs = _run([str(BIN), "run", "p.toml"], d)
+    assert py[0] != 0 and rs[0] == py[0]
+    assert rs[2].strip().splitlines()[-1] == py[2].strip().splitlines()[-1]
+
+
+def test_run_from_symlinked_folder(tmp_path):
+    """sections.json/macro carry resolved paths (Path.resolve follows
+    symlinks) -- same on both sides when the project is opened through a
+    symlink (a synced folder, a linked drive)."""
+    real = tmp_path / "real"
+    _write_project(real)
+    t = real / "p.toml"
+    t.write_text(t.read_text().replace("tile_big_png = true", "tile_big_png = false"))
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    _compare_run(link, ["run", "p.toml", "--only", "A - A"])

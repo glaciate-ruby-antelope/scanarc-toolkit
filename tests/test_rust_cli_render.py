@@ -20,6 +20,12 @@ from cloud2section import cli, geometry, projection
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "rust-cli" / "target" / "release" / "c2s"
 pytestmark = pytest.mark.skipif(not BIN.exists(), reason="rust-cli not built")
+
+
+@pytest.fixture(autouse=True)
+def _dev_blas_order():
+    from _blas_guard import require_dev_blas_order
+    require_dev_blas_order()
 CLOUDS = ["Roof - Photogrammetry.laz", "Scan data to keep.e57"]
 
 

@@ -152,7 +152,15 @@ pub fn py_float_repr(f: f64) -> String {
         return if f.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
     }
     // `{:e}` = shortest round-trip digits, e.g. "1.5e-5", "1e16", "-2.5e0".
-    let sci = format!("{:e}", f);
+    // On an exact decimal tie between two equally short candidates it rounds
+    // UP, where Python's dtoa takes the nearest with ties-to-even (e.g.
+    // 19992.3614501953125 -> Python "...312", `{:e}` "...313"). Re-round at
+    // the same digit count with `{:.Ne}` (exact, half-even) and keep that
+    // when it still round-trips.
+    let short = format!("{:e}", f);
+    let n_digits = short.split_once('e').unwrap().0.chars().filter(|c| c.is_ascii_digit()).count();
+    let even = format!("{:.*e}", n_digits.saturating_sub(1), f);
+    let sci = if even.parse::<f64>().ok() == Some(f) { even } else { short };
     let (mant, exp) = sci.split_once('e').unwrap();
     let exp: i32 = exp.parse().unwrap();
     let neg = mant.starts_with('-');

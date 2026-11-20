@@ -42,7 +42,9 @@ Full algorithm/rasterizer detail: @docs/xray-algorithm.md.
   (editable: code edits are live; `tools/update.sh` does this for you when
   it refreshes the pins)
 - **Run tests**: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/`
-  (full suite ~7 s; run it before every Flatpak build / commit)
+  (~10 s without the Rust CLI built; ~70 s with it -- its oracle tests
+  render real TestProject clouds both ways; run it before every Flatpak
+  build / commit)
 - **Optional Rust core** (`rust/`, module `c2s_core`, stage 1 of
   @docs/rust-migration.md): a bit-identical native replacement for hot
   numpy paths, used automatically when built into the venv, numpy fallback

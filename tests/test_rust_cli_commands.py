@@ -171,6 +171,8 @@ def test_init(tmp_path, args):
 
 @pytest.mark.parametrize("name", ["Nord", "A - A", "nope"])
 def test_probe(tmp_path, name):
+    from _blas_guard import require_dev_blas_order
+    require_dev_blas_order()        # in-slab counts depend on BLAS rounding
     from test_rust_cli_run import _write_project
     d = tmp_path / "proj"
     _write_project(d)

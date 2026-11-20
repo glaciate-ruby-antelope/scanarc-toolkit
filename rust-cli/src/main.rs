@@ -296,6 +296,16 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("_repr") => {
+            // test hook: f64 bit patterns (hex) per line -> Python repr()
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text).unwrap();
+            for line in text.lines() {
+                let f = f64::from_bits(u64::from_str_radix(line.trim(), 16).unwrap());
+                println!("{}", c2s::pyval::py_float_repr(f));
+            }
+            ExitCode::SUCCESS
+        }
         Some("_hypot") => {
             // test hook: "x y" per line -> "<py_hypot bits> <libm hypot bits>"
             let mut text = String::new();

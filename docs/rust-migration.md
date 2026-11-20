@@ -309,3 +309,5 @@ Re-run that after every change under `rust/`. Check it's active:
   Render engine split out of the PyO3 bindings (shared with rust-cli).
   First render in Rust: in-memory X-ray, identical bounds + pixels.
   `c2s run` works end to end on real clouds, identical outputs.
+  Float repr fixed for exact decimal ties (Python half-even), BLAS guard
+  for the exact render tests, transform/georef/symlink run coverage.
