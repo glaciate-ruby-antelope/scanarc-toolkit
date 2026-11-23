@@ -116,7 +116,7 @@ float64 XYZ (300 cropped stations at a plausible 10-20M points each is 3-6
 **billion** points / 70+ GB, an order of magnitude past the documented
 tested ceiling of ~225M points / 32 GB) is simply never invoked for a job
 that streams. LAS/LAZ clouds still hit this ceiling — see
-@known-issues.md's "Aggregate render-time memory" entry for what remains
+docs/known-issues.md's "Aggregate render-time memory" entry for what remains
 open.
 
 ## Streaming render
@@ -199,7 +199,7 @@ deliberately splits two source clouds into many small chunks over the same
 coverage area — the test that would catch a regression to per-chunk
 dilation.
 
-Not yet streamed (see @known-issues.md): LAS/LAZ clouds (no chunked reader
+Not yet streamed (see docs/known-issues.md): LAS/LAZ clouds (no chunked reader
 yet; laspy does expose a native `chunk_iterator()` API for a future
 follow-up). A job that can't stream and still looks too big for RAM gets
 only the old residual warning.

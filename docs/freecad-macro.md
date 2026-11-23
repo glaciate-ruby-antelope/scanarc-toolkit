@@ -44,12 +44,12 @@ present); numeric prefixes exist so FreeCAD's alphabetical
 
 Each **element** is an `Arch.makeBuildingPart` **Level**, named after the
 element, prefixed with its drawing number when `include_layout=True` (see
-@print-pages.md). Plans get IfcType `Building Storey`; facades/sections are
+docs/print-pages.md). Plans get IfcType `Building Storey`; facades/sections are
 generic Levels. Double-clicking a Level activates it — subsequent
 Draft/BIM geometry files into it automatically.
 
 Every Level holds **1 image (or a `<name>Tiles` group for an oversized
-render, see @exports.md) + 1 datum object** (both crosses + section line
+render, see docs/exports.md) + 1 datum object** (both crosses + section line
 for verticals, both crosses + north symbol for plans, all one compound —
 see "Datum objects" below).
 

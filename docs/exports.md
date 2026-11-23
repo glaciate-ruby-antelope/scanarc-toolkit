@@ -6,7 +6,7 @@ metadata into a `Layout` of frozen placement primitives (all mm):
 `ElementLayout(name, kind, image, datum_a/b, section_line)` in
 sections.json order, plus `z0_line` and the scaled datum `arm`. Band math
 and layout constants live here, re-exported by `freecad_macro` (see
-@freecad-macro.md) for back-compat.
+docs/freecad-macro.md) for back-compat.
 
 ## Sticky layout anchors
 
@@ -51,7 +51,7 @@ meta without the key computes exactly as before this feature existed).
   real-world XY. `export dxf` writes sheet+split by default; `--no-split`
   opts out. **Filename carries the drawing number** — derived from the
   rendered PNG's own basename stem, matching the FreeCAD Level label (see
-  @print-pages.md for numbering).
+  docs/print-pages.md for numbering).
 
 - **`ifc_export.write_ifc(layout, ifc_path)`** — IFC4 via **ifcopenshell**
   (core dep — the FreeCAD 1.1 Flatpak ships only a disabled stub).
@@ -77,7 +77,7 @@ A lossless alternative to lossy single-sidecar downsampling, shared by all
 three exporters, **opt-in** via `[project] tile_big_png = true` (default
 `false`, project-level only; GUI: Project settings > Settings tab "Create
 tiles for PNG"). The GUI offers to turn it on when a render first
-exceeds a budget -- see @gui-behavior.md's "Too big for CAD" prompt.
+exceeds a budget -- see docs/gui-behavior.md's "Too big for CAD" prompt.
 
 Two independent CAD-compatibility ceilings apply to every rendered PNG:
 - `_CAD_DECODE_BUDGET = 96 MB` — decoded-byte allocation ceiling

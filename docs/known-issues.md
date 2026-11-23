@@ -45,14 +45,14 @@
 - `flip_y` option not implemented (may be needed for some FreeCAD
   versions).
 - North orientation and Z0 Level altitude labelling: implemented (see
-  @print-pages.md's Georeference / Origin-altitude-annotations sections).
+  docs/print-pages.md's Georeference / Origin-altitude-annotations sections).
   Still open: per-element absolute-height annotation on individual
   sections/facades (only the shared Z0 Level line and each plan's origin
   text carry it today).
 - Aggregate render-time memory: **solved for xray- and surface-mode
   facades/sections/plans/plan-regions on E57 clouds**
   (`projection.generate_xray_streaming`/`generate_surface_streaming`, wired
-  into `cli.run()`'s per-job decision — see @concurrency-memory.md's
+  into `cli.run()`'s per-job decision — see docs/concurrency-memory.md's
   "Streaming render" section). A job whose clouds would exceed available
   RAM streams them directly from disk in bounded chunks instead of going
   through the shared resident array `cli._load_all_clouds` builds for
@@ -87,7 +87,7 @@
       for RAM gets only a residual warning, same as before this fix --
       `cli.run()` still loads and renders it the old way. Non-streaming
       surface-mode jobs also keep their existing, separate mitigation (10
-      GB/worker budgeting for `--jobs 0`, see @concurrency-memory.md) —
+      GB/worker budgeting for `--jobs 0`, see docs/concurrency-memory.md) —
       unrelated to and unchanged by this fix.
   The GUI's own top/side preview (`gui.CloudLoader` / `cli._stream_units` /
   `cli.CloudUnitReader`) already streamed a single huge scan the same way

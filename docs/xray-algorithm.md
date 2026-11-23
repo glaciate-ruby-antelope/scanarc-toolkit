@@ -220,7 +220,7 @@ reinterpretation, never an approximation.
 
 A transparent render's baked-in ink still re-tints live inside FreeCAD via
 Shape Appearance colour (GL_MODULATE multiply against the PNG's RGB) — the
-`ScanArcLightDark.FCMacro` utility automates this; see @freecad-macro.md.
+`ScanArcLightDark.FCMacro` utility automates this; see docs/freecad-macro.md.
 GL_MODULATE is a pure multiply, which can only ever darken a texture
 (`texel * material`), never brighten one (`0 * anything` stays `0`) — so
 that macro's live toggle only works reliably starting from the white-ink
