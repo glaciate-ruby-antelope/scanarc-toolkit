@@ -53,7 +53,8 @@ Deliberate differences from the Python GUI:
 - Saving goes through a temporary file. LAS/LAZ previews are read in chunks.
 - Region rows can be renamed from the menu; a section's arrow sits beside its
   handles instead of under them; Escape cancels drawing.
-- Wheel vs trackpad: by scroll unit (lines = wheel, points = trackpad).
+- Wheel vs trackpad: the compositor's own `axis_source`; only without it, the
+  scroll unit (lines = wheel, points = trackpad).
 - winit 0.30 has no pinch and no file drop on Wayland: `wayland.rs` adds both.
 
 **Then: remove Python** (package, venv, Python in the Flatpak, oracle tests).

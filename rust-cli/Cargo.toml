@@ -1,9 +1,9 @@
 [package]
 name = "c2s"
-version = "0.1.0"
+version = "0.69.3"
 edition = "2021"
 license = "AGPL-3.0-or-later"
-description = "cloud2section CLI in Rust (stage 2 of docs/rust-migration.md; not shipped yet)"
+description = "cloud2section command line and project core"
 publish = false
 
 [[bin]]

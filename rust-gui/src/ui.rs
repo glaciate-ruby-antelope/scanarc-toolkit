@@ -698,6 +698,8 @@ impl App {
             if locked {
                 ui.disable();
             }
+            let trackpad = self.extras.as_ref().and_then(|x| x.trackpad());
+            (self.top.trackpad, self.side.trackpad) = (trackpad, trackpad);
             let events = if self.tab == View::Top { self.top.ui(ui, &scene) } else { self.side.ui(ui, &scene) };
             for e in events {
                 self.canvas_event(e);

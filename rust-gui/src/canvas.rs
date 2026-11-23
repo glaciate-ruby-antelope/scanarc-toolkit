@@ -94,6 +94,8 @@ pub struct Canvas {
     /// align tool: handle angle and how far the preview is turned (degrees)
     pub align: Option<f64>,
     pub rotation: f64,
+    /// the compositor says a trackpad (true) or wheel (false) is scrolling
+    pub trackpad: Option<bool>,
 }
 
 pub struct Scene<'a> {
@@ -123,6 +125,7 @@ impl Canvas {
         Canvas {
             view, img: None, xf: None, tex: None, zoom: 1.0, fit_zoom: None, cam: [0.0; 2], fit: true, size: Vec2::ZERO, draw: None,
             draw_from: None, drag: None, left_from: None, panning: false, align: None, rotation: 0.0,
+            trackpad: None,
         }
     }
 
@@ -466,18 +469,21 @@ impl Canvas {
                 Event::Zoom(f) => self.zoom_by(rect, at, f.clamp(0.5, 1.5)),
                 Event::MouseWheel { unit, delta, modifiers, source, phase } => {
                     if std::env::var_os("CLOUD2SECTION_DEBUG_INPUT").is_some() {
-                        eprintln!("[input] wheel {unit:?} {delta:?} {source:?} {phase:?} {modifiers:?}");
+                        eprintln!("[input] wheel {unit:?} {delta:?} {source:?} {phase:?} {modifiers:?} trackpad={:?}", self.trackpad);
                     }
-                    // A mouse wheel turns in steps ("lines"), a trackpad
-                    // scrolls in points. The device name says nothing useful.
-                    if unit == MouseWheelUnit::Point {
+                    // The compositor knows what scrolled. Without it: a wheel
+                    // turns in steps ("lines"), a trackpad scrolls in points.
+                    // The device name says nothing useful.
+                    if self.trackpad.unwrap_or(unit == MouseWheelUnit::Point) {
                         if modifiers.ctrl {
                             self.zoom_by(rect, at, 1.0 + (delta.y * 0.002).clamp(-0.5, 0.5));
                         } else {
                             self.pan_by(delta);
                         }
                     } else if delta.y != 0.0 {
-                        self.zoom_by(rect, at, 1.15f32.powf(delta.y));
+                        // a high-resolution wheel reports points, 15 a notch
+                        let notches = if unit == MouseWheelUnit::Point { delta.y / 15.0 } else { delta.y };
+                        self.zoom_by(rect, at, 1.15f32.powf(notches));
                     }
                 }
                 _ => {}

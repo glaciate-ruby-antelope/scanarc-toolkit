@@ -8,7 +8,7 @@ use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use std::io::Read;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -28,6 +28,7 @@ pub enum Ev {
 
 pub struct Extras {
     pub rx: Receiver<Ev>,
+    source: Arc<AtomicU8>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -39,13 +40,24 @@ impl Extras {
         let display = h.display.as_ptr() as usize;
         let (tx, rx) = channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let (flag, ctx) = (stop.clone(), cc.egui_ctx.clone());
+        let source = Arc::new(AtomicU8::new(0));
+        let (flag, ctx, src) = (stop.clone(), cc.egui_ctx.clone(), source.clone());
         let thread = std::thread::spawn(move || {
-            if let Err(e) = listen(display, tx, ctx, &flag) {
+            if let Err(e) = listen(display, tx, ctx, src, &flag) {
                 eprintln!("cloud2section: no pinch zoom / file drop on this desktop ({e})");
             }
         });
-        Some(Extras { rx, stop, thread: Some(thread) })
+        Some(Extras { rx, source, stop, thread: Some(thread) })
+    }
+
+    /// What last scrolled, as the compositor reports it: fingers on a
+    /// trackpad (true) or a wheel (false). None: not known.
+    pub fn trackpad(&self) -> Option<bool> {
+        match self.source.load(Ordering::Relaxed) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
     }
 
     /// Must run before the window (and with it the connection) is closed.
@@ -66,6 +78,7 @@ impl Drop for Extras {
 struct St {
     tx: Sender<Ev>,
     ctx: egui::Context,
+    source: Arc<AtomicU8>,
     scale: f64,
     offer: Option<wl_data_offer::WlDataOffer>,
     /// offers that carry files
@@ -91,7 +104,7 @@ unsafe extern "C" {
     fn poll(fds: *mut PollFd, n: std::ffi::c_ulong, timeout_ms: i32) -> i32;
 }
 
-fn listen(display: usize, tx: Sender<Ev>, ctx: egui::Context, stop: &AtomicBool) -> Result<(), String> {
+fn listen(display: usize, tx: Sender<Ev>, ctx: egui::Context, source: Arc<AtomicU8>, stop: &AtomicBool) -> Result<(), String> {
     let err = |e: &dyn std::fmt::Display| e.to_string();
     // SAFETY: the display lives as long as the window; `Extras::stop` joins
     // this thread before the window closes.
@@ -103,7 +116,7 @@ fn listen(display: usize, tx: Sender<Ev>, ctx: egui::Context, stop: &AtomicBool)
     let pointer = seat.get_pointer(&qh, ());
     let pinch = globals.bind::<gestures::ZwpPointerGesturesV1, _, _>(&qh, 1..=3, ()).ok().map(|g| g.get_pinch_gesture(&pointer, &qh, ()));
     let device = globals.bind::<ddm::WlDataDeviceManager, _, _>(&qh, 3..=3, ()).ok().map(|m| m.get_data_device(&seat, &qh, ()));
-    let mut st = St { tx, ctx, scale: 1.0, offer: None, files: vec![], conn: conn.clone() };
+    let mut st = St { tx, ctx, source, scale: 1.0, offer: None, files: vec![], conn: conn.clone() };
     while !stop.load(Ordering::Relaxed) {
         queue.dispatch_pending(&mut st).map_err(|e| err(&e))?;
         conn.flush().map_err(|e| err(&e))?;
@@ -158,6 +171,20 @@ impl Dispatch<pinch::ZwpPointerGesturePinchV1, ()> for St {
                 st.scale = scale;
             }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for St {
+    fn event(st: &mut Self, _: &wl_pointer::WlPointer, e: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        use wl_pointer::AxisSource as A;
+        if let wl_pointer::Event::AxisSource { axis_source } = e {
+            let v = match axis_source.into_result() {
+                Ok(A::Wheel | A::WheelTilt) => 1,
+                Ok(A::Finger | A::Continuous) => 2,
+                _ => 0,
+            };
+            st.source.store(v, Ordering::Relaxed);
         }
     }
 }
@@ -234,7 +261,6 @@ macro_rules! ignore {
 ignore!(
     wl_registry::WlRegistry => GlobalListContents,
     wl_seat::WlSeat => (),
-    wl_pointer::WlPointer => (),
     gestures::ZwpPointerGesturesV1 => (),
     ddm::WlDataDeviceManager => (),
 );
