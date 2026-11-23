@@ -61,9 +61,10 @@ on why. No change history (git has it).
   (`bash packaging/flatpak/build-flatpak.sh`).
 
 **Python/Rust coupling**: the GUI runs `run` and `export macro|dxf|images`
-through `c2s`; IFC is always Python. A change to `project.py`, `layout.py`,
-`freecad_macro.py`, `template_svg.py`, `projection.py`, `dxf_export.py` or
-`cli.py` (run, probe, info, init, export macro|images|dxf, cloud readers)
+through `c2s`, `export ifc` too. A change to `project.py`, `layout.py`,
+`freecad_macro.py`, `template_svg.py`, `projection.py`, `dxf_export.py`,
+`ifc_export.py` or
+`cli.py` (run, probe, info, init, export macro|images|dxf|ifc, cloud readers)
 must be mirrored in `rust-cli/src/`, or the `tests/test_rust_cli_*.py`
 comparisons fail. Shared text files in `resources/` (macro header/footer,
 init template, DXF template) are read by both and need no mirroring.

@@ -10,8 +10,8 @@ its output, and tests run both.
   rejected, GTK4 is the fallback.
 - **No FreeCAD workbench.** The `.FCMacro` + `path_remap.json` handoff stays. The
   macro and `ScanArc*.FCMacro` stay Python because they run inside FreeCAD.
-- **IFC is ported last**: no Rust equivalent of ifcopenshell, and a hand-written
-  one loses `ifcopenshell.validate`.
+- **IFC** is written by hand in `rust-cli/src/ifc.rs`. The bar used: same content
+  when read back with ifcopenshell, and its validator finds nothing.
 - Python falls back to numpy/Python when Rust isn't built
   (`CLOUD2SECTION_NO_RUST=1`, `CLOUD2SECTION_NO_RUST_CLI=1`).
 - **How equal is equal** (user): DXF — same content when read back; E57 —
@@ -31,10 +31,10 @@ Optional leftovers:
 - [ ] Re-measure the memory budgets (`cli._job_render_gb`, `_RAM_BYTES_PER_PT_*`,
       streaming threshold) on a real 200M+ point project
 
-**Stage 2 — CLI `c2s`: done except IFC, shipped (v0.69.0).** Done: cloud readers,
+**Stage 2 — CLI `c2s`: done. Shipped without IFC in v0.69.0.** Done: cloud readers,
 project, layout, tiles/`_cadview`, macro, `run` (in memory and streaming,
-georeference, `--only`), `init`, `probe`, `info`, `export macro|dxf|images`.
-- [ ] IFC4 export (last)
+georeference, `--only`), `init`, `probe`, `info`, `export macro|dxf|ifc|images`.
+- [x] IFC4 export
 - [ ] AppImage / .deb / .rpm
 - [ ] Open a Rust-made DXF in QCAD/LibreCAD by hand
 

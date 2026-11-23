@@ -157,10 +157,11 @@ def _spawn_env() -> QProcessEnvironment:
 # ── Which CLI runs a command: the Rust `c2s` or `python -m cloud2section` ──
 #
 # Stage 2 of docs/rust-migration.md: `c2s` (rust-cli/) reproduces `run`,
-# `export macro|dxf|images` exactly (oracle tests tests/test_rust_cli_*.py)
-# and is faster; IFC (and anything else) stays Python. Kill switch:
+# `export macro|dxf|ifc|images` (oracle tests tests/test_rust_cli_*.py) and is
+# faster; anything else stays Python. Kill switch:
 # CLOUD2SECTION_NO_RUST_CLI=1 -> always Python.
-_RUST_CLI_COMMANDS = {("run",), ("export", "macro"), ("export", "dxf"), ("export", "images")}
+_RUST_CLI_COMMANDS = {("run",), ("export", "macro"), ("export", "dxf"), ("export", "images"),
+                      ("export", "ifc")}
 
 
 def _rust_cli_path() -> Path | None:

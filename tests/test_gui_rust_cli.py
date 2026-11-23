@@ -1,6 +1,6 @@
 """The GUI's choice of CLI (gui_common._cli_command): the Rust `c2s` for run
-and export macro|dxf|images when it is found, `python -m cloud2section`
-otherwise (and always for IFC, and with CLOUD2SECTION_NO_RUST_CLI=1); c2s
+and export macro|dxf|ifc|images when it is found, `python -m cloud2section`
+otherwise (and with CLOUD2SECTION_NO_RUST_CLI=1); c2s
 started by the GUI leads its own process group like the Python CLI, so
 Cancel's killpg reaches it; resources come from the package folder."""
 
@@ -29,9 +29,9 @@ def test_routing(monkeypatch):
     monkeypatch.delenv("CLOUD2SECTION_NO_RUST_CLI", raising=False)
     monkeypatch.setattr(G, "_rust_cli_path", lambda: BIN)
     for args in (["run", "p.toml", "--no-macro"], ["export", "macro", "p.toml"],
-                 ["export", "dxf", "p.toml"], ["export", "images", "p.toml"]):
+                 ["export", "dxf", "p.toml"], ["export", "ifc", "p.toml"],
+                 ["export", "images", "p.toml"]):
         assert G._cli_command(args) == (str(BIN), args)
-    assert G._cli_command(["export", "ifc", "p.toml"])[0] == sys.executable
     assert G._cli_command(["probe", "p.toml", "x"])[0] == sys.executable
 
 

@@ -93,8 +93,8 @@ def _write(tmp_path, case):
     return p
 
 
-def _load_both(p, monkeypatch, chunk=None):
-    raw = p.with_suffix(".raw")
+def _load_both(p, monkeypatch, tmp_path, chunk=None):
+    raw = tmp_path / "cloud.raw"          # never next to the scan (user data)
     env = dict(os.environ)
     if chunk:
         env["C2S_E57_CHUNK_PTS"] = str(chunk)
@@ -123,7 +123,7 @@ def _max_ulp(a, b):
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_synthetic(tmp_path, monkeypatch, case):
     p = _write(tmp_path, case)
-    (xyz, rgb), (rx, rr) = _load_both(p, monkeypatch, chunk=CHUNK)
+    (xyz, rgb), (rx, rr) = _load_both(p, monkeypatch, tmp_path, chunk=CHUNK)
     if case in POSED_OR_TRIG:
         assert _max_ulp(rx, xyz) <= 1
     else:
@@ -135,11 +135,11 @@ def test_synthetic(tmp_path, monkeypatch, case):
 
 def test_cases_exercise_what_they_claim(tmp_path, monkeypatch):
     """Guard the oracle: the edge cases must actually produce the edge."""
-    (_, rgb), _ = _load_both(_write(tmp_path, "per_chunk_scale_rule"), monkeypatch, chunk=CHUNK)
+    (_, rgb), _ = _load_both(_write(tmp_path, "per_chunk_scale_rule"), monkeypatch, tmp_path, chunk=CHUNK)
     assert set(np.unique(rgb[:1000])) <= {0, 255} and rgb[1000:].max() > 1
-    (_, rgb), _ = _load_both(_write(tmp_path, "colour_then_none"), monkeypatch, chunk=CHUNK)
+    (_, rgb), _ = _load_both(_write(tmp_path, "colour_then_none"), monkeypatch, tmp_path, chunk=CHUNK)
     assert rgb is None
-    (xyz, _), _ = _load_both(_write(tmp_path, "scaled_pose_invalid_colour"), monkeypatch, chunk=CHUNK)
+    (xyz, _), _ = _load_both(_write(tmp_path, "scaled_pose_invalid_colour"), monkeypatch, tmp_path, chunk=CHUNK)
     assert 1000 < len(xyz) < 3001   # invalid points were dropped
 
 
@@ -173,7 +173,7 @@ def test_real_e57(tmp_path, monkeypatch, name):
     p = ROOT / "TestProject" / name
     if not p.exists():
         pytest.skip("TestProject not present")
-    (xyz, rgb), (rx, rr) = _load_both(p, monkeypatch)   # production chunk size
+    (xyz, rgb), (rx, rr) = _load_both(p, monkeypatch, tmp_path)   # production chunk size
     assert _max_ulp(rx, xyz) <= 1
     print(f"{name}: {int((rx != xyz).any(1).sum())} of {len(xyz)} points differ in the last bit")
     assert (rgb is None) == (rr is None)

@@ -125,6 +125,15 @@ pub fn export_dxf(toml: &Path, output: Option<&Path>, split: bool, res: &Path) -
     Ok((out, warnings))
 }
 
+/// `cloud2section export ifc [-o OUT]`.
+pub fn export_ifc(toml: &Path, output: Option<&Path>) -> R<(String, Vec<String>)> {
+    let (proj, meta_path, base) = export_paths(toml)?;
+    let ifc_path = output.map(Path::to_path_buf).unwrap_or_else(|| parent_join(toml, &format!("{base}.ifc")));
+    let layout = load_layout_persist(&meta_path)?;
+    let warnings = crate::ifc::write_ifc(&layout, &ifc_path, Some(&proj)).map_err(err)?;
+    Ok((format!("✓  IFC → {}\n", ifc_path.display()), warnings))
+}
+
 /// `cloud2section export images`.
 pub fn export_images(toml: &Path, output: Option<&Path>) -> R<(String, Vec<String>)> {
     let (_proj, meta_path, base) = export_paths(toml)?;

@@ -7,6 +7,7 @@
 pub mod cadimage;
 pub mod clouds;
 pub mod freecad_macro;
+pub mod ifc;
 pub mod layout;
 pub mod commands;
 pub mod dxf;
