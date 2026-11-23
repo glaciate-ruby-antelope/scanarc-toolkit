@@ -35,11 +35,16 @@ if [ -x .venv/bin/python ]; then
             || { echo "ERROR: rust-cli failed to build -- not building."; exit 1; }
     fi
     echo "--- Running tests ---"
+    # Test THIS checkout, whatever path the venv's editable install points at
+    # (a venv synced from another machine has that machine's paths baked in,
+    # and the tests' `python -m cloud2section` subprocesses then fail).
+    export PYTHONPATH="$PROJECT_ROOT"
     QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/ -q -W ignore::DeprecationWarning \
         || { echo "ERROR: tests failed -- not building."; exit 1; }
     # The Flatpak ships the native core, so both paths must pass.
     CLOUD2SECTION_NO_RUST=1 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/ -q -W ignore::DeprecationWarning \
         || { echo "ERROR: tests (numpy path) failed -- not building."; exit 1; }
+    unset PYTHONPATH
 fi
 
 # Gentle reminder when the pinned libraries haven't been refreshed for a while.
