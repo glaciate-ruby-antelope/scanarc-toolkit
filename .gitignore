@@ -9,7 +9,7 @@ __pycache__/
 .flatpak-builder/
 
 # Local test project (not part of the repo)
-/TestProject/
+/TestProject
 
 # Background-render shadow snapshots (GUI render queue)
 .*.autogen.toml
