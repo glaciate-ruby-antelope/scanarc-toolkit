@@ -85,12 +85,12 @@ pub enum Act {
     /// Export after the "render first?" / overwrite questions.
     ExportChecked(Export),
     ExportRun(Export),
-    RenderThenExport(Export),
     EnableTiles(Box<Act>),
     DeclineTiles(Vec<String>, Option<Box<Act>>),
     /// Ask about tiles if needed, then export.
     ExportTiled(Export),
     Delete,
+    SiteSettings,
     CancelJob,
     CancelLoad,
 }
@@ -216,6 +216,8 @@ pub struct Settings {
     pub p: ProjectFields,
     pub origin: [String; 3],
     pub tab: usize,
+    /// middle of a georeferenced scan (E, N)
+    pub scan: Option<[f64; 2]>,
 }
 
 pub struct App {
@@ -253,11 +255,16 @@ pub struct App {
     pub show_licences: bool,
     pub settings: Option<Settings>,
     align_start: f64,
+    /// middle of the clouds' raw bounds when they are georeferenced
+    scan_centre: Option<[f64; 2]>,
+    pub font_applied: Option<Option<(String, f32)>>,
     /// tree rename in progress: what, text
     pub renaming: Option<(Key, String)>,
     /// last duplicate-name warning shown (one per name)
     dup_warned: Option<(Key, String)>,
     pub tree_drag: Option<(Kind, usize)>,
+    /// the local zero is far from the scan: rendering makes no sense
+    bad_zero: bool,
     pub quitting: bool,
     /// pinch + file drop on Wayland
     pub extras: Option<crate::wayland::Extras>,
@@ -273,8 +280,8 @@ impl App {
             counts: Counts::default(), loader: None, job: None, queue_at: None, shadow: None, run_launch_dirty: BTreeSet::new(),
             pending_export: None, tiling_declined: HashSet::new(), log: Log::default(), status: None, dialogs: VecDeque::new(), file_rx: None,
             file_dialog: system_file_dialog(ctx), cli: Cli::this_program(), cfg, system_theme, show_log: false, show_info: false,
-            show_about: false, show_licences: false, settings: None, align_start: 0.0, renaming: None, dup_warned: None, tree_drag: None,
-            quitting: false, extras: None, title: String::new(),
+            show_about: false, show_licences: false, settings: None, align_start: 0.0, scan_centre: None, font_applied: None, renaming: None, dup_warned: None, tree_drag: None,
+            bad_zero: false, quitting: false, extras: None, title: String::new(),
         }
     }
 
@@ -380,6 +387,8 @@ impl App {
         self.commit_at = None;
         self.settings = None;
         self.status = None;
+        self.scan_centre = None;
+        self.bad_zero = false;
     }
 
     /// The one selected thing, if exactly one is selected.
@@ -746,12 +755,6 @@ impl App {
             Act::ExportChecked(k) => self.export_checked(k),
             Act::ExportRun(k) => self.export_run(k),
             Act::ExportTiled(k) => self.offer_tiling(Act::ExportRun(k), Some(Act::ExportRun(k))),
-            Act::RenderThenExport(k) => {
-                let stale = self.s.stale_names();
-                let all: BTreeSet<String> = self.s.element_ids().into_iter().collect();
-                self.pending_export = Some(k);
-                self.generate(if stale == all { vec![] } else { stale.into_iter().collect() });
-            }
             Act::EnableTiles(then) => {
                 self.s.state.project.tile_big_png = true;
                 if let Some(st) = &mut self.settings {
@@ -772,6 +775,12 @@ impl App {
                 }
             }
             Act::Delete => self.delete_selected(),
+            Act::SiteSettings => {
+                self.open_settings();
+                if let Some(s) = &mut self.settings {
+                    s.tab = 2;
+                }
+            }
             Act::CancelJob => self.cancel_job(),
             Act::CancelLoad => {
                 self.loader = None;
@@ -1110,20 +1119,36 @@ impl App {
             ));
             return;
         }
-        let p = &self.s.state.project;
         let geo = c2s::preview::georeferenced(&boxes);
+        let merged = c2s::preview::merged(&boxes);
+        self.scan_centre = merged.filter(|_| geo).map(|b| [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]);
+        let p = &self.s.state.project;
         if geo && (p.origin_e.is_none() || p.origin_n.is_none()) {
             self.top.rotation = 0.0;
-            self.say("Georeferenced point cloud detected (CH1903+/LV95) — enter a local zero in Project settings → Site before it can be previewed.", 8);
+            self.ask_zero("This point cloud is georeferenced (CH1903+/LV95). Choose the local zero of the project, such as the main door threshold: it \
+                becomes 0 / 0 in the drawings.".into());
             return;
         }
         let t = c2s::project::world_transform([p.origin_e, p.origin_n, p.origin_elevation], p.north_deg, geo);
+        if let Some(m) = c2s::project::far_zero(merged, &t).filter(|_| geo) {
+            self.top.rotation = 0.0;
+            self.bad_zero = true;
+            self.ask_zero(m);
+            return;
+        }
+        self.bad_zero = false;
+        self.s.forget_empty();
         // a running batch renders the old state anyway
         self.cancel_background();
         let label = self.cloud_label();
         self.say_on(format!("Loading {label}…"));
         let ctx = self.ctx.clone();
         self.loader = Some(Loader::start(paths, t, label, move || ctx.request_repaint()));
+    }
+
+    /// The local zero is missing or can't be right.
+    fn ask_zero(&mut self, text: String) {
+        self.ask("Local zero", text, vec![("Open Site settings", Some(Act::SiteSettings)), ("Later", None)]);
     }
 
     fn poll_loader(&mut self) {
@@ -1281,7 +1306,7 @@ impl App {
             return;
         }
         let Some(toml) = self.s.toml_path.clone() else { return };
-        if self.s.state.clouds.is_empty() || !self.s.missing_clouds().is_empty() {
+        if self.s.state.clouds.is_empty() || self.bad_zero || !self.s.missing_clouds().is_empty() {
             return;
         }
         let names = self.s.batch();
@@ -1335,6 +1360,7 @@ impl App {
         let key = match &j.kind {
             JobKind::Background => {
                 self.cancel_background();
+                self.pending_export = None;
                 self.queue_at = None; // stopped on purpose: wait for the next edit
                 self.say("Background render cancelled", 3);
                 return;
@@ -1344,6 +1370,7 @@ impl App {
         };
         self.job = None;
         self.s.rendering = false;
+        self.s.inflight.clear();
         self.pending_export = None;
         self.log.end(key, "✗ Cancelled");
         self.say("Cancelled", 3);
@@ -1386,11 +1413,26 @@ impl App {
             self.log.end("background", "✓ Background render done");
             self.say(format!("Background render done ({} image(s))", names.len()), 5);
             self.renumber();
+            self.note_rendered(&names);
+            if let Some(k) = self.pending_export.take() {
+                self.export(k);
+            }
             self.kick_queue();
         } else {
             self.s.failed.extend(names);
+            self.pending_export = None;
             self.log.end("background", &format!("✗ Background render exited {code}"));
             self.say("Background render failed — see Log (Ctrl+L)", 8);
+        }
+    }
+
+    /// Say which elements had nothing to show (once, until they change).
+    fn note_rendered(&mut self, names: &BTreeSet<String>) {
+        let empty = self.s.note_rendered(names);
+        if !empty.is_empty() {
+            let text = format!("No scan points at {} — no image. Move it onto the scan.", empty.join(", "));
+            self.log.text += &format!("{text}\n");
+            self.say(text, 10);
         }
     }
 
@@ -1411,6 +1453,8 @@ impl App {
             }
             self.say("Done", 4);
             self.renumber();
+            let names: BTreeSet<String> = if only.is_empty() { self.s.element_ids().into_iter().collect() } else { only.iter().cloned().collect() };
+            self.note_rendered(&names);
             match pending {
                 Some(k) => self.export_checked(k),
                 // tiling turned on: the macro must be rewritten with tiles
@@ -1439,15 +1483,21 @@ impl App {
         if self.unsaved && !self.write_project() {
             return;
         }
-        let n = self.s.stale_names().len();
-        if n == 0 {
+        let stale = self.s.stale_names();
+        if stale.is_empty() {
             self.export_checked(k);
-        } else {
-            self.ask("Render images first?", format!("{n} image(s) are missing or out of date.\nRender them now, then export?"), vec![
-                ("Render and export", Some(Act::RenderThenExport(k))),
-                ("Cancel", None),
-            ]);
+            return;
         }
+        // Images are out of date: render them and go on by itself. A batch
+        // already rendering them is left to finish.
+        let list = stale.iter().cloned().collect::<Vec<_>>().join(", ");
+        self.say_on(format!("Rendering {list}, then exporting {}…", k.label()));
+        self.pending_export = Some(k);
+        if stale.is_subset(&self.s.inflight) {
+            return;
+        }
+        let all: BTreeSet<String> = self.s.element_ids().into_iter().collect();
+        self.generate(if stale == all { vec![] } else { stale.into_iter().collect() });
     }
 
     /// Offer tiles if some image is too big for CAD, then go on with `yes`
@@ -1526,7 +1576,8 @@ impl App {
     pub fn open_settings(&mut self) {
         let p = self.s.state.project.clone();
         let origin = [p.origin_e, p.origin_n, p.origin_elevation].map(state::fmt_origin);
-        self.settings = Some(Settings { p, origin, tab: 0 });
+        let scan = self.scan_centre;
+        self.settings = Some(Settings { p, origin, tab: 0, scan });
     }
 
     pub fn save_settings(&mut self) {

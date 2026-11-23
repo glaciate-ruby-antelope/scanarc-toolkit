@@ -21,6 +21,8 @@ pub struct Config {
     pub appearance: Appearance,
     pub window: [f32; 2],
     pub side_width: f32,
+    /// text and control size, 1 = the desktop's own
+    pub ui_scale: f32,
 }
 
 fn dir() -> Option<PathBuf> {
@@ -33,7 +35,7 @@ impl Config {
     /// Settings that are never saved (tests).
     pub fn in_memory() -> Self {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into());
-        Config { file: None, last_dir: home, appearance: Appearance::Auto, window: [1400.0, 860.0], side_width: 340.0 }
+        Config { file: None, last_dir: home, appearance: Appearance::Auto, window: [1400.0, 860.0], side_width: 380.0, ui_scale: 1.0 }
     }
 
     pub fn load() -> Self {
@@ -52,13 +54,16 @@ impl Config {
         if let Some(w) = num(&v["side_width"], 320.0, 2000.0) {
             c.side_width = w;
         }
+        if let Some(s) = num(&v["ui_scale"], 0.5, 3.0) {
+            c.ui_scale = s;
+        }
         c
     }
 
     pub fn save(&self) {
         let Some(f) = &self.file else { return };
         let a = Appearance::ALL.iter().find(|a| a.0 == self.appearance).map(|a| a.1).unwrap_or("auto");
-        let v = json!({"last_dir": self.last_dir, "appearance": a, "window": self.window, "side_width": self.side_width});
+        let v = json!({"last_dir": self.last_dir, "appearance": a, "window": self.window, "side_width": self.side_width, "ui_scale": self.ui_scale});
         if let Some(d) = f.parent() {
             let _ = std::fs::create_dir_all(d);
         }

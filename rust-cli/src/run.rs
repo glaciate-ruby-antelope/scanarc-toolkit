@@ -742,6 +742,9 @@ pub fn run(toml: &Path, only: &[String], jobs: i64, no_macro: bool, res_dir: &Pa
         return Err(click_err("This project's point cloud(s) look georeferenced (CH1903+/LV95 -- their bounding box is nowhere near the origin), but no local zero is set. Set origin_e/origin_n (and usually origin_elevation) under [project] before rendering."));
     }
     let transform = resolve_world_transform(&proj, georef);
+    if let Some(m) = crate::project::far_zero(merged, &transform).filter(|_| georef) {
+        return Err(click_err(m));
+    }
 
     // --only
     let mut filter: Option<Vec<String>> = (!only.is_empty()).then(|| only.to_vec());
@@ -968,6 +971,9 @@ pub fn probe(toml: &Path, section: &str) -> R<()> {
         return Err(click_err("This project's point cloud(s) look georeferenced (CH1903+/LV95 -- their bounding box is nowhere near the origin), but no local zero is set. Set origin_e/origin_n (and usually origin_elevation) under [project] before probing."));
     }
     let transform = resolve_world_transform(&proj, georef);
+    if let Some(m) = crate::project::far_zero(merged, &transform).filter(|_| georef) {
+        return Err(click_err(m));
+    }
     if !transform.is_identity() {
         println!("  [NOTE] project origin/rotation set -- coordinates below are in the LOCAL frame (post-transform), not raw LV95/scanner coordinates (see CLAUDE.md's Georeference section).");
     }

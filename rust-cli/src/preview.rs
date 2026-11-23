@@ -257,8 +257,12 @@ pub fn frame_mismatch(boxes: &CloudBoxes) -> Option<String> {
     ))
 }
 
+/// Raw XY bounds of all clouds together.
+pub fn merged(boxes: &CloudBoxes) -> Option<[f64; 4]> {
+    boxes.iter().filter_map(|b| b.1).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+}
+
 /// Are the clouds georeferenced, judged on their merged bounds?
 pub fn georeferenced(boxes: &CloudBoxes) -> bool {
-    let merged = boxes.iter().filter_map(|b| b.1).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
-    crate::project::is_georeferenced(merged, crate::project::GEO_TOL_M)
+    crate::project::is_georeferenced(merged(boxes), crate::project::GEO_TOL_M)
 }

@@ -277,3 +277,136 @@ fn unsaved_changes_are_never_lost_silently() {
     h.run_steps(3);
     assert!(h.state().quitting);
 }
+
+/// Looking at something must never change it (the panel once clamped every
+/// coordinate beyond ±99999 and saved that).
+#[test]
+fn showing_values_never_changes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("x.toml");
+    std::fs::write(&p, "[project]\nname = 'x'\ndrawn_date = '01/01/2026'\nnorth_deg = 725.123\norigin_e = 2730552.123\norigin_n = 1182468.456\n\n\
+        [[facades]]\nname = 'N'\npoints = [[389321.12345, -48776.98765], [389328.0, 1234567.8912]]\n\n\
+        [[sections]]\nname = 'A - A'\npoints = [[-3000000.5, 0.123456], [1.0, 2.0]]\nw_front = 123456.789\nw_back = -5.4321\ncut_point_size = 20000\n\n\
+        [[plans]]\nname = 'EG'\nz_bottom = 1523.4567\nz_top = 98765.4321\n\n\
+        [[plans.regions]]\nname = 'r'\npoints = [[389316.96471, -48776.18312], [389328.5, -48765.5]]\nz_bottom = -4000.123\nz_top = 5000.9876\nangle_deg = 400.12345\n").unwrap();
+    let mut h = harness();
+    h.state_mut().load_project(&p);
+    h.run_steps(3);
+    h.state_mut().s.dirty.clear();
+    h.state_mut().unsaved = false;
+    let before = h.state().s.state.clone();
+    for k in [Key::Item(Kind::Facade, 0), Key::Item(Kind::Section, 0), Key::Item(Kind::Plan, 0), Key::Region(0, 0)] {
+        for tab in [View::Top, View::Side] {
+            h.state_mut().select(k, true);
+            h.state_mut().show_tab(tab);
+            h.run_steps(4);
+        }
+        // click into the first number and out again
+        let fields: Vec<_> = h.query_all_by_role(egui::accesskit::Role::SpinButton).map(|n| n.rect().center()).collect();
+        assert!(!fields.is_empty());
+        for c in fields {
+            h.drag_at(c);
+            h.drop_at(c);
+            h.run_steps(3);
+            h.key_press(egui::Key::Tab);
+            h.run_steps(3);
+        }
+        assert_eq!(h.state().s.state, before, "{k:?}");
+    }
+    h.state_mut().open_settings();
+    for t in 0..5 {
+        h.state_mut().settings.as_mut().unwrap().tab = t;
+        h.run_steps(3);
+    }
+    h.state_mut().save_settings();
+    h.run_steps(3);
+    let a = h.state();
+    assert_eq!(a.s.state.project.north_deg, 725.123);
+    assert_eq!((&a.s.state.facades, &a.s.state.sections, &a.s.state.plans), (&before.facades, &before.sections, &before.plans));
+}
+
+/// An element without points doesn't hold up the exports, and nothing is
+/// rendered again when nothing changed.
+#[test]
+fn exports_one_after_another() {
+    if roof().is_none() {
+        return;
+    }
+    use c2s_gui::app::Export;
+    let dir = tempfile::tempdir().unwrap();
+    let toml = project(dir.path(), &format!("{ELEMENTS}\n[[facades]]\nname = 'Nowhere'\npoints = [[900.0, 900.0], [950.0, 900.0]]\n"));
+    let mut h = harness();
+    h.state_mut().load_project(&toml);
+    until(&mut h, 60, "preview", |a| a.loader.is_none() && a.top.has_image());
+    // the first export renders by itself, without a question
+    h.state_mut().act(Act::Export(Export::Macro));
+    assert!(h.state().dialogs.is_empty());
+    until(&mut h, 60, "macro", |a| a.job.is_none() && a.s.inflight.is_empty() && a.log.text.contains("✓ Export done"));
+    let runs = |a: &App| a.log.text.matches("cloud2section run").count();
+    let n = runs(h.state());
+    for (k, f) in [(Export::Ifc, "House.ifc"), (Export::Dxf, "House.dxf"), (Export::Macro, "House.FCMacro")] {
+        h.state_mut().act(Act::Export(k));
+        until(&mut h, 30, f, |a| a.job.is_none());
+        assert!(dir.path().join(f).exists() && h.state().dialogs.is_empty());
+    }
+    assert_eq!(runs(h.state()), n, "nothing changed, so nothing may render again\n{}", h.state().log.text);
+    let a = h.state();
+    assert!(a.s.is_empty_element(&a.s.state.facades[1]) && a.log.text.contains("No scan points at Nowhere"));
+    shot(&mut h, "12_no_points");
+    // moving it onto the scan gives it a new chance
+    h.state_mut().edit(Kind::Facade, 1, |e| (e.p1, e.p2) = ([10.0, -9.0], [-10.0, -9.0]));
+    assert!(h.state().s.stale_names().contains("Nowhere"));
+}
+
+fn lv95_cloud(dir: &Path) -> PathBuf {
+    let p = dir.join("lv95.las");
+    let mut b = las::Builder::from((1, 2));
+    b.transforms = las::Vector {
+        x: las::Transform { scale: 0.001, offset: 2730000.0 },
+        y: las::Transform { scale: 0.001, offset: 1182000.0 },
+        z: las::Transform { scale: 0.001, offset: 0.0 },
+    };
+    let mut w = las::Writer::from_path(&p, b.into_header().unwrap()).unwrap();
+    for i in 0..40_000 {
+        let (a, c) = ((i % 200) as f64 * 0.1, (i / 200) as f64 * 0.15);
+        w.write_point(las::Point { x: 2730542.0 + a, y: 1182453.0 + c, z: 800.0 + (i % 7) as f64, ..Default::default() }).unwrap();
+    }
+    w.close().unwrap();
+    p
+}
+
+/// The user's case: a local zero 390 km from the scan.
+#[test]
+fn a_far_local_zero_is_explained_and_fixed() {
+    let dir = tempfile::tempdir().unwrap();
+    lv95_cloud(dir.path());
+    let p = dir.path().join("p.toml");
+    std::fs::write(&p, "[project]\nname = 'p'\norigin_e = 2341231.0\norigin_n = 1231231.0\norigin_elevation = 800.0\n\n\
+        [[clouds]]\nname = 'c'\npath = 'lv95.las'\n\n[[plans]]\nname = 'EG'\nz_bottom = 0.0\nz_top = 5.0\n").unwrap();
+    let mut h = harness();
+    h.state_mut().load_project(&p);
+    h.run_steps(3);
+    assert!(h.state().loader.is_none() && !h.state().top.has_image());
+    let text = h.state().dialogs[0].text.clone();
+    assert!(text.contains("km away") && text.contains("E 2730552"), "{text}");
+    // the command line refuses too
+    let o = std::process::Command::new(&h.state().cli.0).args(["run", p.to_str().unwrap()]).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("km away"));
+    shot(&mut h, "13_far_zero");
+    h.get_by_label("Open Site settings").click();
+    h.run_steps(4);
+    shot(&mut h, "14_site");
+    h.get_by_label("Use the middle of the scan").click();
+    h.run_steps(3);
+    h.get_by_label("Save").click();
+    h.run_steps(2);
+    until(&mut h, 30, "preview", |a| a.loader.is_none() && a.top.has_image());
+    assert_eq!(h.state().s.state.project.origin_e, Some(2730552.0));
+    until(&mut h, 30, "render", |a| a.job.is_none() && a.s.dirty.is_empty() && a.s.inflight.is_empty());
+    assert!(dir.path().join("sections/900 EG.png").is_file(), "{}", h.state().log.text);
+    // the align handle is on the building and turns the preview in place
+    h.state_mut().toggle_align();
+    h.state_mut().align_to(20.0);
+    h.run_steps(3);
+    shot(&mut h, "15_align_lv95");
+}

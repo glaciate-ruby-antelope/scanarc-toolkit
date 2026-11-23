@@ -43,7 +43,9 @@ georeference, `--only`), `init`, `probe`, `info`, `export macro|dxf|ifc|images`.
 proven against the Python GUI by `tests/test_rust_gui_core.py` (TOML, 300 random
 edit sequences, preview pixels). `rust-gui/tests/window.rs` drives the real window
 headless: drawing, dragging, undo, zoom, queue, all exports, save prompts.
-- [ ] User tries it on a real project (pinch, file drop, file dialogs, dragging)
+- [x] First try by the user: scroll, pinch, drag, dark mode, macro/DXF/IFC work
+- [ ] Second try: facades/sections, align, exports, look; file drop and dialogs
+- [ ] E57 decode: 245M points take 31 s against 22 s in Python
 - [ ] Every rule in docs/gui-behavior.md re-checked
 - [ ] Ship it: Flatpak, licence list, update tools
 
@@ -55,6 +57,14 @@ Deliberate differences from the Python GUI:
   handles instead of under them; Escape cancels drawing.
 - Wheel vs trackpad: the compositor's own `axis_source`; only without it, the
   scroll unit (lines = wheel, points = trackpad).
+- A local zero more than 10 km from a georeferenced scan is refused (GUI and
+  `c2s run`/`probe`), with the scan's position: float32 is too coarse there, which
+  gives stripes. Python renders the stripes.
+- An element without scan points is remembered as such and no longer counts as
+  out of date; exports render what they need and go on without asking.
+- Showing a number never changes it (`number()` in `ui.rs`; a test checks it: the
+  first version clamped coordinates to ±99999 and saved that).
+- The align handle sits in the middle of the image when the zero lies outside it.
 - winit 0.30 has no pinch and no file drop on Wayland: `wayland.rs` adds both.
 
 **Then: remove Python** (package, venv, Python in the Flatpak, oracle tests).

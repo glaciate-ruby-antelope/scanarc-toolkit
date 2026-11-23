@@ -91,7 +91,8 @@ pub struct Canvas {
     /// left press on empty canvas, waiting to see whether it becomes a pan
     left_from: Option<Pos2>,
     panning: bool,
-    /// align tool: handle angle and how far the preview is turned (degrees)
+    /// align tool: handle angle and how far the preview is turned (degrees),
+    /// about `pivot`
     pub align: Option<f64>,
     pub rotation: f64,
     /// the compositor says a trackpad (true) or wheel (false) is scrolling
@@ -173,6 +174,14 @@ impl Canvas {
     fn scene(&self, rect: Rect, p: Pos2) -> P {
         let d = (p - rect.center()) / self.zoom;
         [self.cam[0] + d.x as f64, self.cam[1] + d.y as f64]
+    }
+
+    /// Where the align handle sits and the preview turns (scene): the local
+    /// zero, or the middle of the image when the zero lies outside it. Only
+    /// the display turns here, so the choice doesn't change the result.
+    fn pivot(&self, xf: &Xf) -> P {
+        let z = xf.to_scene([0.0, 0.0]);
+        if z[0] >= 0.0 && z[1] >= 0.0 && z[0] <= xf.w && z[1] <= xf.h { z } else { [xf.w / 2.0, xf.h / 2.0] }
     }
 
     fn zoom_by(&mut self, rect: Rect, at: Pos2, factor: f32) {
@@ -500,7 +509,7 @@ impl Canvas {
         painter.rect_filled(rect, 0.0, paper);
         let Some(xf) = self.xf else {
             let c = if sc.dark { Color32::GRAY } else { Color32::DARK_GRAY };
-            painter.text(rect.center(), Align2::CENTER_CENTER, "Add a point cloud to see it here.", FontId::proportional(15.0), c);
+            painter.text(rect.center(), Align2::CENTER_CENTER, "Add a point cloud to see it here.", FontId::proportional(18.0), c);
             return out;
         };
         if self.fit {
@@ -551,7 +560,7 @@ impl Canvas {
         }
         if let (Some(a), Some(xf)) = (self.align, self.xf) {
             let o = g::align_offset(a, ALIGN_R);
-            let c = self.screen(rect, xf.to_scene([0.0, 0.0]));
+            let c = self.screen(rect, self.pivot(&xf));
             if (c + vec2(o[0] as f32, o[1] as f32) - at).length() <= 14.0 {
                 self.drag = Some(Drag {
                     key: Key::Region(0, 0), part: Part::Align, grab: [0.0; 2], start_world: [0.0; 2], start: ([0.0; 2], [0.0; 2]),
@@ -576,7 +585,7 @@ impl Canvas {
     fn moving(&mut self, sc: &Scene, rect: Rect, at: Pos2, shift: bool, delta: Vec2, out: &mut Vec<Ev>) {
         if self.drag.as_ref().is_some_and(|d| d.part == Part::Align) {
             if let Some(xf) = self.xf {
-                let d = at - self.screen(rect, xf.to_scene([0.0, 0.0]));
+                let d = at - self.screen(rect, self.pivot(&xf));
                 let a = g::align_angle(d.x as f64, d.y as f64);
                 self.align = Some(a);
                 out.push(Ev::Align(a));
@@ -616,7 +625,7 @@ impl Canvas {
 
     fn paint(&mut self, ctx: &egui::Context, painter: &Painter, rect: Rect, sc: &Scene, xf: &Xf) {
         if let Some(id) = self.texture(ctx, sc.dark) {
-            let pivot = xf.to_scene([0.0, 0.0]);
+            let pivot = self.pivot(xf);
             let (s, c) = self.rotation.to_radians().sin_cos();
             let mut mesh = Mesh::with_texture(id);
             for (p, uv) in [([0.0, 0.0], (0.0, 0.0)), ([xf.w, 0.0], (1.0, 0.0)), ([xf.w, xf.h], (1.0, 1.0)), ([0.0, xf.h], (0.0, 1.0))] {
@@ -642,7 +651,7 @@ impl Canvas {
         let to = |p: P| self.screen(rect, xf.to_scene(p));
         let label = |pos: Pos2, name: &str| {
             let c = if sc.dark { Color32::from_gray(235) } else { Color32::from_gray(10) };
-            painter.text(pos, Align2::LEFT_TOP, name, FontId::proportional(13.0), c);
+            painter.text(pos, Align2::LEFT_TOP, name, FontId::new(15.0, egui::FontFamily::Name("bold".into())), c);
         };
         let wide = if sel { 3.5 } else { 2.5 };
         match (self.view, key) {
@@ -745,7 +754,7 @@ impl Canvas {
                 v += 1.0;
             }
         }
-        let c = self.screen(rect, xf.to_scene([0.0, 0.0]));
+        let c = self.screen(rect, self.pivot(xf));
         let o = g::align_offset(angle, ALIGN_R);
         let h = c + vec2(o[0] as f32, o[1] as f32);
         let orange = rgba(255, 140, 0, 240);

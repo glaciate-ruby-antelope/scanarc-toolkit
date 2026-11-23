@@ -14,7 +14,7 @@ use crate::pyjson::dumps_indent2;
 use crate::run::unlink_render_artifacts;
 use crate::state::{section_letter_name, Element, Kind, State};
 use serde_json::{json, Value as J};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 pub struct Session {
@@ -28,6 +28,9 @@ pub struct Session {
     pub failed: BTreeSet<String>,
     /// A render subprocess is running: sections.json must not be touched.
     pub rendering: bool,
+    /// Elements (as they were) whose render produced no image: no points there.
+    /// Not stale again until they change.
+    no_image: HashMap<u64, Element>,
     /// Set whenever something was enqueued (the UI re-arms its timer).
     pub enqueued: bool,
 }
@@ -38,7 +41,7 @@ impl Session {
     pub fn new(state: State, toml_path: Option<PathBuf>) -> Self {
         Session {
             state, toml_path, dirty: BTreeSet::new(), inflight: BTreeSet::new(), failed: BTreeSet::new(), rendering: false,
-            enqueued: false,
+            no_image: HashMap::new(), enqueued: false,
         }
     }
 
@@ -105,6 +108,35 @@ impl Session {
     pub fn batch(&self) -> Vec<String> {
         let valid: BTreeSet<String> = self.element_ids().into_iter().collect();
         self.dirty.iter().filter(|n| !self.failed.contains(*n) && valid.contains(*n)).cloned().collect()
+    }
+
+    /// After a successful run over `names`: those still without an up-to-date
+    /// image have no points in their slab. Their outdated image, if any, is
+    /// removed, so no export can show it. Returns the names.
+    pub fn note_rendered(&mut self, names: &BTreeSet<String>) -> Vec<String> {
+        let stale = self.stale_names();
+        let mut out = Vec::new();
+        for (k, uid, id) in self.ids_snapshot() {
+            if !names.contains(&id) || !stale.contains(&id) || self.dirty.contains(&id) {
+                continue;
+            }
+            if let Some(e) = self.state.items(k).iter().find(|e| e.uid == uid).cloned() {
+                self.drop_render(k, &id);
+                self.no_image.insert(uid, e);
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// This element, as it is now, has no points to show.
+    pub fn is_empty_element(&self, e: &Element) -> bool {
+        self.no_image.get(&e.uid) == Some(e)
+    }
+
+    /// The clouds or their position changed: every element deserves a new try.
+    pub fn forget_empty(&mut self) {
+        self.no_image.clear();
     }
 
     // ── identities ──────────────────────────────────────────────────────
@@ -463,7 +495,11 @@ impl Session {
     /// Identities whose PNG is missing or out of date.
     pub fn stale_names(&self) -> BTreeSet<String> {
         let names: BTreeSet<String> = self.element_ids().into_iter().collect();
-        let Some((_, data)) = self.read_meta() else { return names };
+        let Some((_, data)) = self.read_meta() else {
+            return names.into_iter().filter(|n| !self.ids_snapshot().iter().any(|(k, uid, id)| {
+                id == n && !self.dirty.contains(id) && self.state.items(*k).iter().any(|e| e.uid == *uid && self.is_empty_element(e))
+            })).collect();
+        };
         let images = data["images"].as_array().cloned().unwrap_or_default();
         let numbers = self.numbering();
         let mut stale: BTreeSet<String> = self.dirty.union(&self.inflight).cloned().collect();
@@ -472,7 +508,9 @@ impl Session {
                 continue;
             }
             let Some(img) = images.iter().rev().find(|i| i["name"] == id.as_str()) else {
-                stale.insert(id);
+                if !self.is_empty_element(e) {
+                    stale.insert(id);
+                }
                 continue;
             };
             let fp = PathBuf::from(img["filepath"].as_str().unwrap_or(""));

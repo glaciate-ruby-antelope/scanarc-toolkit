@@ -7,6 +7,7 @@ pub mod config;
 pub mod geometry;
 pub mod loader;
 pub mod proc;
+pub mod style;
 pub mod theme;
 pub mod ui;
 pub mod wayland;

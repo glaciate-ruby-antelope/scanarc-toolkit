@@ -365,6 +365,28 @@ pub fn world_transform(origin: [Option<f64>; 3], north_deg: f64, georeferenced: 
     Transform { translate, rotate_ccw_deg: -north_deg }
 }
 
+/// A georeferenced cloud further than this (m) from its local zero is refused:
+/// single-precision coordinates would be coarser than a pixel (stripes), and
+/// everything lands far from the CAD origin.
+pub const FAR_ZERO_M: f64 = 10_000.0;
+
+/// Why the local zero can't be right for clouds with these raw XY bounds, or
+/// None if it is near enough.
+pub fn far_zero(bbox: Option<[f64; 4]>, t: &Transform) -> Option<String> {
+    let b = bbox?;
+    let [tx, ty, _] = t.translate;
+    let gap = |lo: f64, hi: f64| if lo > 0.0 { lo } else if hi < 0.0 { -hi } else { 0.0 };
+    let d = gap(b[0] + tx, b[2] + tx).hypot(gap(b[1] + ty, b[3] + ty));
+    if d <= FAR_ZERO_M {
+        return None;
+    }
+    Some(format!(
+        "The local zero (E {:.0}, N {:.0}) is {:.0} km away from the point cloud, which lies around E {:.0}, N {:.0}. Set the local zero to a point \
+         at the building (Project settings > Site, or origin_e/origin_n in the project file).",
+        -tx, -ty, d / 1000.0, (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
+    ))
+}
+
 /// `project.resolve_world_transform`.
 pub fn resolve_world_transform(p: &Project, georeferenced: bool) -> Transform {
     world_transform([p.origin_e, p.origin_n, p.origin_elevation], p.north_deg, georeferenced)
