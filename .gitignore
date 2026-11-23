@@ -23,3 +23,6 @@ __pycache__/
 
 # setuptools leftovers (pip install)
 /build/
+
+# Reference exports over the sample scans (tools/reference.py)
+/reference/

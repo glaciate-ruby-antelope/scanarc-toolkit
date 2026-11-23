@@ -166,8 +166,8 @@ render_mode = "surface"
 # angle_deg = 0.0           # degrees CCW from +X about its own centre
 ```
 
-- `render_mode`: `xray` by default for plans/sections, `surface` for facades;
-  falls back to xray when the cloud has no colour.
+- `render_mode`: the project default is `xray`; the GUI writes `surface`
+  explicitly for new facades. Surface falls back to xray without colour.
 - An image over 400M pixels is coarsened automatically, with a `[WARNING]`.
   "Grid too large" still fails on purpose: it means mixed coordinate frames.
 - A project mixing a georeferenced (LV95) cloud with a local one is refused,
