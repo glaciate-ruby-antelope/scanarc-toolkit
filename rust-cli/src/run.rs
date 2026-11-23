@@ -26,7 +26,7 @@ const STREAM_RAM_FRACTION: f64 = 0.8;
 /// `cli._STREAM_E57_CHUNK_PTS` (records per streaming unit).
 const STREAM_E57_CHUNK_PTS: usize = 20_000_000;
 
-fn stream_chunk_pts() -> usize {
+pub fn stream_chunk_pts() -> usize {
     std::env::var("C2S_STREAM_CHUNK_PTS").ok().and_then(|v| v.parse().ok()).unwrap_or(STREAM_E57_CHUNK_PTS)
 }
 
@@ -125,7 +125,7 @@ fn available_ram_gb() -> Option<f64> {
     Some(kb as f64 / (1024.0 * 1024.0))
 }
 
-fn is_e57(p: &Path) -> bool {
+pub fn is_e57(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("e57"))
 }
 
@@ -619,7 +619,7 @@ fn read_json(p: &Path) -> Option<J> {
 }
 
 /// `_unlink_render_artifacts`.
-fn unlink_render_artifacts(png: &Path) {
+pub fn unlink_render_artifacts(png: &Path) {
     let stem = png.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let _ = std::fs::remove_file(png);
     for suf in ["_cadview.png", "_fcview.png", "_dxfview.png"] {
@@ -720,7 +720,7 @@ pub fn run(toml: &Path, only: &[String], jobs: i64, no_macro: bool, res_dir: &Pa
     let bboxes: Vec<(String, Option<[f64; 4]>)> = proj.clouds.iter().map(|c| {
         (c.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), cloud_bbox(&c.path))
     }).collect();
-    let flags: Vec<(&String, bool, [f64; 4])> = bboxes.iter().filter_map(|(n, b)| b.map(|b| (n, is_georeferenced(Some(b), 1000.0), b))).collect();
+    let flags: Vec<(&String, bool, [f64; 4])> = bboxes.iter().filter_map(|(n, b)| b.map(|b| (n, is_georeferenced(Some(b), crate::project::GEO_TOL_M), b))).collect();
     if flags.len() >= 2 {
         let geo = flags.iter().find(|f| f.1);
         let local = flags.iter().find(|f| !f.1);
@@ -737,7 +737,7 @@ pub fn run(toml: &Path, only: &[String], jobs: i64, no_macro: bool, res_dir: &Pa
         None => f.2,
         Some(a) => [a[0].min(f.2[0]), a[1].min(f.2[1]), a[2].max(f.2[2]), a[3].max(f.2[3])],
     }));
-    let georef = is_georeferenced(merged, 1000.0);
+    let georef = is_georeferenced(merged, crate::project::GEO_TOL_M);
     if georef && (proj.origin_e.is_none() || proj.origin_n.is_none()) {
         return Err(click_err("This project's point cloud(s) look georeferenced (CH1903+/LV95 -- their bounding box is nowhere near the origin), but no local zero is set. Set origin_e/origin_n (and usually origin_elevation) under [project] before rendering."));
     }
@@ -950,7 +950,7 @@ pub fn probe(toml: &Path, section: &str) -> R<()> {
     let bboxes: Vec<(String, Option<[f64; 4]>)> = proj.clouds.iter().map(|c| {
         (c.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), cloud_bbox(&c.path))
     }).collect();
-    let flags: Vec<(&String, bool, [f64; 4])> = bboxes.iter().filter_map(|(n, b)| b.map(|b| (n, is_georeferenced(Some(b), 1000.0), b))).collect();
+    let flags: Vec<(&String, bool, [f64; 4])> = bboxes.iter().filter_map(|(n, b)| b.map(|b| (n, is_georeferenced(Some(b), crate::project::GEO_TOL_M), b))).collect();
     if let (true, Some(a), Some(b)) = (flags.len() >= 2, flags.iter().find(|f| f.1), flags.iter().find(|f| !f.1)) {
         let c = |x: &[f64; 4]| ((x[0] + x[2]) / 2.0, (x[1] + x[3]) / 2.0);
         let ((ax, ay), (bx, by)) = (c(&a.2), c(&b.2));
@@ -963,7 +963,7 @@ pub fn probe(toml: &Path, section: &str) -> R<()> {
         None => f.2,
         Some(a) => [a[0].min(f.2[0]), a[1].min(f.2[1]), a[2].max(f.2[2]), a[3].max(f.2[3])],
     }));
-    let georef = is_georeferenced(merged, 1000.0);
+    let georef = is_georeferenced(merged, crate::project::GEO_TOL_M);
     if georef && (proj.origin_e.is_none() || proj.origin_n.is_none()) {
         return Err(click_err("This project's point cloud(s) look georeferenced (CH1903+/LV95 -- their bounding box is nowhere near the origin), but no local zero is set. Set origin_e/origin_n (and usually origin_elevation) under [project] before probing."));
     }

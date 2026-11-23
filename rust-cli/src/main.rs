@@ -195,6 +195,42 @@ fn main() -> ExitCode {
             }
         },
         Some("info") if args.len() == 2 => finish(c2s::commands::info(&PathBuf::from(&args[1])).map(|o| (o, vec![]))),
+        // Test hooks for the GUI's UI-free core (tests/test_rust_gui_core.py).
+        Some("_session") if args.len() == 2 => {
+            let mut src = String::new();
+            let r = std::io::stdin().read_to_string(&mut src).map_err(|e| e.to_string())
+                .and_then(|_| serde_json::from_str(&src).map_err(|e| e.to_string()))
+                .and_then(|ops| c2s::session::run_script(&PathBuf::from(&args[1]), &ops));
+            match r {
+                Ok(v) => {
+                    println!("{v}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("_preview") if args.len() >= 3 => {
+            let paths: Vec<PathBuf> = args[2..].iter().map(PathBuf::from).collect();
+            let t = c2s::project::world_transform([None; 3], 0.0, false);
+            match c2s::preview::render(&paths, &t, &mut |_, _| {}, &|| false) {
+                Ok(c2s::preview::Outcome::Ready(p)) => {
+                    let out = PathBuf::from(&args[1]);
+                    for (n, i) in [("top.png", &p.top), ("side.png", &p.side)] {
+                        c2s::cadimage::write_png(&out.join(n), i, None).expect("write preview");
+                    }
+                    println!("{}", serde_json::json!({"top": p.top_bounds, "side": p.side_bounds}));
+                    ExitCode::SUCCESS
+                }
+                Ok(_) => ExitCode::FAILURE,
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("export") if args.len() >= 3 && matches!(args[1].as_str(), "macro" | "images" | "dxf" | "ifc") => {
             let toml = PathBuf::from(&args[2]);
             let out = args.iter().position(|a| a == "-o" || a == "--output").map(|i| PathBuf::from(&args[i + 1]));

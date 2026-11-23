@@ -61,6 +61,20 @@ pub fn read_png(path: &Path) -> Result<(Img, Vec<(String, String)>), String> {
     Ok((Img { w: fi.width as usize, h: fi.height as usize, mode, data: buf }, text))
 }
 
+/// (width, height, PIL mode) from the PNG header only.
+pub fn png_size(path: &Path) -> Option<(u64, u64, &'static str)> {
+    let f = std::fs::File::open(path).ok()?;
+    let r = png::Decoder::new(std::io::BufReader::new(f)).read_info().ok()?;
+    let i = r.info();
+    let mode = match i.color_type {
+        png::ColorType::Grayscale => "L",
+        png::ColorType::GrayscaleAlpha => "LA",
+        png::ColorType::Rgb => "RGB",
+        _ => "RGBA",
+    };
+    Some((i.width as u64, i.height as u64, mode))
+}
+
 pub fn write_png(path: &Path, img: &Img, text: Option<(&str, &str)>) -> Result<(), String> {
     let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let mut enc = png::Encoder::new(std::io::BufWriter::new(f), img.w as u32, img.h as u32);

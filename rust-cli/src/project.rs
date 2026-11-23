@@ -355,15 +355,19 @@ pub fn is_georeferenced(bbox_xy: Option<[f64; 4]>, tol_m: f64) -> bool {
     }
 }
 
+/// How far (m) a cloud's bounds may miss the origin and still count as local.
+pub const GEO_TOL_M: f64 = 1000.0;
+
+/// World -> local: the origin is subtracted only for a georeferenced cloud,
+/// the alignment rotation always applies.
+pub fn world_transform(origin: [Option<f64>; 3], north_deg: f64, georeferenced: bool) -> Transform {
+    let translate = if georeferenced { origin.map(|v| -(v.unwrap_or(0.0))) } else { [0.0, 0.0, 0.0] };
+    Transform { translate, rotate_ccw_deg: -north_deg }
+}
+
 /// `project.resolve_world_transform`.
 pub fn resolve_world_transform(p: &Project, georeferenced: bool) -> Transform {
-    let neg = |v: Option<f64>| -(v.unwrap_or(0.0));
-    let translate = if georeferenced {
-        [neg(p.origin_e), neg(p.origin_n), neg(p.origin_elevation)]
-    } else {
-        [0.0, 0.0, 0.0]
-    };
-    Transform { translate, rotate_ccw_deg: -p.north_deg }
+    world_transform([p.origin_e, p.origin_n, p.origin_elevation], p.north_deg, georeferenced)
 }
 
 /// `project.lv95_to_wgs84` -- same operation order as Python, so the same
