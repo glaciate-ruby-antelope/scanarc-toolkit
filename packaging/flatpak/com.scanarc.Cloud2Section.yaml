@@ -69,3 +69,6 @@ modules:
         skip:
           - rust/target   # local dev build output (hundreds of MB); rebuilt inside
           - rust-cli/target   # the CLI's local build output; rebuilt inside
+          - rust-gui/target   # not shipped yet
+          - reference
+          - TestProject

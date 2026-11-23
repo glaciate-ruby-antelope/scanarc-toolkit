@@ -5,6 +5,7 @@
 //! test under `tests/` that runs both (see tests/test_rust_cli_*.py).
 
 pub mod cadimage;
+pub mod cli;
 pub mod clouds;
 pub mod freecad_macro;
 pub mod ifc;

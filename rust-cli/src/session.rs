@@ -200,15 +200,16 @@ impl Session {
     /// An edit from the Parameters panel (or a canvas drag): apply it, then
     /// queue what it affects. While the name collides nothing is rendered: it
     /// would overwrite the other element's image.
-    pub fn edit(&mut self, kind: Kind, index: usize, f: impl FnOnce(&mut Element)) {
-        let Some(e) = self.state.items(kind).get(index) else { return };
+    /// Returns whether anything changed.
+    pub fn edit(&mut self, kind: Kind, index: usize, f: impl FnOnce(&mut Element)) -> bool {
+        let Some(e) = self.state.items(kind).get(index) else { return false };
         let (uid, old_include) = (e.uid, e.include_layout);
         let before = self.ids_snapshot();
         let e = &mut self.state.items_mut(kind)[index];
         let unchanged = e.clone();
         f(e);
         if *e == unchanged {
-            return;
+            return false;
         }
         let (name, include) = (e.name.clone(), e.include_layout);
         let old_id = before.iter().find(|b| b.1 == uid).map(|b| b.2.clone()).unwrap_or_default();
@@ -223,6 +224,7 @@ impl Session {
         if include != old_include {
             self.renumber();
         }
+        true
     }
 
     pub fn add(&mut self, kind: Kind, e: Element) -> usize {
@@ -523,12 +525,18 @@ pub fn run_script(toml: &Path, ops: &J) -> Result<J, String> {
             }
             "rename" => s.rename(kind, i, &text),
             "building" => s.set_building(kind, i, &text),
-            "name_field" => s.edit(kind, i, |e| e.name = text),
-            "include" => s.edit(kind, i, |e| e.include_layout = op["value"] == true),
-            "move" => s.edit(kind, i, |e| {
-                e.p1[0] += 1.0;
-                e.z_top += 1.0;
-            }),
+            "name_field" => {
+                s.edit(kind, i, |e| e.name = text);
+            }
+            "include" => {
+                s.edit(kind, i, |e| e.include_layout = op["value"] == true);
+            }
+            "move" => {
+                s.edit(kind, i, |e| {
+                    e.p1[0] += 1.0;
+                    e.z_top += 1.0;
+                });
+            }
             "reorder" => {
                 s.reorder(kind, i, n(&op["to"]));
             }

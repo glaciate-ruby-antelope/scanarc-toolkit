@@ -1,0 +1,12 @@
+//! cloud2section desktop app. `app` holds the behaviour, `ui` draws it; the
+//! project logic itself lives in the `c2s` crate (state, session, preview).
+
+pub mod app;
+pub mod canvas;
+pub mod config;
+pub mod geometry;
+pub mod loader;
+pub mod proc;
+pub mod theme;
+pub mod ui;
+pub mod wayland;

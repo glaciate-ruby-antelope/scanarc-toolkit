@@ -1,0 +1,67 @@
+//! Machine-local settings (last folder, appearance, window layout).
+
+use serde_json::{json, Value as J};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Appearance {
+    Auto,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [(Appearance, &'static str, &'static str); 3] =
+        [(Appearance::Auto, "auto", "Follow System"), (Appearance::Light, "light", "Light"), (Appearance::Dark, "dark", "Dark")];
+}
+
+pub struct Config {
+    file: Option<PathBuf>,
+    pub last_dir: PathBuf,
+    pub appearance: Appearance,
+    pub window: [f32; 2],
+    pub side_width: f32,
+}
+
+fn dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()).map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("cloud2section"))
+}
+
+impl Config {
+    /// Settings that are never saved (tests).
+    pub fn in_memory() -> Self {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into());
+        Config { file: None, last_dir: home, appearance: Appearance::Auto, window: [1400.0, 860.0], side_width: 340.0 }
+    }
+
+    pub fn load() -> Self {
+        let mut c = Config { file: dir().map(|d| d.join("gui.json")), ..Config::in_memory() };
+        let v: J = c.file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(J::Null);
+        if let Some(d) = v["last_dir"].as_str().map(PathBuf::from).filter(|d| d.is_dir()) {
+            c.last_dir = d;
+        }
+        if let Some(a) = Appearance::ALL.iter().find(|a| v["appearance"] == a.1) {
+            c.appearance = a.0;
+        }
+        let num = |k: &J, lo: f32, hi: f32| k.as_f64().map(|x| (x as f32).clamp(lo, hi));
+        if let (Some(w), Some(h)) = (num(&v["window"][0], 640.0, 16000.0), num(&v["window"][1], 400.0, 16000.0)) {
+            c.window = [w, h];
+        }
+        if let Some(w) = num(&v["side_width"], 320.0, 2000.0) {
+            c.side_width = w;
+        }
+        c
+    }
+
+    pub fn save(&self) {
+        let Some(f) = &self.file else { return };
+        let a = Appearance::ALL.iter().find(|a| a.0 == self.appearance).map(|a| a.1).unwrap_or("auto");
+        let v = json!({"last_dir": self.last_dir, "appearance": a, "window": self.window, "side_width": self.side_width});
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(f, format!("{v:#}\n"));
+    }
+}

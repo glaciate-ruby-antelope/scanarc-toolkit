@@ -27,9 +27,12 @@ pub fn resources_dir() -> PathBuf {
     }
     if let Ok(exe) = std::env::current_exe() {
         for dir in exe.ancestors().skip(1) {
-            let cand = dir.join("cloud2section").join("resources");
-            if cand.join("freecad_macro_header.txt").is_file() {
-                return cand;
+            // installed (<prefix>/share/cloud2section/resources) or a checkout
+            for rel in ["share/cloud2section/resources", "cloud2section/resources", "resources"] {
+                let cand = dir.join(rel);
+                if cand.join("freecad_macro_header.txt").is_file() {
+                    return cand;
+                }
             }
         }
     }

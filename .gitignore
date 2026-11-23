@@ -26,3 +26,4 @@ __pycache__/
 
 # Reference exports over the sample scans (tools/reference.py)
 /reference/
+/rust-gui/target/

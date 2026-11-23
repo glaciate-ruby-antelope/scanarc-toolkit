@@ -51,6 +51,13 @@ on why. No change history (git has it).
   `VIRTUAL_ENV=$PWD/.venv PATH=$HOME/.cargo/bin:$PATH .venv/bin/maturin develop --release --locked -m rust/Cargo.toml`
 - **Rust CLI `c2s`** (`rust-cli/`):
   `PATH=$HOME/.cargo/bin:$PATH cargo build --release --locked --manifest-path rust-cli/Cargo.toml`
+- **Rust GUI** (`rust-gui/`, not shipped yet): run it with
+  `PATH=$HOME/.cargo/bin:$PATH cargo run --release --manifest-path rust-gui/Cargo.toml -- [project.toml]`;
+  test it with `cargo test --release` there (`C2S_SHOTS=<folder>` also saves
+  screenshots). It starts itself with `--cli` for renders and exports.
+- **Reference exports** over TestProject: `tools/reference.py make python|rust`,
+  then `compare python rust`. The git tag `python-reference` is the last state
+  with the full Python app.
 - **Tests**: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/`
   (~80 s with `c2s` built and `TestProject/` present; without them the
   comparison tests skip). Run before every commit and Flatpak build, also
@@ -85,7 +92,8 @@ cloud2section/          Python package
   canvas.py             canvases and draggable items     theme.py  light/dark
   resources/            templates, ScanArc*.FCMacro, licence lists
 rust/                   c2s_core: shared render engine + Python bindings
-rust-cli/               c2s: the Rust command-line tool
+rust-cli/               c2s: command line + the GUI's UI-free core
+rust-gui/               desktop app in egui, replaces gui*.py and canvas.py
 tools/                  check_updates.py, update.sh, gen_licenses.py, benchmarks
 tests/                  pytest suite; tests/data holds golden macros
 docs/                   the notes listed above

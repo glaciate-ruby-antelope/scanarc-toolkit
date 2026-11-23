@@ -38,12 +38,23 @@ georeference, `--only`), `init`, `probe`, `info`, `export macro|dxf|ifc|images`.
 - [ ] AppImage / .deb / .rpm
 - [ ] Open a Rust-made DXF in QCAD/LibreCAD by hand
 
-**Stage 3 — GUI in egui: not started** (docs/gui-behavior.md is its spec).
-- [ ] Main window: Clouds / Sections / Parameters, tabbed canvases
-- [ ] Canvases: zoom, pan, facade/section/plan/region items, handles, align tool
-- [ ] Undo/redo, background queue (spawns `c2s`, group cancel), log, progress
-- [ ] Dialogs: project settings, about + licences
+**Stage 3 — GUI in egui: written, waiting for the user's try-out (branch
+`rust-only`).** The UI-free core (`rust-cli/src/{state,session,preview}.rs`) is
+proven against the Python GUI by `tests/test_rust_gui_core.py` (TOML, 300 random
+edit sequences, preview pixels). `rust-gui/tests/window.rs` drives the real window
+headless: drawing, dragging, undo, zoom, queue, all exports, save prompts.
+- [ ] User tries it on a real project (pinch, file drop, file dialogs, dragging)
 - [ ] Every rule in docs/gui-behavior.md re-checked
+- [ ] Ship it: Flatpak, licence list, update tools
+
+Deliberate differences from the Python GUI:
+- Editing one field no longer rounds the others (Python rounded the picks to cm).
+- A name with both quote kinds is saved correctly (Python wrote an unreadable file).
+- Saving goes through a temporary file. LAS/LAZ previews are read in chunks.
+- Region rows can be renamed from the menu; a section's arrow sits beside its
+  handles instead of under them; Escape cancels drawing.
+- Wheel vs trackpad: by scroll unit (lines = wheel, points = trackpad).
+- winit 0.30 has no pinch and no file drop on Wayland: `wayland.rs` adds both.
 
 **Then: remove Python** (package, venv, Python in the Flatpak, oracle tests).
 Before that, freeze the Python outputs the tests compare against as golden
