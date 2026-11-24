@@ -9,6 +9,8 @@ use std::sync::Arc;
 pub const ACCENT: Color32 = Color32::from_rgb(53, 132, 228);
 pub const RED: Color32 = Color32::from_rgb(224, 60, 60);
 pub const ROW: f32 = 32.0;
+/// MIT and Bitstream Vera licences: assets/Hack-Regular.txt.
+const HACK: &[u8] = include_bytes!("../assets/Hack-Regular.ttf");
 
 fn bold() -> FontFamily {
     FontFamily::Name("bold".into())
@@ -35,9 +37,16 @@ fn font_file(family: &str) -> Option<(Vec<u8>, u32)> {
 
 pub fn apply(ctx: &egui::Context, font: Option<(String, f32)>) {
     let (family, size) = font.unwrap_or_else(|| ("system-ui".into(), 15.0));
-    let mut defs = FontDefinitions::default();
-    let fallback = defs.families[&FontFamily::Proportional].clone();
-    let mut bold_list = fallback.clone();
+    // Not egui's own fonts: their Ubuntu font's licence (UFL) is disputed as free,
+    // and the app takes only plainly open-source parts.
+    // Hack is the fixed-width font and what is left when nothing else has a
+    // character (or no desktop font is found).
+    let mut defs = FontDefinitions::empty();
+    defs.font_data.insert("hack".into(), Arc::new(FontData::from_static(HACK)));
+    let fallback = vec!["hack".to_string()];
+    defs.families.insert(FontFamily::Proportional, fallback.clone());
+    defs.families.insert(FontFamily::Monospace, fallback.clone());
+    let mut bold_list = fallback;
     if let Some((bytes, index)) = font_file(&family) {
         let mut regular = FontData::from_owned(bytes.clone());
         regular.index = index;

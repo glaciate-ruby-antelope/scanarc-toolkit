@@ -16,7 +16,7 @@ path = "src/lib.rs"
 
 [dependencies]
 c2s = { path = "../rust-cli" }
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "system_fonts", "glow", "wayland", "x11", "accesskit", "clipboard", "links"] }
+eframe = { version = "0.37", default-features = false, features = ["system_fonts", "glow", "wayland", "x11", "accesskit", "clipboard", "links"] }
 rfd = "0.18"
 serde_json = "1"
 jiff = "0.2"

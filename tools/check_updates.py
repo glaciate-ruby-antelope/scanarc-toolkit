@@ -7,7 +7,7 @@ Checks (changes nothing):
   1. pinned libraries in requirements.lock vs the newest releases on PyPI
   2. the Flatpak runtime in the manifest: end-of-life? newer one available?
   3. the dev venv's Python vs the newest stable Python uv knows about
-  4. the Rust crates in rust/Cargo.lock (`cargo update --dry-run`) and the
+  4. the Rust crates of rust/, rust-cli/ and rust-gui/ (`cargo update --dry-run`) and the
      Rust toolchain (`rustup check`) -- skipped when Rust isn't installed
 
 Ends with one summary line starting "UP TO DATE" or "UPDATES AVAILABLE".
@@ -86,7 +86,7 @@ def check_rust() -> list[str]:
         return []
     notes = []
     seen = set()
-    for manifest in ("rust/Cargo.toml", "rust-cli/Cargo.toml"):
+    for manifest in ("rust/Cargo.toml", "rust-cli/Cargo.toml", "rust-gui/Cargo.toml"):
         r = run([cargo, "update", "--dry-run", "--manifest-path", manifest])
         if r.returncode != 0:
             print("  (could not query crates.io: " + (r.stderr.strip().splitlines() or ["?"])[-1] + ")")
@@ -105,7 +105,7 @@ def main() -> None:
     age_days = int((time.time() - LOCK.stat().st_mtime) / 86400)
     print(f"cloud2section update check  (requirements.lock last changed {age_days} day(s) ago)")
     sections = [("Libraries", check_libraries()), ("Flatpak runtime", check_runtime()),
-                ("Python", check_python()), ("Rust (native core + c2s)", check_rust())]
+                ("Python", check_python()), ("Rust (native core, c2s, desktop app)", check_rust())]
     total = 0
     for title, items in sections:
         if title != "Python":

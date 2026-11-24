@@ -45,9 +45,11 @@ edit sequences, preview pixels). `rust-gui/tests/window.rs` drives the real wind
 headless: drawing, dragging, undo, zoom, queue, all exports, save prompts.
 - [x] First try by the user: scroll, pinch, drag, dark mode, macro/DXF/IFC work
 - [ ] Second try: facades/sections, align, exports, look; file drop and dialogs
-- [ ] E57 decode: 245M points take 31 s against 22 s in Python
+- [x] E57 decode: 245M points render in 19 s (Python 22 s): hardware checksums,
+  and the next chunk is decoded while the current one is drawn
 - [ ] Every rule in docs/gui-behavior.md re-checked
-- [ ] Ship it: Flatpak, licence list, update tools
+- [x] Licence list and update tools cover `rust-gui/`
+- [ ] Ship it in the Flatpak (check there that the symbols ▸ ✓ ✗ ⚠ show)
 
 Deliberate differences from the Python GUI:
 - Editing one field no longer rounds the others (Python rounded the picks to cm).
@@ -65,6 +67,8 @@ Deliberate differences from the Python GUI:
 - Showing a number never changes it (`number()` in `ui.rs`; a test checks it: the
   first version clamped coordinates to ±99999 and saved that).
 - The align handle sits in the middle of the image when the zero lies outside it.
+- egui's `default_fonts` stays off: its Ubuntu font's licence is disputed as free.
+  Hack (`rust-gui/assets/`) is the fixed-width font and the last resort.
 - winit 0.30 has no pinch and no file drop on Wayland: `wayland.rs` adds both.
 
 **Then: remove Python** (package, venv, Python in the Flatpak, oracle tests).
@@ -92,8 +96,8 @@ files, or the safety net disappears with it.
 - Pillow's resize is ported exactly (fixed-point, vertical pass first,
   premultiplied alpha); compare pixels, not PNG bytes.
 - E57: pose from the XML in document order; colour rules per chunk and cloud as
-  in Python; some float invalid states are untested. Decode is ~1.4× slower than
-  pye57 (per-value queues).
+  in Python; some float invalid states are untested. Read-ahead (`e57_scan_chunks`)
+  keeps at most one extra chunk in memory (+0.3 GB when streaming).
 - TOML: `char::is_alphanumeric` differs from `str.isalnum` on some combining
   marks; TOML 1.1 accepts slightly more than tomllib.
 - Streaming: elements over the same clouds share the file reads

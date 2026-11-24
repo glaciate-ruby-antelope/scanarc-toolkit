@@ -188,6 +188,66 @@ fn to_int_dtype(v: &e57::RecordValue, dt: &e57::RecordDataType, lo: f64, hi: f64
     Ok(x as i64)
 }
 
+/// One read of up to `cap` records: valid points' coordinates (not yet posed)
+/// and raw colour values. `got` counts the records, valid or not.
+struct RawChunk {
+    xyz: Vec<f64>,
+    col: Vec<f32>,
+    got: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_chunk<T: std::io::Read + std::io::Seek>(
+    it: &mut e57::PointCloudReaderRaw<'_, T>,
+    cap: usize,
+    cv: &[Conv],
+    coords: [usize; 3],
+    spherical: bool,
+    valid_i: Option<usize>,
+    colour: Option<[usize; 3]>,
+) -> Result<RawChunk, String> {
+    let mut xyz: Vec<f64> = Vec::with_capacity(cap * 3);
+    let mut col: Vec<f32> = Vec::with_capacity(if colour.is_some() { cap * 3 } else { 0 });
+    let mut got = 0usize;
+    while got < cap {
+        let Some(p) = it.next() else { break };
+        let p = p.map_err(|e| e.to_string())?;
+        got += 1;
+        // Colour is converted for every record (libE57 fills the buffer
+        // before Python filters), so an unrepresentable value on an invalid
+        // point still errors, like pye57.
+        let c = match colour {
+            Some(ci) => {
+                let mut c = [0f32; 3];
+                for k in 0..3 {
+                    c[k] = fast_int(&p[ci[k]], cv[ci[k]], 0.0, 255.0)? as f32;
+                }
+                Some(c)
+            }
+            None => None,
+        };
+        if let Some(vi) = valid_i {
+            if fast_int(&p[vi], cv[vi], -128.0, 127.0)? != 0 {
+                continue;
+            }
+        }
+        let a = fast_f64(&p[coords[0]], cv[coords[0]]);
+        let b = fast_f64(&p[coords[1]], cv[coords[1]]);
+        let e = fast_f64(&p[coords[2]], cv[coords[2]]);
+        let v = if spherical {
+            let rcp = a * e.cos();
+            [rcp * b.cos(), rcp * b.sin(), a * e.sin()]
+        } else {
+            [a, b, e]
+        };
+        xyz.extend_from_slice(&v);
+        if let Some(c) = c {
+            col.extend_from_slice(&c);
+        }
+    }
+    Ok(RawChunk { xyz, col, got })
+}
+
 /// `cli._iter_e57_scan_chunks` over every scan of a file, in order: calls
 /// `f(scan_index, xyz, rgb)` once per read of `chunk_pts` records (posed,
 /// invalid points dropped; `rgb` = Some only when `colors(scan)` is true at
@@ -231,79 +291,56 @@ pub fn e57_scan_chunks(
         let cv: Vec<Conv> = proto.iter().map(|r| conv_of(&r.data_type)).collect();
         let cap = chunk_pts.min(pc.records as usize);
         let mut it = reader.pointcloud_raw(pc).map_err(|e| e.to_string())?;
-        loop {
-            let mut cxyz: Vec<f64> = Vec::with_capacity(cap * 3);
-            let mut ccol: Vec<f32> = Vec::new();
-            let mut got = 0usize;
-            while got < cap {
-                let Some(p) = it.next() else { break };
-                let p = p.map_err(|e| e.to_string())?;
-                got += 1;
-                // Colour is converted for every record (libE57 fills the
-                // buffer before Python filters), so an unrepresentable value
-                // on an invalid point still errors, like pye57.
-                let c = match colour {
-                    Some(ci) => {
-                        let mut c = [0f32; 3];
-                        for k in 0..3 {
-                            c[k] = fast_int(&p[ci[k]], cv[ci[k]], 0.0, 255.0)? as f32;
-                        }
-                        Some(c)
-                    }
-                    None => None,
-                };
-                if let Some(vi) = valid_i {
-                    if fast_int(&p[vi], cv[vi], -128.0, 127.0)? != 0 {
-                        continue;
+        // The next chunk is decoded on its own thread while `f` uses the
+        // current one: decoding is the slow half. The channel holds nothing
+        // (one finished chunk waits in the sender), so at most one extra
+        // chunk is in memory. `colors()` is asked on this thread, per scan.
+        std::thread::scope(|s| -> Result<(), String> {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Result<RawChunk, String>>(0);
+            let cv = &cv;
+            s.spawn(move || {
+                loop {
+                    let c = decode_chunk(&mut it, cap, cv, coords, spherical, valid_i, colour);
+                    let last = !matches!(&c, Ok(c) if c.got == cap);
+                    // nobody listening any more: `f` failed or cancelled
+                    if matches!(&c, Ok(c) if c.got == 0) || tx.send(c).is_err() || last {
+                        break;
                     }
                 }
-                let a = fast_f64(&p[coords[0]], cv[coords[0]]);
-                let b = fast_f64(&p[coords[1]], cv[coords[1]]);
-                let e = fast_f64(&p[coords[2]], cv[coords[2]]);
-                let v = if spherical {
-                    let rcp = a * e.cos();
-                    [rcp * b.cos(), rcp * b.sin(), a * e.sin()]
-                } else {
-                    [a, b, e]
-                };
-                cxyz.extend_from_slice(&v);
-                if let Some(c) = c {
-                    ccol.extend_from_slice(&c);
-                }
-            }
-            if got == 0 {
-                break;
-            }
-            let n = cxyz.len() / 3;
-            if let Some((r, t)) = &rot {
-                // pye57 `to_global`: `np.dot(R, P.T) + t`, per chunk. BLAS
-                // (x86-64 OpenBLAS, measured) sums as a forward FMA chain for
-                // a matrix (dgemm), but a 1-point chunk goes through dgemv,
-                // whose order is fma(r2,z, fma(r0,x, r1*y)).
-                for v in cxyz.chunks_exact_mut(3) {
-                    let (x, y, z) = (v[0], v[1], v[2]);
-                    for i in 0..3 {
-                        let ri = &r[i];
-                        v[i] = if n == 1 {
-                            ri[2].mul_add(z, ri[0].mul_add(x, ri[1] * y))
-                        } else {
-                            ri[2].mul_add(z, ri[1].mul_add(y, ri[0] * x))
-                        } + t[i];
-                    }
-                }
-            }
-            let rgb = colour.map(|_| {
-                // `if cr.max() <= 1.0: cr, cg, cb = cr*255, ...` (red only, this
-                // chunk's valid points), then float32 -> uint8 (x86: cvttss2si
-                // to int32, low byte).
-                let scale = n > 0 && ccol.iter().step_by(3).fold(f32::NEG_INFINITY, |m, &v| m.max(v)) <= 1.0;
-                ccol.iter().map(|&v| (if scale { v * 255.0 } else { v }) as i32 as u8).collect::<Vec<u8>>()
             });
-            f(si, cxyz, rgb)?;
-            if got < cap {
-                break;
+            // an early return drops `rx`, which ends the decoding thread
+            for c in rx.iter() {
+                let RawChunk { mut xyz, col, .. } = c?;
+                let n = xyz.len() / 3;
+                if let Some((r, t)) = &rot {
+                    // pye57 `to_global`: `np.dot(R, P.T) + t`, per chunk. BLAS
+                    // (x86-64 OpenBLAS, measured) sums as a forward FMA chain
+                    // for a matrix (dgemm), but a 1-point chunk goes through
+                    // dgemv, whose order is fma(r2,z, fma(r0,x, r1*y)).
+                    for v in xyz.chunks_exact_mut(3) {
+                        let (x, y, z) = (v[0], v[1], v[2]);
+                        for i in 0..3 {
+                            let ri = &r[i];
+                            v[i] = if n == 1 {
+                                ri[2].mul_add(z, ri[0].mul_add(x, ri[1] * y))
+                            } else {
+                                ri[2].mul_add(z, ri[1].mul_add(y, ri[0] * x))
+                            } + t[i];
+                        }
+                    }
+                }
+                let rgb = colour.map(|_| {
+                    // `if cr.max() <= 1.0: cr, cg, cb = cr*255, ...` (red only,
+                    // this chunk's valid points), then float32 -> uint8 (x86:
+                    // cvttss2si to int32, low byte).
+                    let scale = n > 0 && col.iter().step_by(3).fold(f32::NEG_INFINITY, |m, &v| m.max(v)) <= 1.0;
+                    col.iter().map(|&v| (if scale { v * 255.0 } else { v }) as i32 as u8).collect::<Vec<u8>>()
+                });
+                drop(col);
+                f(si, xyz, rgb)?;
             }
-        }
+            Ok(())
+        })?;
     }
     Ok(())
 }
