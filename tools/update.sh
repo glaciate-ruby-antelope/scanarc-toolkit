@@ -31,6 +31,8 @@ build_rust() {
     VIRTUAL_ENV="$PWD/.venv" .venv/bin/maturin develop --release -q -m rust/Cargo.toml
     cargo build --release -q --manifest-path rust-cli/Cargo.toml
     cargo build --release -q --manifest-path rust-gui/Cargo.toml
+    # gen_licenses.py reads the crate sources offline; a build skips test-only ones
+    cargo fetch -q --locked --target x86_64-unknown-linux-gnu --manifest-path rust-gui/Cargo.toml
 }
 
 sync_venv() {
