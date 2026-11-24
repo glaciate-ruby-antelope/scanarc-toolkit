@@ -54,6 +54,17 @@ struct Case {
     j: Map<String, J>,
 }
 
+impl Case {
+    /// Named in the command, or in one of its input files.
+    fn needs_test_project(&self) -> bool {
+        let names_it = |s: &str| s.contains("{ROOT}/TestProject");
+        names_it(&serde_json::to_string(&self.j).unwrap())
+            || self.j["files"].as_object().unwrap().values().filter_map(J::as_str).filter(|h| is_text(h)).any(|h| {
+                std::fs::read_to_string(Path::new(DIR).join("in").join(h)).is_ok_and(|s| names_it(&s))
+            })
+    }
+}
+
 fn run(c: &Case, base: &Path, root: &str) -> Map<String, J> {
     let j = &c.j;
     let list = |k: &str| j[k].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect::<Vec<_>>();
@@ -176,7 +187,7 @@ fn golden() {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(c) = cases.get(i) else { break };
-                if !have_tp && serde_json::to_string(&c.j).unwrap().contains("{ROOT}/TestProject") {
+                if !have_tp && c.needs_test_project() {
                     skipped.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
