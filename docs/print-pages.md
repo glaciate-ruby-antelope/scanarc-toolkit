@@ -122,7 +122,7 @@ Fields: `origin_e`/`origin_n` (LV95, m), `origin_elevation` (m ü. M.),
 `north_deg` (true north, degrees **clockwise** from project +Y; FreeCAD and IFC
 are counter-clockwise, each consumer converts). Never printed in the title block.
 
-- **A cloud is georeferenced when its raw XY bounds don't contain the origin**
+- **A cloud is georeferenced when its raw XY bounds miss the origin by over 1 km**
   (`project.is_georeferenced`). Only then are E/N/elevation applied as a
   translation, in float64 before any float32 cast (float32 is ~0.25 m off at
   LV95 size). Otherwise they are annotation only.

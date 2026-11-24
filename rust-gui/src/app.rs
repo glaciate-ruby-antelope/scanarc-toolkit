@@ -90,6 +90,8 @@ pub enum Act {
     /// Ask about tiles if needed, then export.
     ExportTiled(Export),
     Delete,
+    /// Stop sharing the images folder with another project.
+    OwnFolder,
     SiteSettings,
     CancelJob,
     CancelLoad,
@@ -775,6 +777,19 @@ impl App {
                 }
             }
             Act::Delete => self.delete_selected(),
+            Act::OwnFolder => {
+                self.cancel_background();
+                let old = self.s.output_dir();
+                self.s.claim_own_files(old.as_deref());
+                if self.write_project() {
+                    let (out, name) = (self.s.state.project.output_dir.clone(), self.s.state.project.name.clone());
+                    for st in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+                        st.project.output_dir = out.clone();
+                        st.project.name = name.clone();
+                    }
+                    self.after_new_folder();
+                }
+            }
             Act::SiteSettings => {
                 self.open_settings();
                 if let Some(s) = &mut self.settings {
@@ -827,30 +842,75 @@ impl App {
                 let mut st = State::new(&today());
                 st.project.name = stem(&p);
                 self.s = Session::new(st, Some(p));
+                self.s.claim_own_files(None);
                 self.reset_view();
                 self.unsaved = true;
             }
             FileAct::Open => self.load_project(&first),
             FileAct::Save(next) => {
                 self.s.toml_path = Some(state::ensure_toml_suffix(&first));
+                self.s.claim_own_files(None);
                 if self.write_project() {
                     if let Some(n) = next {
                         self.act(*n);
                     }
                 }
             }
-            FileAct::SaveAs => {
-                let abs = self.s.cloud_paths();
-                self.s.toml_path = Some(state::ensure_toml_suffix(&first));
-                for (i, p) in abs.iter().enumerate() {
-                    self.s.state.clouds[i].path = self.s.store_cloud_path(p);
-                }
-                if self.write_project() && !self.s.state.clouds.is_empty() {
-                    self.regenerate();
-                }
-            }
+            FileAct::SaveAs => self.save_as(&state::ensure_toml_suffix(&first)),
             FileAct::AddClouds => self.add_clouds(got),
             FileAct::Relink(which, next) => self.relink(&which, &first, next),
+        }
+    }
+
+    /// Save a copy and go on in it, with its own images and exports.
+    fn save_as(&mut self, toml: &Path) {
+        let same = self.s.toml_path.as_deref().is_some_and(|p| c2s::project::py_resolve(p) == c2s::project::py_resolve(toml));
+        if same {
+            self.write_project();
+            return;
+        }
+        if self.busy_foreground() {
+            self.say("Wait for the running job to finish before saving a copy.", 6);
+            return;
+        }
+        self.shutdown_work(); // a running batch belongs to the old project
+        self.s.rendering = false;
+        let back = std::mem::take(&mut self.s.inflight);
+        self.s.dirty.extend(back);
+        self.commit_undo();
+        let (old_state, old_path) = (self.s.state.clone(), self.s.toml_path.clone());
+        self.s.move_to(toml);
+        if !self.write_project() {
+            self.s.state = old_state;
+            self.s.toml_path = old_path;
+            return;
+        }
+        // undo must not bring back the old project's folder
+        let mut history = std::mem::take(&mut self.undo);
+        let mut redo = std::mem::take(&mut self.redo);
+        for st in history.iter_mut().chain(redo.iter_mut()) {
+            let mut old = Session::new(std::mem::replace(st, State::new(&today())), old_path.clone());
+            let clouds = old.cloud_paths();
+            old.state.project.output_dir = self.s.state.project.output_dir.clone();
+            old.state.project.name = self.s.state.project.name.clone();
+            for (c, p) in old.state.clouds.iter_mut().zip(clouds) {
+                c.path = self.s.store_cloud_path(&p);
+            }
+            *st = old.state;
+        }
+        (self.undo, self.redo) = (history, redo);
+        self.after_new_folder();
+    }
+
+    /// The images folder changed: the state is the new starting point, every
+    /// image is missing, and so is the stored preview.
+    fn after_new_folder(&mut self) {
+        self.committed = self.s.state.clone();
+        for id in self.s.stale_names() {
+            self.s.enqueue(&id);
+        }
+        if !self.s.state.clouds.is_empty() {
+            self.regenerate();
         }
     }
 
@@ -890,6 +950,14 @@ impl App {
         }
         for id in self.s.stale_names() {
             self.s.enqueue(&id);
+        }
+        if let Some(other) = self.s.shares_images_with() {
+            let text = format!(
+                "{} keeps its images in the same folder as {other}, so each project overwrites the other's images.\n\nGive this project a folder of its own? \
+                 Its images are then rendered again; {other} stays as it is.",
+                state::file_name(&path)
+            );
+            self.ask("Shared images folder", text, vec![("Own folder", Some(Act::OwnFolder)), ("Keep sharing", None)]);
         }
         if self.s.state.clouds.is_empty() {
             return;
@@ -1299,7 +1367,8 @@ impl App {
     }
 
     fn start_background(&mut self) {
-        if self.job.is_some() || self.loader.is_some() {
+        // a question on screen may decide where images go
+        if self.job.is_some() || self.loader.is_some() || !self.dialogs.is_empty() {
             if !self.s.dirty.is_empty() {
                 self.queue_at = Some(Instant::now() + QUEUE_DELAY);
             }
@@ -1607,6 +1676,7 @@ impl App {
         // not edited here, and may have changed meanwhile (align tool)
         st.p.north_deg = old.north_deg;
         st.p.name = old.name.clone();
+        st.p.output_dir = old.output_dir.clone();
         if st.p == old {
             return;
         }

@@ -37,6 +37,54 @@ pub struct Session {
 
 pub type Ids = Vec<(Kind, u64, String)>;
 
+/// Another project file in the same folder.
+struct Neighbour {
+    file: String,
+    /// Its images folder (two when it names none: the command line and the
+    /// app have different defaults).
+    out: Vec<PathBuf>,
+    /// What its exports are named after.
+    base: String,
+}
+
+fn neighbours(toml: &Path) -> Vec<Neighbour> {
+    let dir = toml.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let me = crate::project::py_resolve(toml);
+    let mut v = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (p, file) = (e.path(), e.file_name().to_string_lossy().into_owned());
+        // hidden: our own temporary files
+        if file.starts_with('.') || !file.to_lowercase().ends_with(".toml") || crate::project::py_resolve(&p) == me {
+            continue;
+        }
+        let Some(t) = std::fs::read_to_string(&p).ok().and_then(|s| s.parse::<toml::Table>().ok()) else { continue };
+        let Some(proj) = t.get("project").and_then(toml::Value::as_table) else { continue };
+        let text = |k: &str| proj.get(k).and_then(toml::Value::as_str).filter(|s| !s.is_empty());
+        let out = match text("output_dir") {
+            Some(o) => vec![o],
+            None => vec!["sections", "output"],
+        };
+        v.push(Neighbour {
+            out: out.into_iter().map(|o| crate::project::py_resolve(&dir.join(o))).collect(),
+            base: text("name").map(str::to_string).unwrap_or_else(|| stem(&p)).replace(' ', "_"),
+            file,
+        });
+    }
+    v.sort_by(|a, b| a.file.cmp(&b.file));
+    v
+}
+
+/// "x", else "x_2", "x_3", ...
+fn first_free(x: &str, free: impl Fn(&str) -> bool) -> String {
+    let mut name = x.to_string();
+    let mut i = 2;
+    while !free(&name) {
+        name = format!("{x}_{i}");
+        i += 1;
+    }
+    name
+}
+
 impl Session {
     pub fn new(state: State, toml_path: Option<PathBuf>) -> Self {
         Session {
@@ -80,6 +128,59 @@ impl Session {
 
     pub fn missing_clouds(&self) -> Vec<usize> {
         (0..self.state.clouds.len()).filter(|&i| !self.resolve_cloud(&self.state.clouds[i].path).exists()).collect()
+    }
+
+    // ── several projects in one folder ──────────────────────────────────
+
+    /// Another project file in this folder that uses the same images folder,
+    /// with images already in it.
+    pub fn shares_images_with(&self) -> Option<String> {
+        let out = crate::project::py_resolve(&self.output_dir()?);
+        if !out.join("sections.json").is_file() {
+            return None;
+        }
+        neighbours(self.toml_path.as_deref()?).into_iter().find(|n| n.out.contains(&out)).map(|n| n.file)
+    }
+
+    /// Give the project an images folder and a name (macro, DXF, IFC and image
+    /// exports are named after it) that no other project in its folder uses.
+    /// `avoid`: an images folder that must not be used either.
+    pub fn claim_own_files(&mut self, avoid: Option<&Path>) {
+        let Some(toml) = self.toml_path.clone() else { return };
+        let base = toml.parent().unwrap_or(Path::new(""));
+        let others = neighbours(&toml);
+        let avoid = avoid.map(crate::project::py_resolve);
+        let free_dir = |rel: &str| {
+            let d = crate::project::py_resolve(&base.join(rel));
+            Some(&d) != avoid.as_ref() && !d.join("sections.json").exists() && !others.iter().any(|o| o.out.contains(&d))
+        };
+        let free_name = |n: &str| !n.is_empty() && !others.iter().any(|o| o.base == n.replace(' ', "_"));
+        let stem = stem(&toml);
+        let p = &mut self.state.project;
+        if p.output_dir.is_empty() {
+            p.output_dir = "sections".into();
+        }
+        if !free_dir(&p.output_dir) {
+            p.output_dir = first_free(&format!("sections_{stem}"), free_dir);
+        }
+        if !free_name(&p.name) {
+            p.name = first_free(&stem, free_name);
+        }
+    }
+
+    /// Save As: the project now lives in `toml`, apart from the old one. Cloud
+    /// links keep pointing at the same files.
+    pub fn move_to(&mut self, toml: &Path) {
+        let (clouds, old_out) = (self.cloud_paths(), self.output_dir());
+        let old_stem = self.toml_path.as_deref().map(stem);
+        self.toml_path = Some(toml.to_path_buf());
+        for (i, p) in clouds.iter().enumerate() {
+            self.state.clouds[i].path = self.store_cloud_path(p);
+        }
+        if old_stem.as_ref() == Some(&self.state.project.name) {
+            self.state.project.name = stem(toml);
+        }
+        self.claim_own_files(old_out.as_deref());
     }
 
     // ── queue ───────────────────────────────────────────────────────────

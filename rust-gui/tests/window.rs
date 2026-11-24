@@ -410,3 +410,105 @@ fn a_far_local_zero_is_explained_and_fixed() {
     h.run_steps(3);
     shot(&mut h, "15_align_lv95");
 }
+
+fn choose(h: &mut Harness<App>, p: &Path) {
+    let p = p.to_path_buf();
+    h.state_mut().file_dialog = Box::new(move |_| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Some(vec![p.clone()])).unwrap();
+        rx
+    });
+}
+
+fn files(d: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut v: Vec<_> = std::fs::read_dir(d).unwrap().flatten().filter(|e| e.path().is_file())
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect();
+    v.sort();
+    v
+}
+
+/// A copy in the same folder once rendered into the original's images.
+#[test]
+fn save_as_never_touches_the_original() {
+    if roof().is_none() {
+        eprintln!("TestProject not present -- skipped");
+        return;
+    }
+    let idle = |a: &App| a.loader.is_none() && a.job.is_none() && a.s.dirty.is_empty() && a.s.inflight.is_empty();
+    let dir = tempfile::tempdir().unwrap();
+    let toml = project(dir.path(), ELEMENTS);
+    let mut h = harness();
+    h.state_mut().load_project(&toml);
+    until(&mut h, 60, "original", idle);
+    h.state_mut().export(c2s_gui::app::Export::Macro);
+    until(&mut h, 60, "macro", |a| idle(a) && dir.path().join("House.FCMacro").is_file());
+    let original = (files(&dir.path().join("sections")), std::fs::read(&toml).unwrap(), std::fs::read(dir.path().join("House.FCMacro")).unwrap());
+
+    h.state_mut().edit(Kind::Plan, 0, |e| e.z_bottom = 5.5);
+    choose(&mut h, &dir.path().join("Copy"));
+    h.state_mut().act(Act::SaveAs);
+    h.run_steps(3);
+    assert_eq!(h.state().s.toml_path, Some(dir.path().join("Copy.toml")));
+    assert_eq!(h.state().s.state.project.output_dir, "sections_Copy");
+    assert_eq!(h.state().s.state.project.name, "Copy");
+    until(&mut h, 60, "copy", idle);
+    assert!(h.state().s.stale_names().is_empty());
+    h.state_mut().export(c2s_gui::app::Export::Macro);
+    until(&mut h, 60, "macro", |a| idle(a) && dir.path().join("Copy.FCMacro").is_file());
+    // undo takes back the edit, not the new folder
+    h.state_mut().undo();
+    assert_eq!(h.state().s.state.plans[0].z_bottom, 5.0);
+    assert_eq!(h.state().s.state.project.output_dir, "sections_Copy");
+    h.state_mut().act(Act::Save(None));
+    until(&mut h, 60, "undone", idle);
+    let now = (files(&dir.path().join("sections")), std::fs::read(&toml).unwrap(), std::fs::read(dir.path().join("House.FCMacro")).unwrap());
+    assert!(now == original, "the original changed");
+
+    // saving under its own name changes nothing
+    choose(&mut h, &dir.path().join("Copy.toml"));
+    h.state_mut().act(Act::SaveAs);
+    h.run_steps(3);
+    assert_eq!(h.state().s.state.project.output_dir, "sections_Copy");
+
+    // a copy in another folder finds its clouds
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    choose(&mut h, &other.join("Copy.toml"));
+    h.state_mut().act(Act::SaveAs);
+    h.run_steps(3);
+    assert!(h.state().s.missing_clouds().is_empty());
+    assert_eq!(h.state().s.output_dir(), Some(other.join("sections_Copy")));
+
+    // a new project beside them
+    choose(&mut h, &dir.path().join("New.toml"));
+    h.state_mut().act(Act::New);
+    h.run_steps(3);
+    assert_eq!(h.state().s.state.project.output_dir, "sections_New");
+}
+
+/// Two project files that already share a folder: the second is asked first.
+#[test]
+fn a_shared_images_folder_is_noticed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.toml"), dir.path().join("b.toml"));
+    for p in [&a, &b] {
+        std::fs::write(p, "[project]\nname = 'x'\noutput_dir = 'sections'\n").unwrap();
+    }
+    let mut h = harness();
+    h.state_mut().load_project(&b);
+    h.run_steps(3);
+    assert!(h.state().dialogs.is_empty(), "no images yet");
+    std::fs::create_dir(dir.path().join("sections")).unwrap();
+    std::fs::write(dir.path().join("sections/sections.json"), "{\"images\": []}").unwrap();
+    h.state_mut().load_project(&b);
+    h.run_steps(3);
+    assert!(h.state().dialogs[0].text.contains("a.toml"));
+    h.get_by_label("Own folder").click();
+    h.run_steps(3);
+    let p = &h.state().s.state.project;
+    assert_eq!((p.output_dir.as_str(), p.name.as_str()), ("sections_b", "b"));
+    assert!(std::fs::read_to_string(&b).unwrap().contains("sections_b"));
+    h.state_mut().load_project(&b);
+    h.run_steps(3);
+    assert!(h.state().dialogs.is_empty());
+}

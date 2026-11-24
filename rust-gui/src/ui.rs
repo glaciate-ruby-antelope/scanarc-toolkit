@@ -134,12 +134,18 @@ fn row<R>(ui: &mut Ui, label: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -
     }).inner
 }
 
+/// Lists are tighter than the fields: long ones must fit.
+fn list_height(ui: &Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Body) + 4.0
+}
+
 /// One line of a list: name on the left, a note on the right.
 fn list_row(ui: &mut Ui, on: bool, text: &str, note: &str, bad: bool) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click_and_drag());
+    let h = list_height(ui);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click_and_drag());
     let v = ui.visuals();
     if on || r.hovered() {
-        ui.painter().rect_filled(rect, 8.0, if on { v.selection.bg_fill } else { v.faint_bg_color });
+        ui.painter().rect_filled(rect, 6.0, if on { v.selection.bg_fill } else { v.faint_bg_color });
     }
     let colour = if bad { RED } else if on { v.selection.stroke.color } else { v.text_color() };
     let weak = if bad { RED } else { v.weak_text_color() };
@@ -482,6 +488,7 @@ impl App {
             if self.tab == View::Top && plan {
                 buttons.push(("Add region", Draw::Region, true));
             }
+            ui.spacing_mut().button_padding.x = 4.0; // three of them fit on one line
             ui.columns(buttons.len(), |cols| {
                 for (ui, (text, what, on)) in cols.iter_mut().zip(buttons) {
                     let b = ui.add_enabled_ui(on, |ui| fill(ui, Button::new(text))).inner;
@@ -498,11 +505,14 @@ impl App {
         });
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let mut order: Vec<Key> = Vec::new();
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().interact_size.y = list_height(ui);
+            ui.spacing_mut().button_padding.y = 1.0;
             for (kind, title) in [(Kind::Plan, "Plans"), (Kind::Facade, "Facades"), (Kind::Section, "Sections")] {
                 let n = self.s.state.items(kind).len();
                 let head = RichText::new(format!("{title} ({n})")).color(ui.visuals().weak_text_color());
                 egui::CollapsingHeader::new(head).id_salt(title).default_open(true).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     for i in 0..n {
                         order.push(Key::Item(kind, i));
                         self.tree_row(ui, Key::Item(kind, i), &order);
