@@ -1,0 +1,11 @@
+
+[project]
+name = "Test"
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"
+[[plans]]
+name = "P"
+z_bottom = 3
+z_top = 2.5

@@ -1,0 +1,35 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "plan",
+      "name": "House South",
+      "filepath": "{D0}/rs/sections/101 House South.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "facade",
+      "name": "South",
+      "filepath": "{D0}/rs/sections/200 South.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "Barn South",
+      "filepath": "{D0}/rs/sections/Barn South.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    }
+  ]
+}

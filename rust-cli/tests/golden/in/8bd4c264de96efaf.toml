@@ -1,0 +1,9 @@
+
+[project]
+name = "Test"
+transparent_background = true
+dark_background = false
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"

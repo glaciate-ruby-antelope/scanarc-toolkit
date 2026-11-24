@@ -1,0 +1,13 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "plan",
+      "name": "E G",
+      "filepath": "{D0}/rs/sections/901 E G.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    }
+  ]
+}

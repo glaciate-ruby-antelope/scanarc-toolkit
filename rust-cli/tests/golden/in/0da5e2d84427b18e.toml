@@ -1,0 +1,8 @@
+
+[project]
+name = "Test"
+n_voxel_layers = "6.5"
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"

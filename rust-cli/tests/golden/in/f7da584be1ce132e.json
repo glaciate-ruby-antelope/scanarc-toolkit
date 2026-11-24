@@ -1,0 +1,63 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "plan",
+      "name": "Barn North",
+      "filepath": "{D0}/rs/sections/Barn North.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "section",
+      "name": "Barn C - C",
+      "filepath": "{D0}/rs/sections/Barn C - C.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "facade",
+      "name": "House North",
+      "filepath": "{D0}/rs/sections/House North.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "section",
+      "name": "House C - C",
+      "filepath": "{D0}/rs/sections/House C - C.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        2.25,
+        0.5
+      ],
+      "p2_xy": [
+        6.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "EG",
+      "filepath": "{D0}/rs/sections/EG.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    }
+  ]
+}

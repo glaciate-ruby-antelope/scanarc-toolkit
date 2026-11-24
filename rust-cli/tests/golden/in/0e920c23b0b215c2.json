@@ -1,0 +1,63 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "plan",
+      "name": "North",
+      "filepath": "{D0}/rs/sections/101 North.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "facade",
+      "name": "E G",
+      "filepath": "{D0}/rs/sections/200 E G.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    },
+    {
+      "type": "facade",
+      "name": "Barn E G",
+      "filepath": "{D0}/rs/sections/900 Barn E G.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        2.25,
+        0.5
+      ],
+      "p2_xy": [
+        6.75,
+        1.0
+      ]
+    },
+    {
+      "type": "facade",
+      "name": "House South",
+      "filepath": "{D0}/rs/sections/777 House South.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "House EG",
+      "filepath": "{D0}/rs/sections/100 House EG.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+
+[project]
+name = "NoPages"
+origin_elevation = 456.2
+north_deg = -360.0
+project_code = 42
+[[clouds]]
+name = "a"
+path = "a.laz"

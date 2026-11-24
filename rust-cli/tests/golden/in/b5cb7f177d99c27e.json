@@ -1,0 +1,1 @@
+{"project": "  ", "images": [{"name": "A - A", "type": "plan", "filepath": "sections/0 A - A.png", "center_mm": [35590.089, -976.9, 8275.0], "xsize_mm": 38806.038714, "ysize_mm": 5715.0}], "layout": {"scale": true, "plan_datums": [15152.241943959998, -4869.2276990400005, 56027.93605604, 2915.4276990400003], "columns": {"facade:Deleted": {"x": 123.5, "right": 9999.25}}}}

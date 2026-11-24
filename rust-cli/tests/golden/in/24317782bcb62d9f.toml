@@ -1,0 +1,22 @@
+
+[project]
+name = "Geo"
+output_dir = "out"
+cell_size = 0.02
+
+[[clouds]]
+name = "lv95"
+path = "lv95.laz"
+
+[[facades]]
+name = "Nord"
+points = [[-40.0, 0.0], [40.0, 5.0]]
+
+[[sections]]
+name = "A - A"
+points = [[0.0, -40.0], [3.0, 40.0]]
+
+[[plans]]
+name = "EG"
+z_bottom = -5.0
+z_top = 25.0

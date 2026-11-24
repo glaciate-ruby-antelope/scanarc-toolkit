@@ -1,0 +1,58 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "section",
+      "name": "Barn B - B",
+      "filepath": "{D0}/rs/sections/301 Barn B - B.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "EG",
+      "filepath": "{D0}/rs/sections/EG.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "section",
+      "name": "House B - B",
+      "filepath": "{D0}/rs/sections/300 House B - B.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "section:Barn B - B": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "plan:EG": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:House B - B": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

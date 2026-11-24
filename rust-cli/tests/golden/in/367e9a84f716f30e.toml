@@ -1,0 +1,20 @@
+[project]
+name           = 'NoPages'
+output_dir     = 'sections'
+cell_size      = 0.0050
+slab_depth     = 0.3000
+n_voxel_layers = 64
+render_mode    = 'xray'
+point_size     = 1
+paper_size     = 'A3'
+project_code   = 42
+owner_label    = 'Bauherr'
+plan_type      = 'Gebäudeaufnahme'
+drawn_date     = '01/01/2026'
+scale          = '1:100'
+origin_elevation = 456.200
+north_deg      = -360.00
+
+[[clouds]]
+name = 'a'
+path = 'a.laz'

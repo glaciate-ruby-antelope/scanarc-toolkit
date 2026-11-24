@@ -1,0 +1,51 @@
+
+[project]
+name = "Run Test"
+output_dir = "sections"
+cell_size = 0.01
+page_template = "<built-in>"
+tile_big_png = true
+transparent_background = true
+
+[[clouds]]
+name = "roof"
+path = "{ROOT}/TestProject/Roof - Photogrammetry.laz"
+
+[[clouds]]
+name = "scan"
+path = "{ROOT}/TestProject/Residual reflection and through glass.e57"
+
+[[facades]]
+name = "Nord"
+points = [[-10.421756744384766, 2.2687966461181635], [9.963243255615236, 2.4687966461181636]]
+render_mode = "surface"
+include_layout = true
+cloud_point_sizes = { roof = 4 }
+
+[[sections]]
+name = "A - A"
+points = [[-0.22925674438476484, -9.418203353881836], [0.07074325561523515, 13.955796646118163]]
+w_front = 3
+include_layout = true
+cut_point_size = 3
+
+[[plans]]
+name = "EG"
+z_bottom = 3.752
+z_top = 7.9215
+include_layout = true
+clouds = ["roof"]
+
+[[plans.regions]]
+name = "wing"
+points = [[-0.22925674438476484, 2.2687966461181635], [9.963243255615236, 13.955796646118163]]
+z_bottom = 7.9215
+z_top = 12.091000000000001
+angle_deg = 20.0
+
+[[plans]]
+name = "Dach"
+z_bottom = 7.9215
+z_top = 12.091000000000001
+render_mode = "surface"
+clouds = ["roof"]

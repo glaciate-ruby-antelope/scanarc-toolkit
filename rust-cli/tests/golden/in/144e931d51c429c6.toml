@@ -1,0 +1,4 @@
+
+[project]
+name = "Test"
+las_file = "cloud/old scan.E57"

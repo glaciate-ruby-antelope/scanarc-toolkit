@@ -1,0 +1,40 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "section",
+      "name": "C - C",
+      "filepath": "{D0}/rs/sections/301 C - C.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "North",
+      "filepath": "{D0}/rs/sections/100 North.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "section:C - C": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "plan:North": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

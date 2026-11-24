@@ -1,0 +1,6 @@
+
+[project]
+name = "Test"
+[[clouds]]
+name = "a"
+path = "scan.ply"

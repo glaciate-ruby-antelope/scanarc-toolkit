@@ -1,0 +1,10 @@
+
+[project]
+name = "N"
+origin_e = -1234.567
+origin_n = 0.004
+origin_elevation = -3.0
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"

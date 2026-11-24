@@ -1,0 +1,8 @@
+
+[project]
+name = "Test"
+cell_size = "abc"
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"

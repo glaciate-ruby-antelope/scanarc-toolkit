@@ -44,7 +44,8 @@ proven against the Python GUI by `tests/test_rust_gui_core.py` (TOML, 300 random
 edit sequences, preview pixels). `rust-gui/tests/window.rs` drives the real window
 headless: drawing, dragging, undo, zoom, queue, all exports, save prompts.
 - [x] First try by the user: scroll, pinch, drag, dark mode, macro/DXF/IFC work
-- [ ] Second try: facades/sections, align, exports, look; file drop and dialogs
+- [x] Second try: facades, sections, plans, regions, align, macro import; look is good
+- [ ] File drop and the Open/Save dialogs
 - [x] E57 decode: 245M points render in 19 s (Python 22 s): hardware checksums,
   and the next chunk is decoded while the current one is drawn
 - [ ] Every rule in docs/gui-behavior.md re-checked
@@ -62,6 +63,10 @@ Deliberate differences from the Python GUI:
 - A local zero more than 10 km from a georeferenced scan is refused (GUI and
   `c2s run`/`probe`), with the scan's position: float32 is too coarse there, which
   gives stripes. Python renders the stripes.
+- Save As gives the copy its own images folder (`sections_<file>`) and name, as do
+  New and a first Save beside another project; macro, DXF, IFC and image exports
+  are named after the project. Opening a project that shares its folder offers to
+  separate it. (Python kept rendering into the original's images.)
 - An element without scan points is remembered as such and no longer counts as
   out of date; exports render what they need and go on without asking.
 - Showing a number never changes it (`number()` in `ui.rs`; a test checks it: the
@@ -72,8 +77,12 @@ Deliberate differences from the Python GUI:
 - winit 0.30 has no pinch and no file drop on Wayland: `wayland.rs` adds both.
 
 **Then: remove Python** (package, venv, Python in the Flatpak, oracle tests).
-Before that, freeze the Python outputs the tests compare against as golden
-files, or the safety net disappears with it.
+Before that, freeze what the tests compare against, or the safety net goes with it:
+- [x] `c2s`: 903 recorded commands, replayed without Python by
+  `rust-cli/tests/golden.rs` (recorded while Python confirmed each; bless with
+  `C2S_BLESS=1` only for a deliberate change)
+- [ ] `tests/test_rust_core.py` (engine functions called directly)
+- [ ] What only the Python tests check (GUI rules, ScanArc macros, licences, ...)
 
 ## What we learned (needed for any further port)
 

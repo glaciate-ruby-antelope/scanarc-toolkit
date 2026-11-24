@@ -1,0 +1,34 @@
+
+[project]
+name = "Full"
+output_dir = "out/../sections"
+cell_size = 0.002
+slab_depth = 1
+n_voxel_layers = 32.9
+render_mode = "surface"
+point_size = 3
+padding = 2
+transparent_background = true
+tile_big_png = 1
+page_template = "<built-in>"
+paper_size = "A1"
+project_code = "MYH"
+project_title = "Title"
+project_street = "Bahnhofstrasse 1"
+project_town = "8000 Zürich"
+owner_name = "Jane"
+owner_address1 = "a1"
+owner_address2 = "a2"
+owner_label = "Eigentümer"
+plan_type = "Vorstudien"
+drawn_by = "LC"
+drawn_date = "07/07/2026"
+scale = "1:50"
+origin_e = 2753295.0175
+origin_n = 1253821
+origin_elevation = 600.5400
+north_deg = -12.25
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"

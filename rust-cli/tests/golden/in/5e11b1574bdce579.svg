@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:freecad="https://www.freecad.org/wiki/index.php?title=Svg_Namespace" width="420mm" height="297mm">
+<g id="NorthSign" transform="matrix(1,0,0,1,3,4) rotate(10 1 1)"><g id="Block_Scale_bar_50"><rect/></g><g transform="rotate(30)"><path id="Wire001" d="M -1e1,.5 L 3.25E+0 -4"/></g></g><g id="Block_Scale_bar_100"/>
+</svg>

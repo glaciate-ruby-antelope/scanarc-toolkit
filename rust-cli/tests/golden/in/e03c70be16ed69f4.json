@@ -1,0 +1,70 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "section",
+      "name": "odd",
+      "filepath": "{D0}/rs/sections/900 odd.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        2.25,
+        0.5
+      ],
+      "p2_xy": [
+        6.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "South",
+      "filepath": "{D0}/rs/sections/South.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "section",
+      "name": "Barn A - A",
+      "filepath": "{D0}/rs/sections/300 Barn A - A.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "North",
+      "filepath": "{D0}/rs/sections/100 North.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "section:odd": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "plan:South": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:Barn A - A": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "plan:North": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

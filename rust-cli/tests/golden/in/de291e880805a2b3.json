@@ -1,0 +1,22 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "plan",
+      "name": "North",
+      "filepath": "{D0}/rs/sections/North.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "plan:North": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

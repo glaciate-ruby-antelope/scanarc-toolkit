@@ -1,0 +1,43 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "plan",
+      "name": "E G",
+      "filepath": "{D0}/rs/sections/E G.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "plan",
+      "name": "Barn E G",
+      "filepath": "{D0}/rs/sections/101 Barn E G.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "plan",
+      "name": "Barn EG",
+      "filepath": "{D0}/rs/sections/102 Barn EG.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "section",
+      "name": "A - A",
+      "filepath": "{D0}/rs/sections/300 A - A.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    }
+  ]
+}

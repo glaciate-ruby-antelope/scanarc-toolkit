@@ -1,0 +1,9 @@
+[project]
+name = "P"
+output_dir = "sections"
+drawn_date = "01/01/2026"
+page_template = "<built-in>"
+
+[[clouds]]
+name = "c.laz"
+path = "c.laz"

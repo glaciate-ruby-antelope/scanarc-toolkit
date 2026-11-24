@@ -1,0 +1,19 @@
+[project]
+name = "P"
+output_dir = "sections"
+drawn_date = "01/01/2026"
+
+[[clouds]]
+name = "c.laz"
+path = "c.laz"
+
+[[facades]]
+name = "South"
+points = [[0.25, 0.5], [4.75, 1.0]]
+building = "House"
+drawing_number = 777
+
+[[sections]]
+name = "odd"
+points = [[0.25, 0.5], [4.75, 1.0]]
+building = "House"

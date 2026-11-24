@@ -1,0 +1,61 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "facade",
+      "name": "Barn North",
+      "filepath": "{D0}/rs/sections/Barn North.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    },
+    {
+      "type": "facade",
+      "name": "North",
+      "filepath": "{D0}/rs/sections/North.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        2.25,
+        0.5
+      ],
+      "p2_xy": [
+        6.75,
+        1.0
+      ]
+    },
+    {
+      "type": "facade",
+      "name": "House North",
+      "filepath": "{D0}/rs/sections/House North.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "section",
+      "name": "B - B",
+      "filepath": "{D0}/rs/sections/B - B.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+[project]
+name           = 'My House'
+output_dir     = 'sections'
+cell_size      = 0.0050
+slab_depth     = 0.1000
+n_voxel_layers = 64
+render_mode    = 'xray'
+point_size     = 1
+paper_size     = 'A3'
+owner_label    = 'Bauherr'
+plan_type      = 'Gebäudeaufnahme'
+drawn_date     = '01/01/2026'
+scale          = '1:100'
+
+[[clouds]]
+name = 'scan.e57'
+path = 'cloud/scan.e57'
+
+[[facades]]
+name   = 'nord'
+points = [[0.0000, 0.0000], [10.0000, 0.0000]]
+
+[[plans]]
+name     = 'EG'
+z_bottom = -0.1000
+z_top    = 1.2000

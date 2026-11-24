@@ -1,0 +1,58 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "facade",
+      "name": "House EG",
+      "filepath": "{D0}/rs/sections/200 House EG.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    },
+    {
+      "type": "section",
+      "name": "C - C",
+      "filepath": "{D0}/rs/sections/777 C - C.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "South",
+      "filepath": "{D0}/rs/sections/901 South.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "facade:House EG": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:C - C": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "plan:South": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

@@ -55,6 +55,9 @@ on why. No change history (git has it).
   `PATH=$HOME/.cargo/bin:$PATH cargo run --release --manifest-path rust-gui/Cargo.toml -- [project.toml]`;
   test it with `cargo test --release` there (`C2S_SHOTS=<folder>` also saves
   screenshots). It starts itself with `--cli` for renders and exports.
+- **Golden replay** (no Python): `cargo test --release --test golden` in
+  `rust-cli/`; `C2S_BLESS=1` rewrites the expected results, only for a deliberate,
+  reviewed change. Run it with the pytest suite before every commit.
 - **Reference exports** over TestProject: `tools/reference.py make python|rust`,
   then `compare python rust`. The git tag `python-reference` is the last state
   with the full Python app.

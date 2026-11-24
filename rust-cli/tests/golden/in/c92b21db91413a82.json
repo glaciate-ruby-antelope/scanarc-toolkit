@@ -1,0 +1,64 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "plan",
+      "name": "South",
+      "filepath": "{D0}/rs/sections/777 South.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "section",
+      "name": "A - A",
+      "filepath": "{D0}/rs/sections/A - A.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "House South",
+      "filepath": "{D0}/rs/sections/901 House South.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "plan",
+      "name": "EG",
+      "filepath": "{D0}/rs/sections/100 EG.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "plan:South": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:A - A": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "plan:House South": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "plan:EG": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

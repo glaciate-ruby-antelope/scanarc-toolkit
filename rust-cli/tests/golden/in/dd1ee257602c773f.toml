@@ -1,0 +1,44 @@
+
+[project]
+name = "Stream"
+output_dir = "sections"
+cell_size = 0.01
+transparent_background = true
+
+[[clouds]]
+name = "keep"
+path = "{ROOT}/TestProject/Scan data to keep.e57"
+
+[[clouds]]
+name = "glass"
+path = "{ROOT}/TestProject/Residual reflection and through glass.e57"
+
+[[facades]]
+name = "Nord"
+points = [[119.1272757574589, -24.02598261555409], [126.32766943927459, -23.82598261555409]]
+render_mode = "surface"
+cloud_point_sizes = { glass = 5 }
+
+[[sections]]
+name = "A - A"
+points = [[122.72747259836675, -26.92777886408843], [123.02747259836674, -21.124186367019746]]
+cut_point_size = 4
+
+[[plans]]
+name = "EG"
+z_bottom = 3.4508727970316837
+z_top = 5.699786795315372
+
+[[plans.regions]]
+name = "r"
+points = [[122.72747259836675, -24.02598261555409], [126.32766943927459, -21.124186367019746]]
+z_bottom = 5.699786795315372
+z_top = 7.94870079359906
+angle_deg = 15.0
+
+[[plans]]
+name = "Dach"
+z_bottom = 5.699786795315372
+z_top = 7.94870079359906
+render_mode = "surface"
+clouds = ["keep"]

@@ -1,0 +1,46 @@
+[project]
+name = "P"
+output_dir = "sections"
+drawn_date = "01/01/2026"
+page_template = "<built-in>"
+
+[[clouds]]
+name = "c.laz"
+path = "c.laz"
+
+[[facades]]
+name = "North"
+points = [[0.25, 0.5], [4.75, 1.0]]
+building = "House"
+include_layout = true
+
+[[sections]]
+name = "odd"
+points = [[0.25, 0.5], [4.75, 1.0]]
+building = "Barn"
+include_layout = true
+
+[[sections]]
+name = "odd"
+points = [[1.25, 0.5], [5.75, 1.0]]
+building = "House"
+include_layout = true
+
+[[sections]]
+name = "A - A"
+points = [[2.25, 0.5], [6.75, 1.0]]
+building = "House"
+include_layout = true
+
+[[plans]]
+name = "E G"
+z_bottom = 0.0
+z_top = 2.5
+
+[[plans]]
+name = "EG"
+z_bottom = 0.0
+z_top = 2.5
+building = "Barn"
+include_layout = true
+drawing_number = 777

@@ -1,0 +1,1 @@
+{"project": "My House", "images": [{"name": "Nord", "type": "plan", "filepath": "sections/0 Nord.png", "center_mm": [-12097.8, 31987.095992, 2899.279], "xsize_mm": 50445.192802, "ysize_mm": 14464.828}], "layout": {"scale": 1.6815064267333333, "plan_datums": [1, 2, 3], "columns": {"facade:Deleted": {"x": 123.5, "right": 9999.25}}}}

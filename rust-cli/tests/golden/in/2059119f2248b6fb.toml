@@ -1,0 +1,11 @@
+
+[project]
+name = "Test"
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"

@@ -1,0 +1,64 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "facade",
+      "name": "Barn E G",
+      "filepath": "{D0}/rs/sections/201 Barn E G.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    },
+    {
+      "type": "section",
+      "name": "C - C",
+      "filepath": "{D0}/rs/sections/300 C - C.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    },
+    {
+      "type": "facade",
+      "name": "South",
+      "filepath": "{D0}/rs/sections/South.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        2.25,
+        0.5
+      ],
+      "p2_xy": [
+        6.75,
+        1.0
+      ]
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "facade:Barn E G": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:C - C": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "facade:South": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

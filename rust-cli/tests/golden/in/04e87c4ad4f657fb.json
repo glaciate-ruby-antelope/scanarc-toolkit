@@ -1,0 +1,27 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "section",
+      "name": "C - C",
+      "filepath": "{D0}/rs/sections/301 C - C.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "EG",
+      "filepath": "{D0}/rs/sections/EG.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    }
+  ]
+}

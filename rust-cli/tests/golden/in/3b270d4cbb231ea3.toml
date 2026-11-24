@@ -1,0 +1,14 @@
+[project]
+name = "P"
+output_dir = "sections"
+drawn_date = "01/01/2026"
+
+[[clouds]]
+name = "c.laz"
+path = "c.laz"
+
+[[plans]]
+name = "South"
+z_bottom = 0.0
+z_top = 2.5
+include_layout = true

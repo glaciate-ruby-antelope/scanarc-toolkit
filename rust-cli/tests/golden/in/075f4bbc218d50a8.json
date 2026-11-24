@@ -1,0 +1,28 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "section",
+      "name": "odd",
+      "filepath": "{D0}/rs/sections/777 odd.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "section:odd": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

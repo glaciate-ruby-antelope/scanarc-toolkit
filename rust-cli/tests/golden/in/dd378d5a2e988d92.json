@@ -1,0 +1,136 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "section",
+      "name": "Barn B - B",
+      "filepath": "{D0}/rs/sections/301 Barn B - B.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        3.25,
+        0.5
+      ],
+      "p2_xy": [
+        7.75,
+        1.0
+      ]
+    },
+    {
+      "type": "facade",
+      "name": "Barn EG",
+      "filepath": "{D0}/rs/sections/900 Barn EG.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    },
+    {
+      "type": "section",
+      "name": "C - C",
+      "filepath": "{D0}/rs/sections/902 C - C.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        2.25,
+        0.5
+      ],
+      "p2_xy": [
+        6.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "North",
+      "filepath": "{D0}/rs/sections/100 North.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "section",
+      "name": "odd",
+      "filepath": "{D0}/rs/sections/300 odd.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    },
+    {
+      "type": "section",
+      "name": "B - B",
+      "filepath": "{D0}/rs/sections/901 B - B.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "South",
+      "filepath": "{D0}/rs/sections/South.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "plan",
+      "name": "Barn E G",
+      "filepath": "{D0}/rs/sections/Barn E G.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "section:Barn B - B": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "facade:Barn EG": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:C - C": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "plan:North": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:odd": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:B - B": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "plan:South": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "plan:Barn E G": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

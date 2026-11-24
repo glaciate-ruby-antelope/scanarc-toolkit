@@ -1,0 +1,124 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "plan",
+      "name": "House North",
+      "filepath": "{D0}/rs/sections/102 House North.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "facade",
+      "name": "Barn South",
+      "filepath": "{D0}/rs/sections/Barn South.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    },
+    {
+      "type": "facade",
+      "name": "E G",
+      "filepath": "{D0}/rs/sections/201 E G.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "facade",
+      "name": "Barn North",
+      "filepath": "{D0}/rs/sections/900 Barn North.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        2.25,
+        0.5
+      ],
+      "p2_xy": [
+        6.75,
+        1.0
+      ]
+    },
+    {
+      "type": "section",
+      "name": "Barn A - A",
+      "filepath": "{D0}/rs/sections/902 Barn A - A.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    },
+    {
+      "type": "plan",
+      "name": "North",
+      "filepath": "{D0}/rs/sections/100 North.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "section",
+      "name": "Barn C - C",
+      "filepath": "{D0}/rs/sections/Barn C - C.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "plan:House North": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "facade:Barn South": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "facade:E G": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "facade:Barn North": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:Barn A - A": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "plan:North": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:Barn C - C": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

@@ -1,0 +1,883 @@
+#!/usr/bin/env python3
+# cloud2section — FreeCAD BIM import macro
+# Generated automatically — do not edit.
+# Regenerate:  cloud2section run <project.toml>
+#
+# Builds a BIM (Arch) hierarchy:
+#   Site
+#    └ Building (<project>)
+#       ├ Plans      (group) → one Level per plan      (image + datum object)
+#       ├ Facades    (group) → one Level per facade    (image + datum object
+#       └ Sections   (group) → one Level per section    incl. section line)
+#
+# Each Level is an Arch BuildingPart: double-click it to activate, then draw —
+# your Draft/BIM lines land inside that Level automatically.
+#
+# Layout is unchanged from the Draft version: every image is flat on XY at
+# Z=-100 mm, in three bands (plans / datums+section-lines / images), with the
+# same real-world height on the same Y across all facades and sections.
+# A black "Z0 Level" line marks Z=0 across the image band.
+#
+# Align a plan Level to a facade/section (datum crosses share |A-B|):
+#   1. Duplicate the plan Level.  2. Draft Move: snap its Datum A -> section Datum A.
+#   3. Draft Rotate around A: align Datum B -> section Datum B.
+
+import json
+import os
+import Part
+import Draft
+import FreeCAD
+try:
+    import FreeCADGui
+except ImportError:                           # headless (freecadcmd)
+    FreeCADGui = None
+
+try:
+    import Arch
+except Exception as exc:                      # pragma: no cover - runs in FreeCAD
+    Arch = None
+    FreeCAD.Console.PrintError(
+        "[cloud2section] Arch/BIM workbench not available: %s\n"
+        "  Enable the BIM workbench, then re-run this macro.\n" % exc)
+
+doc = FreeCAD.activeDocument()
+if doc is None:
+    doc = FreeCAD.newDocument("Sections")
+# Fit the view only on the first run into a fresh (empty) document -- a
+# re-run updates objects in place and must keep the user's zoom/position.
+_fit_view = not doc.Objects
+
+
+class _Progress:
+    """Progress dialog so FreeCAD doesn't look frozen while the macro loads
+    big images. Updates once per element (loading one huge PNG texture still
+    blocks the event loop -- that's FreeCAD's image plane, not this macro).
+    No cancel button: the macro is idempotent, so aborting buys nothing a
+    re-run wouldn't redo anyway. No-op headless (freecadcmd) or without a
+    Qt binding."""
+
+    def __init__(self, total):
+        self._dlg = None
+        self._i = 0
+        if not (getattr(FreeCAD, "GuiUp", False) and FreeCADGui is not None):
+            return
+        widgets = None
+        for modname in ("PySide6.QtWidgets", "PySide2.QtWidgets", "PySide.QtGui"):
+            try:
+                widgets = __import__(modname, fromlist=["QProgressDialog"])
+                break
+            except ImportError:
+                continue
+        if widgets is None:
+            return
+        try:
+            dlg = widgets.QProgressDialog(
+                "Preparing…", "", 0, total, FreeCADGui.getMainWindow())
+            dlg.setCancelButton(None)
+            dlg.setWindowTitle("cloud2section: import")
+            dlg.setMinimumDuration(0)
+            dlg.setAutoClose(False)
+            dlg.setAutoReset(False)
+            dlg.setValue(0)
+            self._widgets = widgets
+            self._dlg = dlg
+        except Exception:
+            self._dlg = None
+
+    def step(self, text):
+        self._i += 1
+        if self._dlg is None:
+            return
+        try:
+            self._dlg.setLabelText(text)
+            self._dlg.setValue(self._i)
+            self._widgets.QApplication.processEvents()
+        except Exception:
+            pass
+
+    def close(self):
+        if self._dlg is None:
+            return
+        try:
+            self._dlg.close()
+        except Exception:
+            pass
+
+
+def _get_obj(name):
+    """doc.getObject(), tolerant of FreeCAD's silent renaming of internal
+    Names that start with a digit: addObject("Part::Feature", "1OGDatum")
+    (element "1. OG") actually stores the object as "_1OGDatum", so a plain
+    getObject with the requested name finds nothing and every macro re-run
+    would create a duplicate instead of updating in place. The mangling is
+    deterministic (a single "_" prefix), so falling back to it keeps the
+    upserts idempotent -- including for documents that already carry the
+    mangled names from earlier runs."""
+    obj = doc.getObject(name)
+    if obj is None and name and name[0].isdigit():
+        obj = doc.getObject("_" + name)
+    return obj
+
+
+def _find_by_key(key):
+    """An existing Arch container (Site/Building/Level) tagged with this stable
+    cloud2section identity key (C2SKey), if any. Arch objects carry an IfcType
+    property; images/datums/lines do not — so a Level never collides with
+    same-named geometry placed inside it. Keying off C2SKey (not Label) means
+    a Level's displayed Label can carry a plan number that shifts on reorder
+    without losing track of the object -- Arch.makeSite/makeBuilding/
+    makeBuildingPart don't accept a controllable internal object Name, so
+    Label was the only other option and would silently duplicate objects
+    (orphaning any user content filed inside the old one) every time a
+    numbered label changed."""
+    for o in doc.Objects:
+        if getattr(o, "C2SKey", None) == key and hasattr(o, "IfcType"):
+            return o
+    return None
+
+
+def _find_by_label(label):
+    """Migration fallback: match by exact Label, the lookup method used before
+    C2SKey existed. Only consulted when no object has adopted `key` yet, so a
+    document built by an older macro version is adopted in place (its C2SKey
+    is then set) instead of duplicated."""
+    for o in doc.Objects:
+        if getattr(o, "Label", None) == label and hasattr(o, "IfcType"):
+            return o
+    return None
+
+
+def _find_by_key_any(key):
+    """Like _find_by_key, but for non-Arch objects (e.g. Draft::Text section
+    tags) that carry no IfcType -- matches purely on the C2SKey custom
+    property. Draft.make_text/Draft.make_wire don't accept a controllable
+    internal object Name either, same problem _find_by_key solves for
+    Arch.makeSite/makeBuilding/makeBuildingPart."""
+    for o in doc.Objects:
+        if getattr(o, "C2SKey", None) == key:
+            return o
+    return None
+
+
+def _adopt_key(obj, key):
+    if "C2SKey" not in obj.PropertiesList:
+        obj.addProperty("App::PropertyString", "C2SKey", "cloud2section",
+                         "Stable identity for idempotent macro re-runs -- do not edit.")
+    obj.C2SKey = key
+
+
+def _set_str_props(obj, values):
+    """Set a batch of string metadata onto an object, preferring whatever
+    property with that name already exists (e.g. Arch::Site's native Address/
+    PostalCode/City, Arch::Building's native BuildingName) and only creating a
+    new custom cloud2section-namespaced property when nothing already fits.
+    Write-only decoration either way: cloud2section is still the source of
+    truth, values are stamped from Python at generation time and never read
+    back -- this just makes them inspectable in FreeCAD's own property editor,
+    using the standard IFC/Arch field when one exists instead of a duplicate."""
+    for pname, pval in values.items():
+        if pname not in obj.PropertiesList:
+            obj.addProperty("App::PropertyString", pname, "cloud2section",
+                             "cloud2section metadata (reference only).")
+        try:
+            setattr(obj, pname, pval or "")
+        except Exception:
+            pass
+
+
+def _upsert_site(label, info):
+    key = "Site"
+    obj = _find_by_key(key) or _find_by_label(label)
+    if obj is None and Arch is not None:
+        obj = Arch.makeSite()
+    if obj is not None:
+        obj.Label = label
+        _adopt_key(obj, key)
+        _set_str_props(obj, info)
+    return obj
+
+
+def _upsert_building(label, legacy_label, info):
+    key = "Building"
+    obj = _find_by_key(key) or _find_by_label(label) or _find_by_label(legacy_label)
+    if obj is None and Arch is not None:
+        obj = Arch.makeBuilding()
+    if obj is not None:
+        obj.Label = label
+        _adopt_key(obj, key)
+        _set_str_props(obj, info)
+    return obj
+
+
+def _upsert_level(key, label, legacy_label, storey=False, plan_number=None, plan_name=""):
+    """Arch BuildingPart used as a grouping/drawing container (a BIM Level).
+    Returns (obj, created) -- created is True only the first time this Level's
+    key is seen, so callers can seed once-only content without resurrecting it
+    after the user deletes it."""
+    obj = _find_by_key(key)
+    created = obj is None
+    if obj is None:
+        obj = _find_by_label(label) or _find_by_label(legacy_label)
+    if obj is None and Arch is not None:
+        obj = Arch.makeBuildingPart()
+    if obj is not None:
+        obj.Label = label
+        _adopt_key(obj, key)
+        if storey:
+            try:
+                obj.IfcType = "Building Storey"
+            except Exception:
+                pass
+        _set_str_props(obj, {"PlanName": plan_name})
+        if "PlanNumber" not in obj.PropertiesList:
+            obj.addProperty("App::PropertyInteger", "PlanNumber", "cloud2section",
+                             "cloud2section metadata (reference only).")
+        try:
+            obj.PlanNumber = plan_number or 0
+        except Exception:
+            pass
+    return obj, created
+
+
+def _upsert_group(name, label):
+    obj = _get_obj(name)
+    if obj is None:
+        obj = doc.addObject("App::DocumentObjectGroup", name)
+    obj.Label = label
+    return obj
+
+
+_PATH_REMAP_FILE = os.path.join(
+    os.path.expanduser("~"), ".config", "cloud2section", "path_remap.json")
+
+_path_remap_rules = None   # cached on first use, per macro run
+
+
+def _load_path_remap():
+    """Machine-local file-path substitution rules, read once per macro run
+    from ~/.config/cloud2section/path_remap.json -- NOT part of the project,
+    so the same generated macro can resolve its embedded absolute paths
+    (element images, and the print-page title-block template SVG -- see
+    _resolve_path's callers) correctly on a machine where the project folder
+    is reached under a different root than the one baked in at generation
+    time (e.g. a server share at the office vs. a Syncthing copy or an
+    external drive elsewhere -- or the same machine after the project folder
+    was renamed/moved). Missing/unreadable/malformed file -> no rules, same
+    behaviour as before this existed. Format: a JSON list of {"from": "<old
+    prefix>", "to": "<new prefix>"} objects, tried in order -- put more
+    specific rules (e.g. one project whose folder name differs beyond the
+    mount root) before more general ones."""
+    global _path_remap_rules
+    if _path_remap_rules is None:
+        rules = []
+        try:
+            with open(_PATH_REMAP_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            for rule in data:
+                frm, to = rule.get("from"), rule.get("to")
+                if frm and to:
+                    rules.append((frm, to))
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+        _path_remap_rules = rules
+    return _path_remap_rules
+
+
+def _resolve_path(filepath):
+    """`filepath` unchanged if it already exists; otherwise the first
+    path_remap prefix substitution (see _load_path_remap) whose result exists
+    on disk. Falls back to the original (still-missing) path when no rule
+    applies, so callers' existing missing-file handling is unaffected when
+    path_remap.json is absent or none of its rules match. Used for both
+    element image paths (_upsert_plane) and the print-page title-block
+    template path (_upsert_page)."""
+    if os.path.isfile(filepath):
+        return filepath
+    for frm, to in _load_path_remap():
+        if filepath.startswith(frm):
+            candidate = to + filepath[len(frm):]
+            if os.path.isfile(candidate):
+                return candidate
+    return filepath
+
+
+def _upsert_plane(name, label, filepath, cx_mm, cy_mm, cz_mm,
+                  xsize_mm, ysize_mm, alpha_deg=0.0):
+    filepath = _resolve_path(filepath)
+    if not os.path.isfile(filepath):
+        FreeCAD.Console.PrintError(f"[cloud2section] Image not found: {filepath}\n")
+        return None
+    obj = _get_obj(name)
+    if obj is None:
+        obj = doc.addObject("Image::ImagePlane", name)
+    obj.Label     = label
+    obj.ImageFile = filepath
+    obj.XSize     = xsize_mm
+    obj.YSize     = ysize_mm
+    rot = FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), alpha_deg)
+    obj.Placement = FreeCAD.Placement(FreeCAD.Vector(cx_mm, cy_mm, cz_mm), rot)
+    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
+        try:
+            obj.ViewObject.Transparency = 0
+            obj.ViewObject.Selectable   = False
+        except Exception:
+            pass
+    return obj
+
+
+def _expected_names(tiles):
+    """Internal Names a set of tile tuples should resolve to, including the
+    "_"-mangled form for any whose requested name starts with a digit (see
+    _get_obj) -- used to tell a stale leftover tile apart from a current one
+    without re-deriving FreeCAD's own mangling rule at every call site."""
+    names = set()
+    for t in tiles:
+        n = t[0]
+        names.add(n)
+        if n and n[0].isdigit():
+            names.add("_" + n)
+    return names
+
+
+def _upsert_image_tiles(base_name, base_label, tiles):
+    """Get-or-create the image object(s) for one element and return the
+    single thing the caller should file into that element's Level.
+
+    `tiles` is the list `layout.compute_image_tiles` computed at generation
+    time: a single tuple named `base_name` for the common untiled case (an
+    Image::ImagePlane exactly as before this feature existed), or several
+    tuples (an oversized render split into fixed 5x5 m lossless tiles) filed
+    into a new `<base_name>Tiles` group instead.
+
+    Idempotent both ways, including when a re-run's tile count differs from
+    the previous run's (an element's extent or cell_size can change which
+    side of the CAD budget it falls on): switching from tiled back to
+    untiled removes the leftover tile group; switching from untiled to tiled
+    removes the leftover single image; a shrinking tile grid removes exactly
+    the tiles the new grid no longer needs. Never touches anything but its
+    own images -- the group holds nothing the user files there themselves."""
+    if len(tiles) == 1 and tiles[0][0] == base_name:
+        group = _get_obj(base_name + "Tiles")
+        if group is not None:
+            for child in list(getattr(group, "Group", [])):
+                try:
+                    doc.removeObject(child.Name)
+                except Exception:
+                    pass
+            try:
+                doc.removeObject(group.Name)
+            except Exception:
+                pass
+        return _upsert_plane(*tiles[0])
+
+    _remove_obj(base_name)   # leftover untiled image from an earlier run
+    group = _get_obj(base_name + "Tiles")
+    if group is None:
+        group = doc.addObject("App::DocumentObjectGroup", base_name + "Tiles")
+    group.Label = base_label
+    expected = _expected_names(tiles)
+    for child in list(getattr(group, "Group", [])):
+        if child.Name not in expected:
+            try:
+                doc.removeObject(child.Name)
+            except Exception:
+                pass
+    for t in tiles:
+        _nest(group, _upsert_plane(*t))
+    return group
+
+
+def _upsert_line(name, label, x1, y1, x2, y2, cz_mm,
+                 color=(0.0, 0.0, 0.0), width=2.0):
+    """Coloured line between two XY positions."""
+    obj = _get_obj(name)
+    if obj is None:
+        obj = doc.addObject("Part::Feature", name)
+    obj.Shape = Part.makeLine(
+        FreeCAD.Vector(x1, y1, cz_mm),
+        FreeCAD.Vector(x2, y2, cz_mm))
+    obj.Label = label
+    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
+        try:
+            obj.ViewObject.LineColor = color
+            obj.ViewObject.LineWidth = width
+        except Exception:
+            pass
+    return obj
+
+
+def _upsert_text(key, label, text, x, y, z, tag_h=3.5, tag_mult=100):
+    """Get-or-create a Draft::Text letter tag, keyed by C2SKey (Draft.make_text
+    doesn't accept a controllable internal object Name, same reason
+    _upsert_site/_upsert_building/_upsert_level use C2SKey instead of Name).
+    Used for the section-line letter tags placed on a floor plan's "To print"
+    content -- TechDraw::DrawViewDraft renders Draft::Text specially (its
+    FontSize property controls the printed size), unlike plain Part shapes.
+
+    tag_h is the PRINT-size em (10 pt = 3.5 mm, BIM annotation-scale
+    convention); tag_mult is ViewObject.ScaleMultiplier, the annotation-scale
+    denominator that blows it up to 3D-view size. It MUST be set explicitly:
+    Draft.make_text seeds it from the session's own annotation-scale
+    preference (DefaultAnnoScaleMultiplier), so leaving it alone made the
+    tags render 100x too big when the importing session already had a 1:100
+    annotation scale active.
+
+    Placement is exactly (x, y, z) -- no Justification override, no
+    compensating shift. An earlier version tried both (Justification='Center'
+    plus dropping y by half the text height) to correct for Draft::Text's
+    default bottom-left anchor, but a real .FCStd where a user had manually
+    corrected this version's auto-placed tags to their preferred final
+    position showed no Justification property on those objects at all -- the
+    default anchor, used as-is, is what the accepted result was built from.
+    _SECTION_TAG_PERP_MM/_SECTION_TAG_INWARD_MM (see their definition) already
+    account for that anchor, fit directly from that same file."""
+    text_lines = list(text) if isinstance(text, (list, tuple)) else [text]
+    obj = _find_by_key_any(key)
+    if obj is None:
+        # Positional/keyword name for the placement point has drifted across
+        # FreeCAD versions (e.g. a "point" kwarg some builds reject outright
+        # with a TypeError) -- sidestep that entirely by creating at the
+        # default origin and setting Placement ourselves right after, the
+        # same statement the update branch below already uses.
+        obj = Draft.make_text(text_lines)
+        _adopt_key(obj, key)
+    obj.Text = text_lines
+    obj.Placement = FreeCAD.Placement(FreeCAD.Vector(x, y, z), FreeCAD.Rotation())
+    obj.Label = label
+    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
+        try:
+            obj.ViewObject.FontSize = tag_h
+            obj.ViewObject.ScaleMultiplier = tag_mult
+        except Exception:
+            pass
+    return obj
+
+
+def _north_symbol(z_mm, north_deg):
+    """North arrow at the project origin (0, 0): a ring around a snappable
+    centre vertex plus a needle, fitting a 500x500 mm box. The centre vertex
+    marks the rotation point for orienting a duplicated plan Level to true
+    north (Draft Rotate around it until the needle points up); the needle
+    points at true north. north_deg is degrees CLOCKWISE from project +Y
+    (the Title block dialog's Site angle); Shape.rotate is CCW-positive
+    about +Z, hence the sign flip."""
+    o = FreeCAD.Vector(0.0, 0.0, z_mm)
+    shapes = [
+        Part.makeCircle(100.0, o),
+        Part.makeLine(FreeCAD.Vector(0.0, -250.0, z_mm), FreeCAD.Vector(0.0, 250.0, z_mm)),
+        Part.makeLine(FreeCAD.Vector(0.0, 250.0, z_mm), FreeCAD.Vector(-70.0, 150.0, z_mm)),
+        Part.makeLine(FreeCAD.Vector(0.0, 250.0, z_mm), FreeCAD.Vector(70.0, 150.0, z_mm)),
+        Part.Vertex(o),
+    ]
+    if north_deg % 360.0 != 0.0:
+        for sh in shapes:
+            sh.rotate(o, FreeCAD.Vector(0, 0, 1), -north_deg)
+    return shapes
+
+
+def _upsert_datum_pair(name, label, ax_mm, ay_mm, bx_mm, by_mm, cz_mm, arm_mm=800.0,
+                       north_deg=None, section_line=None):
+    """Both datum crosses (Datum A + Datum B) as ONE object -- two black crosses
+    (each one horizontal + one vertical line through its centre), each with its
+    own centre vertex as an independently snappable point. Each line is
+    2*arm_mm long. Snap to a centre via endpoint snap (its vertex) or the
+    lines' intersection. Kept as two full crosses (not just two points) so the
+    Move-A/Rotate-B alignment workflow and the |A-B| separation guarantee are
+    unaffected by merging what used to be two separate objects.
+
+    north_deg (plans only, never None there) additionally bakes a north
+    symbol at the project origin into the same compound -- lifted one notch
+    above the opaque plan image (same trick as the Z0 Level line), since the
+    origin usually lies ON the plan.
+
+    section_line (facades/sections only) is an (x1, y1, x2, y2) tuple baking
+    the element's section line -- the P1->P2 pick laid horizontal on the
+    band-2 centreline -- into the same compound, so each facade/section Level
+    holds ONE reference object (image aside), same as a plan. Its endpoints
+    are independently snappable vertices, like the cross centres."""
+    def _cross(cx, cy):
+        c = FreeCAD.Vector(cx, cy, cz_mm)
+        hx = FreeCAD.Vector(arm_mm, 0, 0)
+        vy = FreeCAD.Vector(0, arm_mm, 0)
+        return [Part.makeLine(c.sub(hx), c.add(hx)),
+                Part.makeLine(c.sub(vy), c.add(vy)),
+                Part.Vertex(c)]
+    shapes = _cross(ax_mm, ay_mm) + _cross(bx_mm, by_mm)
+    if north_deg is not None:
+        shapes += _north_symbol(cz_mm + 1.0, north_deg)
+    if section_line is not None:
+        p1 = FreeCAD.Vector(section_line[0], section_line[1], cz_mm)
+        p2 = FreeCAD.Vector(section_line[2], section_line[3], cz_mm)
+        shapes += [Part.makeLine(p1, p2), Part.Vertex(p1), Part.Vertex(p2)]
+    obj = _get_obj(name)
+    if obj is None:
+        obj = doc.addObject("Part::Feature", name)
+    _adopt_key(obj, name)   # lets _prune_stale_datums recognise this object later
+    obj.Shape = Part.Compound(shapes)
+    obj.Label = label
+    if getattr(obj, "ViewObject", None):      # None when headless (freecadcmd)
+        try:
+            obj.ViewObject.LineColor  = (0.0, 0.0, 0.0)
+            obj.ViewObject.LineWidth  = 2.0
+            obj.ViewObject.PointColor = (0.0, 0.0, 0.0)
+            obj.ViewObject.PointSize  = 6.0
+        except Exception:
+            pass
+    return obj
+
+
+def _draft_type(obj):
+    """Every Draft workbench scripted object (Layer, Text...) has
+    TypeId == "App::FeaturePython" -- the real Draft-level type only exists
+    as obj.Proxy.Type, set in the object's own __init__ and restored on
+    reload -- there is no other way to tell a Layer apart from any other
+    scripted object by TypeId alone."""
+    return getattr(getattr(obj, "Proxy", None), "Type", None)
+
+
+def _find_layer(label):
+    for o in doc.Objects:
+        if _draft_type(o) == "Layer" and o.Label == label:
+            return o
+    return None
+
+
+def _upsert_layer(label, line_color=(0.0, 0.0, 0.0), line_width=2.0, draw_style="Solid"):
+    """Get-or-create a Draft::Layer by Label. Draft.make_layer has no
+    controllable internal object Name (same limitation _upsert_site/
+    _upsert_building/_upsert_level work around with C2SKey) -- but layer
+    Labels here are fixed constants, never renumbered like a Level's, so a
+    plain Label lookup is safe and simpler than the C2SKey idiom."""
+    obj = _find_layer(label)
+    if obj is not None:
+        return obj
+    make_layer = getattr(Draft, "make_layer", None) or getattr(Draft, "makeLayer", None)
+    if make_layer is None:
+        FreeCAD.Console.PrintError(
+            "[cloud2section] This FreeCAD's Draft workbench has no "
+            "make_layer()/makeLayer() -- skipping layer '%s'.\n" % label)
+        return None
+    return make_layer(name=label, line_color=line_color, line_width=line_width,
+                      draw_style=draw_style)
+
+
+def _assign_layer(layer, obj):
+    """File `obj` into `layer` (Draft::Layer.Proxy.addObject) -- idempotent,
+    and automatically removes obj from whatever other layer it was on."""
+    if layer is None or obj is None:
+        return
+    try:
+        layer.Proxy.addObject(layer, obj)
+    except Exception:
+        pass
+
+
+def _upsert_page(name, label, template_path, editable_texts):
+    """Get-or-create a TechDraw page bound to an SVG title-block template,
+    refreshing its editable text fields (see freecad:editable in the SVG).
+    Starts with no Views -- the user assembles the actual drawing by hand."""
+    template_path = _resolve_path(template_path)
+    tmpl_name = name + "Template"
+    tmpl = _get_obj(tmpl_name)
+    if tmpl is None:
+        tmpl = doc.addObject("TechDraw::DrawSVGTemplate", tmpl_name)
+    tmpl.Template = template_path
+    tmpl.Label = label + " Template"
+    page = _get_obj(name)
+    if page is None:
+        page = doc.addObject("TechDraw::DrawPage", name)
+    page.Template = tmpl
+    page.Label = label
+    try:
+        current = dict(tmpl.EditableTexts)
+        current.update(editable_texts)
+        tmpl.EditableTexts = current
+    except Exception as exc:
+        FreeCAD.Console.PrintError(
+            f"[cloud2section] Could not set template fields on {label}: {exc}\n")
+    return page
+
+
+def _upsert_draft_view(name, page, source_group, scale, line_width):
+    """Live view of the element's (initially empty) "To print" group on its
+    TechDraw page, at the default print scale. The user's own hand-drafted
+    content, filed into that group afterward, then shows up on the page
+    without any further setup.
+
+    Source is a SINGLE App::PropertyLink (not a list) -- passing [source_group]
+    here previously raised a silently-swallowed TypeError, which is why Scale
+    and page.addView() (both after it in the same try) never ran either: the
+    view object was created but left with Source empty and off the page,
+    stranded at the document root instead of nested under it.
+
+    X/Y are absolute page coordinates from the page's bottom-left corner (an
+    A3-landscape TechDraw page is 420x297 mm; A1 is 841x594 mm) -- NOT
+    page-centre-relative, as an earlier version (X=-30.0) incorrectly
+    assumed; that put the view's centre almost exactly on the page's *left
+    edge* instead of 3 cm left of page centre, since -30 is barely off X=0.
+    The X/Y values substituted in below come from
+    `_DRAFT_VIEW_XY_BY_PAPER_SIZE` (see its own comment) -- for A3, X=180.0
+    is page-centre (210) minus 3 cm, leaving room for the ~6 cm title block
+    on the page's right edge; Y=150.0 is (deliberately rounded from) the
+    page's vertical centre (148.5), which the title block doesn't affect.
+
+    X/Y are set AFTER page.addView(view), not before -- page.addView() on a
+    freshly created view re-centres it on the page itself (TechDraw's own
+    auto-placement for a view with no prior position), which was silently
+    clobbering whatever X/Y had just been assigned. That's why an explicit
+    X=180.0 was still showing up at the page's true centre (21 cm, i.e.
+    exactly half the 420 mm page width) instead of 18 cm: addView's own
+    auto-centre was the last write, not this function's.
+
+    The view is ALWAYS removed and re-added to the page: a page paints its
+    Views in list order (verified empirically -- exportPageAsSvg and the
+    on-screen scene both follow it, and there is no stacking property on
+    FreeCAD 1.1's views), and re-adding appends to the end of that list, so
+    this view is painted on top of anything else on the page.
+
+    LineWidth/FontSize are set in their own try -- kept separate from the
+    Source/Scale/addView try above so a property glitch here can never again
+    skip that essential wiring (the exact failure mode of the Source-as-list
+    bug this docstring already warns about)."""
+    view = _get_obj(name)
+    try:
+        if view is None:
+            view = doc.addObject("TechDraw::DrawViewDraft", name)
+        view.Source = source_group
+        view.Scale = scale
+        if page is not None:
+            if view in getattr(page, "Views", []):
+                page.removeView(view)
+            page.addView(view)
+        view.X = 180.0
+        view.Y = 150.0
+    except Exception as exc:
+        FreeCAD.Console.PrintError(
+            f"[cloud2section] Could not add print view {name}: {exc}\n")
+    try:
+        view.LineWidth = line_width
+        view.FontSize = 5.00
+        view.LineSpacing = 3.00
+    except Exception:
+        pass
+    return view
+
+
+def _remove_obj(name):
+    """Delete a legacy object by internal Name if it exists (cleanup of
+    objects older macro versions created and this version no longer emits,
+    e.g. the per-page background image views and Print Frames)."""
+    obj = _get_obj(name)
+    if obj is None:
+        return
+    try:
+        doc.removeObject(obj.Name)
+    except Exception:
+        pass
+
+
+def _remove_by_key(key):
+    """Delete a C2SKey-tagged object (e.g. a Draft::Text annotation whose
+    source project field was unset since the last run — the annotation must
+    disappear with it, same idempotent-update contract as everything else)."""
+    obj = _find_by_key_any(key)
+    if obj is None:
+        return
+    try:
+        doc.removeObject(obj.Name)
+    except Exception:
+        pass
+
+
+def _prune_stale_datums(current_keys):
+    """Remove any element Datum compound (see _upsert_datum_pair) whose
+    C2SKey is not among `current_keys` (any iterable) -- the base+'Datum'
+    key of every facade/section/plan in THIS run.
+
+    Renaming or deleting an element in the project changes/removes its key,
+    but nothing else ever revisits the OLD key's object -- _get_obj/
+    _upsert_datum_pair only ever look up and update the CURRENT key, so the
+    old Datum was silently orphaned forever, accumulating one stale cross
+    per rename across repeated re-imports (reported as "Datum elements
+    getting multiplied"). Safe to auto-remove: a Datum is pure
+    cloud2section-owned reference geometry (a plain Part::Feature, never a
+    group) that nothing else ever files content into, unlike its Level --
+    an orphaned Level is deliberately left alone since it may hold the
+    user's own traced Draft/BIM work (see the C2SKey-rename gap in
+    docs/known-issues.md).
+
+    A Datum from a document built by an OLDER macro (before this function,
+    and the _adopt_key call in _upsert_datum_pair, existed) never got a
+    C2SKey stamped on it at all -- and once its element is gone, nothing
+    ever visits it again to adopt one retroactively. For those, fall back
+    to a Name-based match instead: a Datum's Name is always exactly its
+    key (see _upsert_datum_pair/_get_obj), digit-mangled with a leading
+    "_" the same way _get_obj undoes it -- so any un-tagged Part::Feature
+    whose Name, unmangled, ends with 'Datum' and isn't in `current_keys` is
+    a legacy orphan too. This is the exact scenario reported as "Datum
+    elements getting multiplied" on a project whose macro predates this
+    fix: every rename before upgrading left one, all still nameless-keyed,
+    all invisible to the C2SKey check above."""
+    current_keys = set(current_keys)
+    for obj in list(doc.Objects):
+        key = getattr(obj, "C2SKey", None)
+        if key:
+            stale = key.endswith("Datum") and key not in current_keys
+        else:
+            name = obj.Name[1:] if obj.Name.startswith("_") else obj.Name
+            stale = (obj.TypeId == "Part::Feature" and name.endswith("Datum")
+                      and name not in current_keys)
+        if stale:
+            try:
+                doc.removeObject(obj.Name)
+            except Exception:
+                pass
+
+
+def _nest(parent, *children):
+    """File children into a group-like parent (Site / Building / group / Level)."""
+    if parent is None:
+        return
+    for c in children:
+        if c is None:
+            continue
+        try:
+            if c not in parent.Group:
+                parent.addObject(c)
+        except Exception:
+            try:
+                Arch.addComponents(c, parent)
+            except Exception:
+                pass
+
+
+_progress = _Progress(9)
+_progress.step('Site / Building / layers…')
+
+# ── Site > Building
+_site = _upsert_site('Site', {'Address': '', 'PostalCode': '', 'City': ''})
+try:
+    _site.Elevation = 456200.0  # mm
+except Exception:
+    pass
+_building = _upsert_building(42, 'Test House', {'ProjectCode': 42, 'ProjectTitle': '', 'BuildingName': '', 'OwnerLabel': 'Bauherr', 'OwnerName': '', 'OwnerAddress1': '', 'OwnerAddress2': '', 'PlanType': 'Gebäudeaufnahme', 'DrawnBy': '', 'DrawnDate': ''})
+_nest(_site, _building)
+
+# ── Standard drawing layers (ready to file traced content into)
+_layer_datum = _upsert_layer('Datum', (0.0, 0.0, 0.0), 2.0, 'Solid')
+_layer_dashed = _upsert_layer('Line-dashed', (0.0, 0.0, 0.0), 2.0, 'Dashed')
+_layer_thin = _upsert_layer('Line-thin', (0.0, 0.0, 0.0), 2.0, 'Solid')
+_layer_thick = _upsert_layer('Line-thick', (0.0, 0.0, 0.0), 6.0, 'Solid')
+_layer_grey = _upsert_layer('Line-grey', (0.752941, 0.752941, 0.752941), 2.0, 'Solid')
+_layer_annotations = _upsert_layer('Annotations', (0.0, 0.0, 0.0), 2.0, 'Solid')
+
+# ── Type groups under the Building (Plans / Facades / Sections)
+_folder_plans = _upsert_group('FolderPlans', '10 Plans')
+_nest(_building, _folder_plans)
+_folder_facades = _upsert_group('FolderFacades', '20 Facades')
+_nest(_building, _folder_facades)
+_folder_sections = _upsert_group('FolderSections', '30 Sections')
+_nest(_building, _folder_sections)
+
+# ── nord
+_progress.step('nord (1/7)…')
+_level, _level_created = _upsert_level('nord', 'nord', 'nord', storey=False, plan_number=None, plan_name='nord')
+_img = _upsert_image_tiles('nordImage', 'nord Image', [('nordImage', 'nord Image', '/nonexistent/proj/sections/nord.png', 6120.000, 28377.830, -100.0, 12000.000, 8000.000)])
+_datum = _upsert_datum_pair('nordDatum', 'nord Datum', -2200.000, 15737.830, 6440.000, 22377.830, -100.0, section_line=(1120.000, 17057.830, 11120.000, 17057.830))
+_assign_layer(_layer_datum, _datum)
+_nest(_level, _img, _datum)
+_remove_obj('nordSectionLine')
+_nest(_folder_facades, _level)
+
+# ── AA
+_progress.step('AA (2/7)…')
+_level, _level_created = _upsert_level('AA', 'AA', 'AA', storey=False, plan_number=None, plan_name='AA')
+_img = _upsert_image_tiles('AAImage', 'AA Image', [('AAImage', 'AA Image', '/nonexistent/proj/sections/AA.png', 18490.000, 27877.830, -100.0, 11300.000, 6400.000)])
+_datum = _upsert_datum_pair('AADatum', 'AA Datum', 13320.000, 22377.830, 19960.000, 13737.830, -100.0, section_line=(13640.000, 17057.830, 23640.000, 17057.830))
+_assign_layer(_layer_datum, _datum)
+_nest(_level, _img, _datum)
+_remove_obj('AASectionLine')
+_nest(_folder_sections, _level)
+
+# ── EG
+_progress.step('EG (3/7)…')
+_level, _level_created = _upsert_level('EG', 'EG', 'EG', storey=True, plan_number=None, plan_name='EG')
+_img = _upsert_image_tiles('EGImage', 'EG Image', [('EGImage', 'EG Image', '/nonexistent/proj/sections/EG.png', 1000.000, 2000.000, -100.0, 8000.000, 6000.000)])
+_datum = _upsert_datum_pair('EGDatum', 'EG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0, north_deg=-360.0)
+_assign_layer(_layer_datum, _datum)
+_nest(_level, _img, _datum)
+_origin_txt = _upsert_text('EGOriginText', 'EG Origin', ['+/- 0.00 = 456.2 m ü. M.'], 400.000, 250.000, -99.0, tag_h=1.75)
+_assign_layer(_layer_datum, _origin_txt)
+_nest(_level, _origin_txt)
+_nest(_folder_plans, _level)
+
+# ── 1. OG
+_progress.step('1. OG (4/7)…')
+_level, _level_created = _upsert_level('1OG', '1. OG', '1. OG', storey=True, plan_number=None, plan_name='1. OG')
+_img = _upsert_image_tiles('1OGImage', '1. OG Image', [('1OGImage', '1. OG Image', '/nonexistent/proj/sections/1. OG.png', 1200.000, 2100.000, -100.0, 7000.000, 5500.000)])
+_datum = _upsert_datum_pair('1OGDatum', '1. OG Datum', -3320.000, -1320.000, 5320.000, 5320.000, -100.0, north_deg=-360.0)
+_assign_layer(_layer_datum, _datum)
+_nest(_level, _img, _datum)
+_origin_txt = _upsert_text('1OGOriginText', '1. OG Origin', ['+/- 0.00 = 456.2 m ü. M.'], 400.000, 250.000, -99.0, tag_h=1.75)
+_assign_layer(_layer_datum, _origin_txt)
+_nest(_level, _origin_txt)
+_nest(_folder_plans, _level)
+
+# ── Schnitt A - A
+_progress.step('Schnitt A - A (5/7)…')
+_level, _level_created = _upsert_level('SchnittAA', 'Schnitt A - A', 'Schnitt A - A', storey=False, plan_number=None, plan_name='Schnitt A - A')
+_img = _upsert_image_tiles('SchnittAAImage', 'Schnitt A - A Image', [('SchnittAAImage', 'Schnitt A - A Image', '/nonexistent/proj/sections/AA.png', 30510.000, 27877.830, -100.0, 11300.000, 6400.000)])
+_datum = _upsert_datum_pair('SchnittAADatum', 'Schnitt A - A Datum', 25340.000, 22377.830, 31980.000, 13737.830, -100.0, section_line=(25660.000, 17057.830, 35660.000, 17057.830))
+_assign_layer(_layer_datum, _datum)
+_nest(_level, _img, _datum)
+_remove_obj('SchnittAASectionLine')
+_nest(_folder_sections, _level)
+
+# ── B - B
+_progress.step('B - B (6/7)…')
+_level, _level_created = _upsert_level('BB', 'B - B', 'B - B', storey=False, plan_number=None, plan_name='B - B')
+_img = _upsert_image_tiles('BBImage', 'B - B Image', [('BBImage', 'B - B Image', '/nonexistent/proj/sections/AA.png', 42210.000, 27877.830, -100.0, 11300.000, 6400.000)])
+_datum = _upsert_datum_pair('BBDatum', 'B - B Datum', 49448.898, 21987.671, 41151.264, 14924.495, -100.0, section_line=(37360.000, 17057.830, 47372.492, 17057.830))
+_assign_layer(_layer_datum, _datum)
+_nest(_level, _img, _datum)
+_remove_obj('BBSectionLine')
+_nest(_folder_sections, _level)
+
+# ── C-C
+_progress.step('C-C (7/7)…')
+_level, _level_created = _upsert_level('CC', 'C-C', 'C-C', storey=False, plan_number=None, plan_name='C-C')
+_img = _upsert_image_tiles('CCImage', 'C-C Image', [('CCImage', 'C-C Image', '/nonexistent/proj/sections/AA.png', 56298.898, 27877.830, -100.0, 11300.000, 6400.000)])
+_datum = _upsert_datum_pair('CCDatum', 'C-C Datum', 55691.539, 8120.000, 57105.753, 18924.592, -100.0, section_line=(51448.898, 17057.830, 61348.393, 17057.830))
+_assign_layer(_layer_datum, _datum)
+_nest(_level, _img, _datum)
+_remove_obj('CCSectionLine')
+_nest(_folder_sections, _level)
+
+# ── Prune Datum objects for elements no longer in the project
+_prune_stale_datums(['1OGDatum', 'AADatum', 'BBDatum', 'CCDatum', 'EGDatum', 'SchnittAADatum', 'nordDatum'])
+
+# ── Z0 Level: global Z=0 reference line (runs across the image band)
+_z0 = _upsert_line('Z0Line', 'Z0 Level', -200.000, 24877.830, 62268.898, 24877.830, -99.0)
+_assign_layer(_layer_datum, _z0)
+_nest(_building, _z0)
+_z0txt = _upsert_text('Z0Text', 'Z0 Altitude', '+/- 0.00 = 456.2 m ü. M.', -200.000, 25027.830, -99.0, tag_h=1.75)
+_assign_layer(_layer_datum, _z0txt)
+_nest(_building, _z0txt)
+
+
+_progress.step('Finalizing (recompute)…')
+doc.recompute()
+_progress.close()
+if _fit_view and FreeCAD.GuiUp and FreeCADGui is not None:
+    try:
+        FreeCADGui.activeDocument().activeView().viewTop()
+        FreeCADGui.SendMsgToActiveView("ViewFit")
+    except Exception:
+        pass
+FreeCAD.Console.PrintMessage(
+    "[cloud2section] Done — 7 image(s) loaded into Site > Building.\n"
+    "  Plans / Facades / Sections groups, each holding Level objects (BuildingParts).\n"
+    "  Double-click a Level to activate it, then draw — your lines land inside it.\n"
+    "  Z0 Level line = Z=0 across the image band.\n"
+    "  Align plan to section: duplicate plan Level -> Move Datum A -> Rotate Datum B.\n"
+)

@@ -1,0 +1,63 @@
+
+[project]
+name = "Test"
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"
+
+[[clouds]]
+name = "photo"
+path = "photo.e57"
+
+[[facades]]
+name = "Nord"
+points = [[0, 0], [10.5, 0]]
+render_mode = "surface"
+clouds = ["photo"]
+cloud_point_sizes = { lidar = 3, photo = 1 }
+include_layout = true
+building = "Haus"
+w_front = 1
+slab_depth = 0.2
+
+[[facades]]
+name = "Nord"
+points = [[0, 5], [10, 5, 99]]
+building = "Stall"
+include_layout = "yes"
+drawing_number = 210.7
+
+[[facades]]
+name = "N-o_r d"
+points = [[1, 1], [2, 2]]
+
+[[sections]]
+name = "A - A"
+points = [[5.0, 0.0], [5.0, 12.0]]
+w_back = 0.5
+cut_point_size = 0
+include_layout = true
+
+[[sections]]
+name = "B - B"
+points = [[1e-5, 1e16], [-0.0, 3]]
+drawing_number = "305"
+
+[[plans]]
+name = "EG"
+z_bottom = 0
+z_top = 2.5
+include_layout = true
+cell_size = 0.01
+regions = [
+  { name = "wing", points = [[1, 2], [5, 8]], z_bottom = 0, z_top = 3.5, angle_deg = 20 },
+  { name = 7, points = [[1.5, 2], [5, 8.25]], z_bottom = -1, z_top = 0 },
+]
+
+[[plans]]
+name = "OG"
+z_bottom = 2.5
+z_top = 5
+include_layout = false
+building = "  "

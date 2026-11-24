@@ -1,0 +1,16 @@
+
+[project]
+name = "Test"
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"
+[[plans]]
+name = "P"
+z_bottom = 0
+z_top = 3
+[[plans.regions]]
+name = "r"
+points = [[0, 0], [1, 1]]
+z_bottom = 2
+z_top = 2

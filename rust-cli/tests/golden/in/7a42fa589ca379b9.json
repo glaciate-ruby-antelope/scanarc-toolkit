@@ -1,0 +1,34 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "plan",
+      "name": "EG",
+      "filepath": "{D0}/rs/sections/EG.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    },
+    {
+      "type": "plan",
+      "name": "South",
+      "filepath": "{D0}/rs/sections/South.png",
+      "xsize_mm": 12.5,
+      "z_bottom": 0.0,
+      "z_top": 2.5
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "plan:EG": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "plan:South": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

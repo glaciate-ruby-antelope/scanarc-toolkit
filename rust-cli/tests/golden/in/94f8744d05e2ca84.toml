@@ -1,0 +1,48 @@
+[project]
+name           = 'Test House'
+output_dir     = 'sections'
+cell_size      = 0.0050
+slab_depth     = 0.3000
+n_voxel_layers = 64
+render_mode    = 'xray'
+point_size     = 1
+page_template  = '<built-in>'
+paper_size     = 'A3'
+project_code   = 'MYH'
+project_title  = 'Test House Title'
+project_street = 'Bahnhofstrasse 1'
+project_town   = '8000 Zürich'
+owner_name     = "Jane O'Doe"
+owner_address1 = 'Seestrasse 2'
+owner_address2 = '8001 Zürich'
+owner_label    = 'Eigentümer'
+plan_type      = 'Vorstudien'
+drawn_by       = 'LC'
+drawn_date     = '07/07/2026'
+scale          = '1:100'
+
+[[clouds]]
+name = 'a'
+path = 'a.laz'
+
+[[facades]]
+name   = 'nord'
+points = [[0.0000, 0.0000], [10.0000, 0.0000]]
+include_layout = true
+building       = 'Haus A'
+
+[[sections]]
+name   = 'AA'
+points = [[2.0000, -1.0000], [2.0000, 9.0000]]
+include_layout = true
+
+[[plans]]
+name     = 'EG'
+z_bottom = 0.0000
+z_top    = 3.0000
+include_layout = true
+
+[[plans]]
+name     = '1. OG'
+z_bottom = 3.0000
+z_top    = 6.0000

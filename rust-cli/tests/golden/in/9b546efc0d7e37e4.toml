@@ -1,0 +1,62 @@
+[project]
+name           = "Süd's Haus"
+output_dir     = 'out'
+cell_size      = 0.0035
+slab_depth     = 1.0000
+n_voxel_layers = 64
+render_mode    = 'xray'
+point_size     = 1
+padding        = 0.2500
+transparent_background = true
+dark_background = false
+tile_big_png = true
+page_template  = '<built-in>'
+paper_size     = 'A3'
+owner_label    = 'Bauherr'
+plan_type      = 'Gebäudeaufnahme'
+drawn_date     = '01/02/2026'
+scale          = '1:100'
+origin_e       = 2683000.000
+origin_n       = 1247500.123
+origin_elevation = 412.350
+north_deg      = -12.35
+
+[[clouds]]
+name = 'scan one.e57'
+path = 'cloud/scan one.e57'
+
+[[facades]]
+name   = 'N'
+points = [[1.0000, 2.0000], [3.0000, 5.0000]]
+render_mode    = 'surface'
+include_layout = true
+drawing_number = 250
+building       = 'Haus A'
+clouds         = ['a b.laz']
+cloud_point_sizes = { 'a b.laz' = 4 }
+
+[[sections]]
+name   = 'A - A'
+points = [[1.5000, 2.2500], [3.0000, 4.0000]]
+w_front        = 1.0000
+w_back         = 0.0000
+slab_depth     = 0.3000
+cell_size      = 0.0020
+n_voxel_layers = 32
+point_size     = 3
+cut_point_size = 0
+
+[[plans]]
+name     = 'EG'
+z_bottom = 0.0000
+z_top    = 2.5000
+cell_size      = 0.01
+n_voxel_layers = 16
+point_size     = 2
+
+[[plans.regions]]
+name     = 'w'
+points   = [[0.0000, 0.0000], [1.2346, 2.0000]]
+z_bottom = 1.0000
+z_top    = 2.0000
+angle_deg = 33.3000

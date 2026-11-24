@@ -1,0 +1,53 @@
+
+[project]
+name = "Süd's Haus"
+output_dir = "out"
+cell_size = 0.0035
+slab_depth = 1
+padding = 0.25
+transparent_background = true
+dark_background = false
+tile_big_png = true
+las_file = "cloud/scan one.e57"
+page_template = "<built-in>"
+origin_e = 2683000
+origin_n = 1247500.1234
+origin_elevation = 412.35
+north_deg = -12.345
+drawn_date = "01/02/2026"
+
+[[facades]]
+name = "N"
+points = [[1, 2], [3.00005, 4.99995]]
+w_back = 3.0
+render_mode = "surface"
+building = "Haus A"
+cloud_point_sizes = { "a b.laz" = 4 }
+clouds = ["a b.laz"]
+include_layout = true
+drawing_number = 250
+
+[[sections]]
+name = "A - A"
+points = [[1.5, 2.25], [3, 4]]
+w_front = 1
+w_back = 0
+slab_depth = 0.3
+cell_size = 0.002
+n_voxel_layers = 32
+point_size = 3
+cut_point_size = 0
+
+[[plans]]
+name = "EG"
+z_bottom = 0
+z_top = 2.5
+cell_size = 0.01
+n_voxel_layers = 16
+point_size = 2
+[[plans.regions]]
+name = "w"
+points = [[0, 0], [1.23456, 2]]
+z_bottom = 1
+z_top = 2
+angle_deg = 33.3

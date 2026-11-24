@@ -1,0 +1,4 @@
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"

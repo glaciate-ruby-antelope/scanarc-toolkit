@@ -1,0 +1,46 @@
+
+[project]
+origin_elevation = 432.1
+name = "Test House"
+page_template = "<built-in>"
+project_code = "MYH"
+project_title = "Test House Title"
+project_street = "Bahnhofstrasse 1"
+project_town = "8000 Zürich"
+owner_name = "Jane O'Doe"
+owner_address1 = "Seestrasse 2"
+owner_address2 = "8001 Zürich"
+owner_label = "Eigentümer"
+plan_type = "Vorstudien"
+drawn_by = "LC"
+drawn_date = "07/07/2026"
+[[clouds]]
+name = "a"
+path = "a.laz"
+[[facades]]
+name = "nord"
+points = [[0, 0], [10, 0]]
+include_layout = true
+building = "Haus A"
+[[sections]]
+name = "AA"
+points = [[2, -1], [2, 9]]
+include_layout = true
+[[plans]]
+name = "EG"
+z_bottom = 0
+z_top = 3
+include_layout = true
+[[plans]]
+name = "1. OG"
+z_bottom = 3
+z_top = 6
+
+[[sections]]
+name = "Schnitt A - A"
+points = [[2, -1], [2, 9]]
+include_layout = true
+[[sections]]
+name = "B - B"
+points = [[9, 3], [-1, 3.5]]
+include_layout = true

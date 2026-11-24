@@ -1,0 +1,27 @@
+[project]
+name = "P"
+output_dir = "sections"
+drawn_date = "01/01/2026"
+page_template = "<built-in>"
+
+[[clouds]]
+name = "c.laz"
+path = "c.laz"
+
+[[facades]]
+name = "E G"
+points = [[0.25, 0.5], [4.75, 1.0]]
+
+[[facades]]
+name = "EG"
+points = [[1.25, 0.5], [5.75, 1.0]]
+building = "Barn"
+
+[[sections]]
+name = "B - B"
+points = [[0.25, 0.5], [4.75, 1.0]]
+include_layout = true
+
+[[sections]]
+name = "C - C"
+points = [[1.25, 0.5], [5.75, 1.0]]

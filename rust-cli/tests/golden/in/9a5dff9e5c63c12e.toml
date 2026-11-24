@@ -1,0 +1,45 @@
+
+[project]
+name = "Geo"
+page_template = "<built-in>"
+paper_size = "A1"
+scale = "1:50"
+origin_e = 2753295.0175
+origin_n = 1253821.5
+origin_elevation = 600.54
+north_deg = 12.5
+tile_big_png = true
+[[clouds]]
+name = "a"
+path = "a.e57"
+[[facades]]
+name = "nord"
+points = [[0, 0], [10, 0]]
+[[sections]]
+name = "AA"
+points = [[2, -1], [2, 9]]
+include_layout = true
+drawing_number = 333
+[[plans]]
+name = "EG"
+z_bottom = 0
+z_top = 3
+include_layout = true
+building = "Stall"
+[[plans]]
+name = "1. OG"
+z_bottom = 3
+z_top = 6
+include_layout = true
+
+[[sections]]
+name = "Schnitt A - A"
+points = [[2, -1], [2, 9]]
+include_layout = true
+[[sections]]
+name = "B - B"
+points = [[9, 3], [-1, 3.5]]
+include_layout = true
+[[sections]]
+name = "C-C"
+points = [[0, 8], [7, 1]]

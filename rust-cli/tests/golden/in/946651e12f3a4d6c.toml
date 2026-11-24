@@ -1,0 +1,29 @@
+[project]
+name = "P"
+output_dir = "sections"
+drawn_date = "01/01/2026"
+page_template = "<built-in>"
+
+[[clouds]]
+name = "c.laz"
+path = "c.laz"
+
+[[sections]]
+name = "A - A"
+points = [[0.25, 0.5], [4.75, 1.0]]
+building = "Barn"
+include_layout = true
+drawing_number = 777
+
+[[plans]]
+name = "South"
+z_bottom = 0.0
+z_top = 2.5
+building = "Barn"
+include_layout = true
+
+[[plans]]
+name = "South"
+z_bottom = 0.0
+z_top = 2.5
+include_layout = true

@@ -1,0 +1,82 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "section",
+      "name": "Barn odd",
+      "filepath": "{D0}/rs/sections/Barn odd.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    },
+    {
+      "type": "section",
+      "name": "A - A",
+      "filepath": "{D0}/rs/sections/A - A.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        3.25,
+        0.5
+      ],
+      "p2_xy": [
+        7.75,
+        1.0
+      ]
+    },
+    {
+      "type": "section",
+      "name": "C - C",
+      "filepath": "{D0}/rs/sections/C - C.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    },
+    {
+      "type": "section",
+      "name": "House odd",
+      "filepath": "{D0}/rs/sections/House odd.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        2.25,
+        0.5
+      ],
+      "p2_xy": [
+        6.75,
+        1.0
+      ]
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "section:Barn odd": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:A - A": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:C - C": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:House odd": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

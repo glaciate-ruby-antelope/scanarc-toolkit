@@ -1,0 +1,64 @@
+{
+  "project": "P",
+  "images": [
+    {
+      "type": "facade",
+      "name": "Barn North",
+      "filepath": "{D0}/rs/sections/201 Barn North.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        2.25,
+        0.5
+      ],
+      "p2_xy": [
+        6.75,
+        1.0
+      ]
+    },
+    {
+      "type": "section",
+      "name": "B - B",
+      "filepath": "{D0}/rs/sections/901 B - B.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        0.25,
+        0.5
+      ],
+      "p2_xy": [
+        4.75,
+        1.0
+      ]
+    },
+    {
+      "type": "section",
+      "name": "odd",
+      "filepath": "{D0}/rs/sections/odd.png",
+      "xsize_mm": 12.5,
+      "p1_xy": [
+        1.25,
+        0.5
+      ],
+      "p2_xy": [
+        5.75,
+        1.0
+      ]
+    }
+  ],
+  "layout": {
+    "scale": 1.0,
+    "columns": {
+      "facade:Barn North": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:B - B": {
+        "x": 1.0,
+        "right": 2.0
+      },
+      "section:odd": {
+        "x": 1.0,
+        "right": 2.0
+      }
+    }
+  }
+}

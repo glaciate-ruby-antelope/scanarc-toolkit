@@ -1,0 +1,10 @@
+
+[project]
+name = "Test"
+
+[[clouds]]
+name = "lidar"
+path = "cloud/scan.laz"
+[[sections]]
+name = "S"
+points = [[0, 0], [1]]
