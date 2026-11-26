@@ -157,9 +157,9 @@ dependencies = [
 
 [[package]]
 name = "allocator-api2"
-version = "0.2.21"
+version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
+checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "android-activity"
@@ -542,7 +542,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "c2s"
-version = "0.71.0"
+version = "0.71.1"
 dependencies = [
  "c2s_core",
  "e57",
@@ -669,7 +669,7 @@ dependencies = [
 
 [[package]]
 name = "cloud2section-gui"
-version = "0.71.0"
+version = "0.71.1"
 dependencies = [
  "c2s",
  "eframe",
