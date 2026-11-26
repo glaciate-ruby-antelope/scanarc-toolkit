@@ -56,10 +56,15 @@ fn xml_poses(xml: &str) -> Result<Vec<Option<Pose>>, String> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
     let root = doc.root_element();
     let data3d = root.children().find(|n| n.has_tag_name("data3D")).ok_or("no data3D")?;
+    // An empty element (`<x type="Float"/>`, written by NavVis) is 0, as in
+    // the E57 standard and libE57Format/pye57.
     let vals = |n: roxmltree::Node| -> Result<Vec<f64>, String> {
         n.children()
             .filter(|c| c.is_element())
-            .map(|c| c.text().unwrap_or("").trim().parse::<f64>().map_err(|e| e.to_string()))
+            .map(|c| match c.text().unwrap_or("").trim() {
+                "" => Ok(0.0),
+                s => s.parse::<f64>().map_err(|e| format!("pose value '{s}': {e}")),
+            })
             .collect()
     };
     let mut out = Vec::new();
@@ -444,4 +449,19 @@ pub fn write_test_e57(spec: &serde_json::Value, out: &Path) -> Result<(), String
         pc.finalize().map_err(err)?;
     }
     w.finalize().map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    /// NavVis writes zero pose values as empty elements: they read as 0.
+    #[test]
+    fn empty_pose_values_are_zero() {
+        let xml = r#"<e57Root><data3D><vectorChild><pose>
+            <rotation><w type="Float">1.0</w><x type="Float"/><y type="Float"/><z type="Float"/></rotation>
+            <translation><x type="Float"/><y type="Float">2.5</y><z type="Float"/></translation>
+            </pose></vectorChild></data3D></e57Root>"#;
+        let p = super::xml_poses(xml).unwrap().remove(0).unwrap();
+        assert_eq!(p.q, vec![1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(p.t, vec![0.0, 2.5, 0.0]);
+    }
 }

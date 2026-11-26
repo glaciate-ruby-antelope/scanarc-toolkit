@@ -236,7 +236,7 @@ and credited. Explain in plain language.
 - **Licence** is AGPL-3.0-or-later and must stay GPL-3-compatible (PyQt6 is
   GPL-3.0-only): never relicense to something permissive.
 - **Version**: `__version__` in `cloud2section/__init__.py`, currently
-  **0.69.3**; keep `pyproject.toml`,
+  **0.69.4**; keep `pyproject.toml`,
   `rust-cli/Cargo.toml` and `rust-gui/Cargo.toml` in sync (then build once without
   `--locked`).
 
