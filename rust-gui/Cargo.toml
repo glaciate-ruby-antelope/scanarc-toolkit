@@ -1,6 +1,6 @@
 [package]
 name = "cloud2section-gui"
-version = "0.69.4"
+version = "0.70.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "cloud2section desktop app (egui)"
@@ -21,6 +21,9 @@ rfd = "0.18"
 serde_json = "1"
 jiff = "0.2"
 raw-window-handle = "0.6"
+# GNOME-style title bar on Wayland (cross, double-click maximises); without it
+# winit draws a bare fallback frame. The title text is drawn with ab_glyph.
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }

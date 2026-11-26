@@ -9,7 +9,7 @@ sdk-extensions:
 command: cloud2section-ui
 
 finish-args:
-  # GUI rendering (Qt6)
+  # GUI rendering (the desktop app; Qt6 for the Python fallback window)
   - --socket=wayland
   - --socket=fallback-x11
   - --share=ipc
@@ -57,6 +57,18 @@ modules:
       - cargo build --release --locked --manifest-path rust-cli/Cargo.toml
       - install -Dm755 rust-cli/target/release/c2s /app/bin/c2s
       - /app/bin/c2s dump-layout tests/data/layout_fixture.json > /dev/null
+      # Templates, ScanArc macros and licence lists for the Rust programs:
+      # they look in <prefix>/share/cloud2section/resources.
+      - mkdir -p /app/share/cloud2section
+      - cp -r cloud2section/resources /app/share/cloud2section/resources
+      - find /app/share/cloud2section -name __pycache__ -prune -exec rm -rf {} +
+      # The desktop app (stage 3) is the window people get. The Python
+      # window stays as cloud2section-ui-python until Python is removed.
+      - mv /app/bin/cloud2section-ui /app/bin/cloud2section-ui-python
+      - cargo build --release --locked --manifest-path rust-gui/Cargo.toml
+      - install -Dm755 rust-gui/target/release/cloud2section-ui /app/bin/cloud2section-ui
+      - /app/bin/cloud2section-ui --cli dump-layout tests/data/layout_fixture.json > /dev/null
+      - cd /tmp && /app/bin/cloud2section-ui --cli init check /nonexistent.e57 > /dev/null && test -f /tmp/check.toml && rm /tmp/check.toml
       - install -Dm644 packaging/cloud2section.svg
         /app/share/icons/hicolor/scalable/apps/com.scanarc.Cloud2Section.svg
       - install -Dm644 packaging/flatpak/com.scanarc.Cloud2Section.desktop
@@ -69,6 +81,6 @@ modules:
         skip:
           - rust/target   # local dev build output (hundreds of MB); rebuilt inside
           - rust-cli/target   # the CLI's local build output; rebuilt inside
-          - rust-gui/target   # not shipped yet
+          - rust-gui/target   # the desktop app's local build output; rebuilt inside
           - reference
           - TestProject

@@ -21,6 +21,11 @@ impl eframe::App for App {
         if ctx.theme() != theme {
             ctx.set_theme(theme);
         }
+        if self.frame_theme != Some(theme) {
+            let sys = if theme == Theme::Dark { egui::SystemTheme::Dark } else { egui::SystemTheme::Light };
+            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(sys));
+            self.frame_theme = Some(theme);
+        }
         if ctx.zoom_factor() != self.cfg.ui_scale {
             ctx.set_zoom_factor(self.cfg.ui_scale);
         }

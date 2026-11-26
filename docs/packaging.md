@@ -12,8 +12,11 @@ match its recorded sha256 is refused), then the app itself with
 and aborts on failure, and prints a reminder when the lock is over 60 days
 old. Sandbox uses `--filesystem=host` (the generated `.FCMacro`
 embeds absolute image paths; the app reads/writes clouds anywhere). GUI is
-the `command` (`cloud2section-ui`); CLI via `flatpak run
---command=cloud2section …`. Desktop/icon/metainfo basenames must equal the
+the `command` (`cloud2section-ui`, the Rust desktop app from `rust-gui/`;
+the Python window stays as `cloud2section-ui-python` until Python goes);
+CLI via `flatpak run --command=cloud2section …`. The Rust programs find
+their templates in `/app/share/cloud2section/resources` (a copy of
+`cloud2section/resources`); without it `c2s` alone fails. Desktop/icon/metainfo basenames must equal the
 app ID. `build-flatpak.sh` reads the version from `__init__.py`.
 
 **Rebuilding keeps the app content current — the AppStream metadata does

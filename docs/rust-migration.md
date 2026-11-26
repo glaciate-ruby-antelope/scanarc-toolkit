@@ -50,7 +50,8 @@ headless: drawing, dragging, undo, zoom, queue, all exports, save prompts.
   and the next chunk is decoded while the current one is drawn
 - [ ] Every rule in docs/gui-behavior.md re-checked
 - [x] Licence list and update tools cover `rust-gui/`
-- [ ] Ship it in the Flatpak (check there that the symbols ▸ ✓ ✗ ⚠ show)
+- [x] Shipped in the Flatpak (v0.70.0); Python window kept as `cloud2section-ui-python`
+- [ ] Check in the Flatpak that the symbols ▸ ✓ ✗ ⚠ show
 
 Deliberate differences from the Python GUI:
 - Editing one field no longer rounds the others (Python rounded the picks to cm).
@@ -75,6 +76,10 @@ Deliberate differences from the Python GUI:
 - egui's `default_fonts` stays off: its Ubuntu font's licence is disputed as free.
   Hack (`rust-gui/assets/`) is the fixed-width font and the last resort.
 - winit 0.30 has no pinch and no file drop on Wayland: `wayland.rs` adds both.
+- The Wayland title bar is winit's `wayland-csd-adwaita` (cross, thin icons,
+  double-click maximises); without it winit draws a bare frame. It gets the app's
+  light/dark via `ViewportCommand::SetTheme`. KDE and X11 draw their own title bar (winit asks the
+  desktop first); this one is only used where the desktop refuses (GNOME).
 
 **Then: remove Python** (package, venv, Python in the Flatpak, oracle tests).
 Before that, freeze what the tests compare against, or the safety net goes with it:

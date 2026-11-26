@@ -35,10 +35,14 @@ CARGO_MANIFESTS = [CARGO_MANIFEST, ROOT / "rust-cli" / "Cargo.toml",
 # Some crates (egui, accesskit, ...) publish no licence file. Where Apache-2.0
 # is one of their licences its standard text is all that is needed.
 APACHE = ROOT / "tools" / "licences" / "Apache-2.0.txt"
-# Files of other people's work inside our own source: (name, licence, text, url).
+# Fonts of other people's work inside our source or inside a crate whose own
+# licence file doesn't cover them: (name, licence, text, url).
 EMBEDDED = [("Hack font", "MIT AND Bitstream-Vera",
              ROOT / "rust-gui" / "assets" / "Hack-Regular.txt",
-             "https://github.com/source-foundry/Hack")]
+             "https://github.com/source-foundry/Hack"),
+            ("Cantarell font (inside sctk-adwaita, the Wayland title bar)", "OFL-1.1",
+             ROOT / "tools" / "licences" / "Cantarell-Regular.txt",
+             "https://gitlab.gnome.org/GNOME/cantarell-fonts")]
 
 # Things inside a wheel that carry their own, different licence.
 BUNDLED = {

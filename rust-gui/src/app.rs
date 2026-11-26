@@ -260,6 +260,8 @@ pub struct App {
     /// middle of the clouds' raw bounds when they are georeferenced
     scan_centre: Option<[f64; 2]>,
     pub font_applied: Option<Option<(String, f32)>>,
+    /// Theme last given to the window's title bar (drawn by winit on Wayland).
+    pub frame_theme: Option<egui::Theme>,
     /// tree rename in progress: what, text
     pub renaming: Option<(Key, String)>,
     /// last duplicate-name warning shown (one per name)
@@ -282,7 +284,7 @@ impl App {
             counts: Counts::default(), loader: None, job: None, queue_at: None, shadow: None, run_launch_dirty: BTreeSet::new(),
             pending_export: None, tiling_declined: HashSet::new(), log: Log::default(), status: None, dialogs: VecDeque::new(), file_rx: None,
             file_dialog: system_file_dialog(ctx), cli: Cli::this_program(), cfg, system_theme, show_log: false, show_info: false,
-            show_about: false, show_licences: false, settings: None, align_start: 0.0, scan_centre: None, font_applied: None, renaming: None, dup_warned: None, tree_drag: None,
+            show_about: false, show_licences: false, settings: None, align_start: 0.0, scan_centre: None, font_applied: None, frame_theme: None, renaming: None, dup_warned: None, tree_drag: None,
             bad_zero: false, quitting: false, extras: None, title: String::new(),
         }
     }
