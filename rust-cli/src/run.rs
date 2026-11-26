@@ -434,7 +434,7 @@ fn render_resident(job: &Job, res: &Resident, proj: &Project) -> Result<(crate::
     let (o, u, v, n) = (pl.o, pl.u, pl.v, pl.n);
     if let Some((_, _, _, cut)) = &job.vertical {
         if mode == "surface" && col.is_none() {
-            println!("    {}: no RGB data — using xray", job.name);
+            println!("    {}: no RGB data, using xray", job.name);
             mode = "xray".into();
         }
         let Render { mut img, grid } = if mode == "surface" {
@@ -476,7 +476,7 @@ fn prepare_stream(job: &Job, cds: &[CloudDef], proj: &Project) -> Result<(render
     };
     if job.vertical.is_some() {
         if mode == "surface" && !has_rgb() {
-            println!("    {}: no RGB data — using xray", job.name);
+            println!("    {}: no RGB data, using xray", job.name);
             mode = "xray".into();
         }
     } else if mode == "surface" {
@@ -485,7 +485,7 @@ fn prepare_stream(job: &Job, cds: &[CloudDef], proj: &Project) -> Result<(render
             eprintln!("    [WARNING] {}: regions are only supported for xray plans, ignored for this surface-mode render", plan.name);
         }
         if !has_rgb() {
-            println!("    {}: no RGB data — using xray", plan.name);
+            println!("    {}: no RGB data, using xray", plan.name);
             mode = "xray".into();
         }
     }
@@ -522,10 +522,10 @@ fn emit(job: &Job, img: &crate::cadimage::Img, grid: &render::Grid, mode: &str, 
         let cy = o[1] + (grid.u_min + wm / 2.0) * u[1];
         let cz = grid.v_min + hm / 2.0;
         let alpha = u[1].atan2(u[0]) * (180.0 / std::f64::consts::PI);
-        let wb = if *w_min > -INF_DEPTH / 2.0 { py_fixed(-w_min, 2) } else { "∞".into() };
-        let wf = if *w_max < INF_DEPTH / 2.0 { py_fixed(*w_max, 2) } else { "∞".into() };
+        let wb = if *w_min > -INF_DEPTH / 2.0 { py_fixed(-w_min, 2) } else { "inf".into() };
+        let wf = if *w_max < INF_DEPTH / 2.0 { py_fixed(*w_max, 2) } else { "inf".into() };
         println!(
-            "    {}: {}×{} px  |  {} × {} m  |  α={}°  |  w=[-{wb}…+{wf}] m  |  {mode} @ {} mm/px",
+            "    {}: {} x {} px  |  {} x {} m  |  angle {} deg  |  w = -{wb} to +{wf} m  |  {mode} @ {} mm/px",
             job.name, img.w, img.h, py_fixed(wm, 3), py_fixed(hm, 3), py_fixed(alpha, 1), py_fixed(grid.cell * 1000.0, 1)
         );
         m.insert("type".into(), json!(job.kind));
@@ -550,7 +550,7 @@ fn emit(job: &Job, img: &crate::cadimage::Img, grid: &render::Grid, mode: &str, 
     let plan = job.plan.as_ref().unwrap();
     let (cx, cy, cz) = ((grid.u_min + grid.u_max) / 2.0, (grid.v_min + grid.v_max) / 2.0, plan.z_bottom);
     println!(
-        "    {}: {}×{} px  |  {} × {} m  |  Z {} → {} m  |  {mode} @ {} mm/px",
+        "    {}: {} x {} px  |  {} x {} m  |  Z {} to {} m  |  {mode} @ {} mm/px",
         plan.name, img.w, img.h, py_fixed(wm, 3), py_fixed(hm, 3), py_fixed(plan.z_bottom, 3), py_fixed(plan.z_top, 3), py_fixed(grid.cell * 1000.0, 1)
     );
     m.insert("type".into(), json!("plan"));
@@ -584,7 +584,7 @@ fn render_stream_group(jobs: &[&Job], cds: &[CloudDef], proj: &Project, transfor
     let mut states = Vec::new();
     let mut prepared: Vec<Result<String, String>> = Vec::new();
     for j in jobs {
-        println!("  ▸ rendering {} …", j.name);
+        println!("  rendering {} ...", j.name);
         match prepare_stream(j, cds, proj) {
             Ok((sj, mode)) => {
                 states.push(sj);
@@ -701,7 +701,7 @@ fn cleanup_replaced(meta_path: &Path, images: &[J], out_dir: &Path) {
 pub fn run(toml: &Path, only: &[String], jobs: i64, no_macro: bool, res_dir: &Path) -> R<()> {
     let tname = toml.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     println!("\ncloud2section :: {tname}");
-    println!("{}", "─".repeat(52));
+    println!("{}", "-".repeat(52));
     let proj = load_project(toml).map_err(|e| click_err(e.to_string()))?;
     std::fs::create_dir_all(&proj.output_dir).map_err(|e| click_err(e.to_string()))?;
     let named: Vec<(String, String)> = proj.facades.iter().map(|e| ("facade".to_string(), e.name.clone()))
@@ -876,7 +876,7 @@ pub fn run(toml: &Path, only: &[String], jobs: i64, no_macro: bool, res_dir: &Pa
         let j = &jobs_list[k];
         match &j.stream {
             None => {
-                println!("  ▸ rendering {} …", j.name);
+                println!("  rendering {} ...", j.name);
                 let r = render_resident(j, &res, &proj).and_then(|(img, grid, mode)| emit(j, &img, &grid, &mode, &proj));
                 if let Err(e) = &r {
                     eprintln!("    [WARNING] {}: {e}", j.name);
@@ -925,13 +925,13 @@ pub fn run(toml: &Path, only: &[String], jobs: i64, no_macro: bool, res_dir: &Pa
     let n = meta["images"].as_array().map(Vec::len).unwrap_or(0);
     let od = proj.output_dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     if filter.is_some() {
-        println!("✓  {n_fresh} image(s) re-rendered, {n} total in macro → {od}/");
+        println!("Done: {n_fresh} image(s) re-rendered, {n} total in macro, in {od}/");
     } else {
-        println!("✓  {n} image(s) → {od}/");
+        println!("Done: {n} image(s) in {od}/");
     }
     if !no_macro {
         let mn = macro_path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        println!("✓  FreeCAD macro → {mn}  (project root)");
+        println!("Done: FreeCAD macro {mn}  (project root)");
         println!();
         println!("Next step in FreeCAD:");
         println!("  Macro > Macros... > {mn} > Execute");
@@ -991,8 +991,8 @@ pub fn probe(toml: &Path, section: &str) -> R<()> {
         (if single { n[2].mul_add(p[2], n[1].mul_add(p[1], n[0] * p[0])) } else { n[2].mul_add(p[2], n[0].mul_add(p[0], n[1] * p[1])) }) - ow
     }).collect();
     let ((w_min, _), (w_max, _)) = vertical_bounds(sec, kind).map_err(click_err)?;
-    let wb = if w_min > -INF_DEPTH / 2.0 { format!("{} m", py_fixed(-w_min, 2)) } else { "∞".into() };
-    let wf = if w_max < INF_DEPTH / 2.0 { format!("{} m", py_fixed(w_max, 2)) } else { "∞".into() };
+    let wb = if w_min > -INF_DEPTH / 2.0 { format!("{} m", py_fixed(-w_min, 2)) } else { "inf".into() };
+    let wf = if w_max < INF_DEPTH / 2.0 { format!("{} m", py_fixed(w_max, 2)) } else { "inf".into() };
     println!("\nProbe: {kind} '{section}'");
     println!("  P1 = ({}, {})", py_fixed(sec.points[0][0], 4), py_fixed(sec.points[0][1], 4));
     println!("  P2 = ({}, {})", py_fixed(sec.points[1][0], 4), py_fixed(sec.points[1][1], 4));
@@ -1006,12 +1006,12 @@ pub fn probe(toml: &Path, section: &str) -> R<()> {
     };
     for (k, l) in ["X", "Y", "Z"].iter().enumerate() {
         let (a, b) = axis(k);
-        println!("  Cloud {l} : {} → {} m", py_fixed(a, 3), py_fixed(b, 3));
+        println!("  Cloud {l} : {} to {} m", py_fixed(a, 3), py_fixed(b, 3));
     }
     let in_slab = w.iter().filter(|&&x| x >= w_min && x <= w_max).count();
     println!("  Points in slab : {} / {}", commas(in_slab as u64), commas(w.len() as u64));
     println!("\nSigned distance from plane (w), 0.25 m bins:");
-    println!("  (+) = camera side / outward      (−) = into building");
+    println!("  (+) = camera side / outward      (-) = into building");
     let edges: Vec<f64> = (0..121).map(|i| -15.0 + i as f64 * 0.25).collect();
     let mut counts = [0u64; 120];
     for &x in &w {
@@ -1029,9 +1029,9 @@ pub fn probe(toml: &Path, section: &str) -> R<()> {
         }
         let (lo, hi) = (edges[i], edges[i + 1]);
         let mid = (lo + hi) / 2.0;
-        let bar = "█".repeat(((c as f64 / max_count as f64 * 36.0) as usize).max(1));
-        let tag = if w_min <= mid && mid <= w_max { "◄ IN SLAB" } else { "" };
-        println!("  {:+6.2} → {:+6.2} m  {bar:<38} {tag}", lo, hi);
+        let bar = "#".repeat(((c as f64 / max_count as f64 * 36.0) as usize).max(1));
+        let tag = if w_min <= mid && mid <= w_max { "<- IN SLAB" } else { "" };
+        println!("  {:+6.2} to {:+6.2} m  {bar:<38} {tag}", lo, hi);
     }
     println!();
     println!("If all bars are far from 0, the plane normal points the wrong way");

@@ -26,7 +26,7 @@ Tone mapping: square-root scale, inverted (dense = dark, empty = white).
 ### As a Flatpak (recommended)
 
 Build a single self-contained bundle that runs on any Linux distro (Fedora,
-Ubuntu/Debian, Arch, …) with no dependency on the target's system Python:
+Ubuntu/Debian, Arch, ...) with nothing else to install:
 
 ```bash
 sudo dnf install -y flatpak-builder        # once, on the build machine
@@ -50,14 +50,13 @@ alias cloud2section='flatpak run --command=cloud2section com.scanarc.Cloud2Secti
 
 ### For development
 
-```bash
-cd /path/to/cloud2section
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[gui]"
-```
+Needs the Rust toolchain ([rustup](https://rustup.rs)):
 
-The `[gui]` extra pulls in PyQt6 for the visual editor.
+```bash
+cargo run --release --manifest-path rust-gui/Cargo.toml -- [project.toml]   # the app
+cargo build --release --manifest-path rust-cli/Cargo.toml                   # the command line
+rust-cli/target/release/c2s run project.toml
+```
 
 ---
 
@@ -333,68 +332,19 @@ right place.
 
 ---
 
-## Standalone GUI
+## Desktop app
 
-A PyQt6 visual editor renders the cloud as interactive X-ray views where you
-draw and adjust section lines directly on the point cloud image.
-
-```bash
-cloud2section ui [project.toml]
-```
-
-Install the optional dependency first:
+The app shows the cloud from above (for facades and sections) and from the
+side (for plans). You draw each facade, section and plan directly on it, adjust
+it with its handles or the fields beside the view, then render. Renders run in
+the background; the log (Ctrl+L) shows the command-line output.
 
 ```bash
-pip install 'cloud2section[gui]'
+cloud2section-ui [project.toml]        # or open it from the desktop menu
 ```
 
-### GUI layout
-
-```
-┌─────────────────────────────────────┬──────────────────────────────┐
-│  Top-down X-ray (Facades & Sections)│  Parameters                  │
-│  or XZ elevation (Plans)            │  (props form for selection)   │
-│                                     │                               │
-│  Draw section lines here,           │  Sections                     │
-│  drag to reposition                 │  (tree: Facades/Sections/     │
-│                                     │   Plans)                      │
-│                                     │  [+Facade][+Section][-]       │
-├─────────────────────────────────────┴──────────────────────────────┤
-└─────────────────────────────────────────────────────────────────────┘
-  [Facades & Sections] [Plans]   ← tabs at bottom
-```
-
-### Workflow
-
-1. **File → Open project** — opens a TOML; the linked cloud loads automatically.
-   A progress dialog appears while loading; click **Cancel** to abort. The file
-   dialogs use the native GNOME chooser and remember the last folder; `.toml` is
-   added automatically on save.
-2. **File → Open Cloud** — load a different or new point cloud.
-3. **+ Facade / + Section / + Plan** — drag in the canvas to define.
-4. Click to select → adjust handles or edit parameters on the right. Blank an
-   override field with its inline **✕** to fall back to the project default.
-5. **Edit → Undo / Redo** (Ctrl+Z / Ctrl+Shift+Z) — step through changes.
-6. **Middle-mouse drag** to pan; **scroll wheel** to zoom.
-7. **Process → Generate All** (Ctrl+R) — saves TOML and runs the CLI (image
-   generation runs in parallel). A progress dialog appears; **Cancel** stops it.
-8. The FCMacro is written to the project folder; run it in FreeCAD.
-9. **Window → Show Log** (Ctrl+L) — view CLI output from the last run.
-
-### Key interactions
-
-| Action | Effect |
-|--------|--------|
-| Click item | Select (brings to front, shows handles) |
-| Drag body | Move item (translate P1+P2) |
-| Drag handle | Resize — re-orients the line; hold **Shift** to keep its angle |
-| **Shift** while drawing | Snap the new line to horizontal / vertical |
-| Click orange triangle | Reverse facade direction (flip n_hat) |
-| Drag tree item | Reorder within its category (Facades / Sections / Plans) |
-| Double-click tree item | Rename |
-| **Delete** | Remove the selected item (with confirmation) |
-| Middle-mouse drag | Pan viewport |
-| Scroll wheel | Zoom |
+The detailed behaviour (canvases, tree, render queue, dialogs) is in
+[docs/gui-behavior.md](docs/gui-behavior.md).
 
 ---
 
@@ -407,35 +357,21 @@ cloud2section run   <project.toml> --only <name> Process a single section
 cloud2section run   <project.toml> --jobs <N>    Parallel workers (0=auto, 1=sequential)
 cloud2section probe <project.toml> <name>        Diagnose a failing section
 cloud2section info  <project.toml>               Print project summary
-cloud2section ui    [project.toml]               Open standalone GUI editor
+cloud2section export macro|dxf|ifc|images <project.toml>   Export without rendering
+cloud2section --help | --version
 ```
 
-Image generation runs in parallel by default (auto-capped at 4 workers). The
-cloud is loaded once and shared with workers via `fork` — no copying. Lower
-`--jobs` if memory is tight (each worker allocates per-section arrays).
-
----
-
-## Memory
-
-The full cloud loads into RAM once and is reused for all sections.
-100 M points ≈ 2.4 GB RAM. For very large clouds, crop a spatial subset in
-CloudCompare first (Edit > Crop).
+Every render uses all processor cores. Very large clouds are streamed in
+chunks instead of being loaded whole.
 
 ---
 
 ## Dependencies
 
-| Package      | Purpose                     |
-|--------------|-----------------------------|
-| laspy[lazrs] | Read LAS/LAZ files          |
-| pye57        | Read E57 files              |
-| numpy        | Vectorised voxel projection |
-| Pillow       | PNG output                  |
-| click        | CLI                         |
-| PyQt6        | Standalone GUI (optional)   |
-
-No GDAL, no rasterio, no heavy system dependencies.
+Written in Rust: the render engine (`rust/`), the command line (`rust-cli/`)
+and the desktop app (`rust-gui/`, built with egui). Point clouds are read by
+the `las`, `laz` and `e57` crates; no GDAL and no system libraries beyond what
+every Linux desktop has.
 
 ---
 
@@ -445,8 +381,8 @@ No GDAL, no rasterio, no heavy system dependencies.
 
 ## Credits
 
-cloud2section stands on open-source work by others — laspy, pye57
-(libE57Format), NumPy, Pillow, click, ezdxf, IfcOpenShell, PyQt6 / Qt, and
-their dependencies. The full list with versions, licences and links is in
-[THIRD_PARTY_LICENSES.md](cloud2section/resources/THIRD_PARTY_LICENSES.md)
-(also in the app: Window → About cloud2section → Third-party licences).
+cloud2section stands on open-source work by others: egui, winit, the las,
+laz and e57 crates, rayon, and their dependencies. The full list with
+versions, licences and links is in
+[THIRD_PARTY_LICENSES.md](resources/THIRD_PARTY_LICENSES.md)
+(also in the app: About cloud2section, then Third-party licences).

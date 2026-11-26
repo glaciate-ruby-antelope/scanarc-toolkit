@@ -1,5 +1,9 @@
 # X-ray / surface rendering algorithm
 
+*Python names below (`*.py`, functions) refer to the old app at the git tag
+`last-python`; the Rust code mirrors them (rust-cli/src, rust-gui/src).*
+
+
 ## projection.py — generate_xray()
 
 1. Project all cloud points onto section plane → local (u, v, w)

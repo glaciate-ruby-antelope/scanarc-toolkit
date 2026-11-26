@@ -19,7 +19,7 @@ fn err(msg: impl Into<String>) -> CmdError {
 }
 
 /// Where the bundled resources (title-block SVGs, macro header/footer) are:
-/// `C2S_RESOURCES`, else the first `cloud2section/resources` folder above
+/// `C2S_RESOURCES`, else the first `resources` folder above
 /// the executable (dev checkout: rust-cli/target/release/c2s).
 pub fn resources_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("C2S_RESOURCES") {
@@ -28,7 +28,7 @@ pub fn resources_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         for dir in exe.ancestors().skip(1) {
             // installed (<prefix>/share/cloud2section/resources) or a checkout
-            for rel in ["share/cloud2section/resources", "cloud2section/resources", "resources"] {
+            for rel in ["share/cloud2section/resources", "resources"] {
                 let cand = dir.join(rel);
                 if cand.join("freecad_macro_header.txt").is_file() {
                     return cand;
@@ -36,7 +36,7 @@ pub fn resources_dir() -> PathBuf {
             }
         }
     }
-    PathBuf::from("cloud2section/resources")
+    PathBuf::from("resources")
 }
 
 fn load(toml: &Path) -> R<Project> {
@@ -51,7 +51,7 @@ fn export_paths(toml: &Path) -> R<(Project, PathBuf, String)> {
         let dir = proj.output_dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let tf = toml.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         return Err(err(format!(
-            "no sections.json in {dir}/ — render the images first:  cloud2section run {tf}"
+            "no sections.json in {dir}/, render the images first:  cloud2section run {tf}"
         )));
     }
     let base = py_str(&proj.name).replace(' ', "_");
@@ -105,7 +105,7 @@ pub fn export_macro(toml: &Path, output: Option<&Path>, res: &Path) -> R<(String
     let (proj, meta_path, base) = export_paths(toml)?;
     let macro_path = output.map(Path::to_path_buf).unwrap_or_else(|| parent_join(toml, &format!("{base}.FCMacro")));
     let warnings = generate_macro(&proj, &meta_path, &macro_path, res)?;
-    Ok((format!("✓  FreeCAD macro → {}\n", macro_path.display()), warnings))
+    Ok((format!("Done: FreeCAD macro {}\n", macro_path.display()), warnings))
 }
 
 /// `cloud2section export dxf [-o OUT] [--split/--no-split]`.
@@ -114,7 +114,7 @@ pub fn export_dxf(toml: &Path, output: Option<&Path>, split: bool, res: &Path) -
     let dxf_path = output.map(Path::to_path_buf).unwrap_or_else(|| parent_join(toml, &format!("{base}.dxf")));
     let layout = load_layout_persist(&meta_path)?;
     let mut warnings = crate::dxf::write_dxf(&layout, &dxf_path, Some(&proj), res).map_err(err)?;
-    let mut out = format!("✓  DXF sheet → {}\n", dxf_path.display());
+    let mut out = format!("Done: DXF sheet {}\n", dxf_path.display());
     if split {
         let (written, w2) = crate::dxf::write_dxf_split(&layout, &proj.output_dir, Some(&proj), res).map_err(err)?;
         for w in w2 {
@@ -123,7 +123,7 @@ pub fn export_dxf(toml: &Path, output: Option<&Path>, split: bool, res: &Path) -
             }
         }
         let od = proj.output_dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        out += &format!("✓  {} per-element DXF(s) → {od}/\n", written.len());
+        out += &format!("Done: {} per-element DXF(s) in {od}/\n", written.len());
     }
     Ok((out, warnings))
 }
@@ -134,7 +134,7 @@ pub fn export_ifc(toml: &Path, output: Option<&Path>) -> R<(String, Vec<String>)
     let ifc_path = output.map(Path::to_path_buf).unwrap_or_else(|| parent_join(toml, &format!("{base}.ifc")));
     let layout = load_layout_persist(&meta_path)?;
     let warnings = crate::ifc::write_ifc(&layout, &ifc_path, Some(&proj)).map_err(err)?;
-    Ok((format!("✓  IFC → {}\n", ifc_path.display()), warnings))
+    Ok((format!("Done: IFC {}\n", ifc_path.display()), warnings))
 }
 
 /// `cloud2section export images`.
@@ -162,7 +162,7 @@ pub fn export_images(toml: &Path, output: Option<&Path>) -> R<(String, Vec<Strin
         }
         written += 1;
     }
-    Ok((format!("✓  {written} image(s) → {}/\n", out_dir.display()), warnings))
+    Ok((format!("Done: {written} image(s) in {}/\n", out_dir.display()), warnings))
 }
 
 /// `cloud2section info`.
@@ -189,7 +189,7 @@ pub fn info(toml: &Path) -> R<String> {
     }
     if !p.plans.is_empty() {
         let v: Vec<String> = p.plans.iter()
-            .map(|q| format!("{} (Z {}→{})", q.name, py_fixed(q.z_bottom, 2), py_fixed(q.z_top, 2)))
+            .map(|q| format!("{} (Z {} to {})", q.name, py_fixed(q.z_bottom, 2), py_fixed(q.z_top, 2)))
             .collect();
         o += &format!("  Plans    ({}): {}\n", p.plans.len(), v.join(", "));
     }

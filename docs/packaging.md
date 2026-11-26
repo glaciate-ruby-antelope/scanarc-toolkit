@@ -1,77 +1,53 @@
 # Packaging
 
-Distribution via **Flatpak** — `packaging/flatpak/`. App ID
+Distribution via **Flatpak**: `packaging/flatpak/`. App ID
 `com.scanarc.Cloud2Section`. `build-flatpak.sh` builds against the
-`org.freedesktop.Platform//26.08` runtime (which also provides Python, 3.14),
-emits a single `cloud2section-<version>.flatpak` bundle installable on any
-distro. Deps pip-installed from PyPI manylinux wheels at build time (no
-runtime network), **exactly as pinned in `requirements.lock`** (`pip
---require-hashes --only-binary=:all:` — a version or file that doesn't
-match its recorded sha256 is refused), then the app itself with
-`--no-deps`. The script runs the test suite first (when a dev venv exists)
-and aborts on failure, and prints a reminder when the lock is over 60 days
-old. Sandbox uses `--filesystem=host` (the generated `.FCMacro`
-embeds absolute image paths; the app reads/writes clouds anywhere). GUI is
-the `command` (`cloud2section-ui`, the Rust desktop app from `rust-gui/`;
-the Python window stays as `cloud2section-ui-python` until Python goes);
-CLI via `flatpak run --command=cloud2section …`. The Rust programs find
-their templates in `/app/share/cloud2section/resources` (a copy of
-`cloud2section/resources`); without it `c2s` alone fails. Desktop/icon/metainfo basenames must equal the
-app ID. `build-flatpak.sh` reads the version from `__init__.py`.
+`org.freedesktop.Platform//26.08` runtime and emits one
+`cloud2section-<version>.flatpak` bundle installable on any distro.
 
-**Rebuilding keeps the app content current — the AppStream metadata does
-not by itself.** `flatpak list`/GNOME Software display the version from
-the exported AppStream `<releases>` list in
-`com.scanarc.Cloud2Section.metainfo.xml`, NOT the installed binary — this
-list must be kept current by tooling, not by hand (it previously went ~15
-versions stale while the app's own About dialog, reading `__version__`
-directly, stayed correct). `build-flatpak.sh` runs
-`packaging/flatpak/sync_metainfo.py` first, which inserts a `<release
-version="…" date="…">` entry for the CURRENT `__version__` as the first
-child of `<releases>` (descending-by-version order) — idempotent, a
-re-run without a version bump is a no-op. Description is best-effort,
-derived from this repo's `"feat: v<version> — <summary>"` commit
-convention (`git log --grep`); if no matching commit exists yet, the entry
-is inserted bare rather than guessing, and stays bare even after a later
-matching commit (idempotency check only looks at whether an entry for
-that version exists, not whether it has a description).
+- **What it ships**: the desktop app `cloud2section-ui` (the `command`, from
+  `rust-gui/`) and the command line `c2s` (`rust-cli/`), also installed as
+  `cloud2section`, the name people type (`flatpak run
+  --command=cloud2section ...`). The app runs renders and exports by starting
+  itself with `--cli`. Both link the engine in `rust/`.
+- **Resources** (templates, macro header/footer, ScanArc macros, licence
+  lists) are copied from `resources/` to `/app/share/cloud2section/resources`,
+  where the programs look for them; without them `c2s` alone fails.
+- **Crates** are fetched at build time (build-time network only) and built
+  with `cargo --locked`: exactly the versions and checksums in each
+  `Cargo.lock`. No network at run time.
+- The manifest ends with smoke checks (`dump-layout`, `init`), so a broken
+  bundle fails the build instead of the first render.
+- Sandbox uses `--filesystem=host`: the generated `.FCMacro` embeds absolute
+  image paths, and clouds are read from anywhere.
+- Desktop/icon/metainfo basenames must equal the app ID.
+- **Version** comes from `rust-gui/Cargo.toml`; `sync_metainfo.py` refuses to
+  go on when `rust-cli/Cargo.toml` says something else.
 
-For local dev use an editable venv install (`pip install -e ".[gui]"`).
+**Test gate**: before building, `build-flatpak.sh` runs `cargo test` in
+`rust/`, `rust-cli/` (with the recorded cases) and `rust-gui/`, and
+`gen_licenses.py --check`. It is skipped only on a machine without Rust.
 
-## Native core (Rust)
-
-The manifest compiles `rust/` (module `c2s_core`) inside the sandbox with
-the `org.freedesktop.Sdk.Extension.rust-stable` SDK extension (installed by
-`build-flatpak.sh`), `cargo build --release --locked` against the exact
-crate versions + checksums in `rust/Cargo.lock`, using the module's
-build-time network like pip does. The resulting `libc2s_core.so` is
-installed as `c2s_core.abi3.so` in the app's site-packages, and the build
-fails if `projection._rust` doesn't pick it up. Before building,
-`build-flatpak.sh` runs the test suite both with and without the core.
-
-Since v0.69.0 the manifest also builds the Rust command-line tool
-(`rust-cli/`, `cargo build --release --locked`, its own `Cargo.lock`) and
-installs it as `/app/bin/c2s`; the build fails if it can't lay out the
-test fixture. The GUI prefers it for renders and macro/DXF/images exports
-(see gui-behavior.md "Generate mechanism"). Its crates are credited in the
-same licence files, and `update.sh` / `check_updates.py` cover its lock.
+**AppStream version**: `flatpak list` and GNOME Software show the version
+from the `<releases>` list in `com.scanarc.Cloud2Section.metainfo.xml`, not
+from the program. `sync_metainfo.py` (run by `build-flatpak.sh`) inserts an
+entry for the current version, idempotently. Its description comes from a
+`"feat: v<version> — <summary>"` commit if one exists, else it stays bare.
 
 ## Updates, pins and licences
 
-- `requirements.lock` — generated by `uv pip compile pyproject.toml --extra
-  gui --universal --python-version 3.13 --generate-hashes`; "universal" so
-  the same file serves the Flatpak's Python and the dev venv's.
-- `tools/check_updates.py` — read-only: newer library releases, Flatpak
-  runtime end-of-life / newer branch, newer Python. Claude runs it at the
-  start of each session (see CLAUDE.md).
-- `tools/update.sh` — upgrade the lock, sync the venv, regenerate the
-  licence list, run the tests; automatic rollback on any failure.
-- `tools/gen_licenses.py` — writes
-  `cloud2section/resources/THIRD_PARTY_LICENSES.md` (package data, shown
-  from the About dialog) and fails on a licence outside its open-source
-  allowlist. Each wheel's own licence text ships untouched in its
-  `*.dist-info` inside the Flatpak.
+The tools in `tools/` are plain `python3` scripts (standard library only) or
+bash; they are build tooling, not part of the app.
+
+- `tools/check_updates.py`: read-only, newer crates (`cargo update
+  --dry-run`), Rust toolchain, Flatpak runtime end-of-life or newer branch.
+  Claude runs it at the start of each session (see CLAUDE.md).
+- `tools/update.sh`: update the three `Cargo.lock`, rebuild, regenerate the
+  licence lists, run every test; automatic rollback on any failure.
+- `tools/gen_licenses.py`: writes `resources/THIRD_PARTY_LICENSES.md` (shown
+  in the app's About) and `THIRD_PARTY_LICENSES_RUST.txt` (full texts), and
+  fails on a licence outside its open-source list. Fonts that a crate's own
+  licence file doesn't cover are listed in its `EMBEDDED` (texts in
+  `tools/licences/`).
 - Runtime bumps are deliberate, not automatic: edit `runtime-version`
   (manifest) and `RUNTIME_VERSION` (script) together and do a full build.
-- Still unpinned: the build backend (`setuptools`, fetched by pip to build
-  this package itself) and dev-only tools (`pytest`, `uv`).

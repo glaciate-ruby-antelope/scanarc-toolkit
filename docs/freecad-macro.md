@@ -1,5 +1,9 @@
 # FreeCAD macro internals (freecad_macro.py)
 
+*Python names below (`*.py`, functions) refer to the old app at the git tag
+`last-python`; the Rust code mirrors them (rust-cli/src, rust-gui/src).*
+
+
 ## Layout bands
 
 Three bands (top view, bottom→top in Y):

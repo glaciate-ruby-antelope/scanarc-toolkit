@@ -2,14 +2,14 @@ app-id: com.scanarc.Cloud2Section
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
-# Rust toolchain, build-time only: compiles the native render core (rust/,
-# module c2s_core) inside the sandbox against the runtime's own libraries.
+# Rust toolchain, build-time only: compiles the engine, the command line and
+# the desktop app inside the sandbox against the runtime's own libraries.
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
 command: cloud2section-ui
 
 finish-args:
-  # GUI rendering (the desktop app; Qt6 for the Python fallback window)
+  # The desktop app's window (Wayland first, X11 as a fallback) and its GPU
   - --socket=wayland
   - --socket=fallback-x11
   - --share=ipc
@@ -22,17 +22,11 @@ finish-args:
 modules:
   - name: cloud2section
     buildsystem: simple
-    # Build-time network so pip can fetch manylinux wheels (numpy, Pillow, PyQt6,
-    # laspy[lazrs], pye57) instead of compiling native code inside the sandbox.
-    # Every dependency is pinned to an exact version + sha256 in
-    # requirements.lock (--require-hashes: pip refuses anything else), so a
-    # build is repeatable and can't silently pick up a tampered/new release.
-    # Refresh the pins with tools/update.sh.
-    #
-    # The native core's and the CLI's crates come the same way: `cargo
-    # --locked` builds exactly the versions in rust/Cargo.lock and
-    # rust-cli/Cargo.lock and verifies every crate's checksum recorded there
-    # (refresh with tools/update.sh too).
+    # Build-time network so cargo can fetch the crates. `cargo --locked`
+    # builds exactly the versions in each crate's Cargo.lock and verifies
+    # every crate's checksum recorded there, so a build is repeatable and
+    # can't silently pick up a tampered or new release (refresh the locks
+    # with tools/update.sh).
     build-options:
       append-path: /usr/lib/sdk/rust-stable/bin
       env:
@@ -40,35 +34,22 @@ modules:
       build-args:
         - --share=network
     build-commands:
-      - "pip3 install --prefix=/app --no-warn-script-location --require-hashes --only-binary=:all: -r requirements.lock"
-      - pip3 install --prefix=/app --no-warn-script-location --no-deps .
-      # Native core: a plain cdylib is all CPython needs (abi3, so one
-      # build serves the runtime's Python whatever its minor version);
-      # projection.py imports it when present, numpy fallback otherwise.
-      - cargo build --release --locked --manifest-path rust/Cargo.toml
-      - install -Dm755 rust/target/release/libc2s_core.so
-        "$(python3 -c "import sysconfig; print(sysconfig.get_path('platlib', vars={'base':'/app','platbase':'/app'}))")/c2s_core.abi3.so"
-      # Fail the build (not the user's first render) if it doesn't import.
-      - PYTHONPATH="$(python3 -c "import sysconfig; print(sysconfig.get_path('platlib', vars={'base':'/app','platbase':'/app'}))")"
-        python3 -c "import c2s_core; from cloud2section import projection; assert projection._rust is c2s_core"
-      # The Rust command-line tool (stage 2): the GUI runs renders and the
-      # macro/DXF/images exports through it (python -m cloud2section stays
-      # the fallback and does IFC). Same --locked model as the core.
+      # The command line `c2s` (also installed as `cloud2section`, the name
+      # people type) and the desktop app, which runs renders and exports
+      # by starting itself with --cli. Both link the engine in rust/.
       - cargo build --release --locked --manifest-path rust-cli/Cargo.toml
       - install -Dm755 rust-cli/target/release/c2s /app/bin/c2s
-      - /app/bin/c2s dump-layout tests/data/layout_fixture.json > /dev/null
-      # Templates, ScanArc macros and licence lists for the Rust programs:
-      # they look in <prefix>/share/cloud2section/resources.
-      - mkdir -p /app/share/cloud2section
-      - cp -r cloud2section/resources /app/share/cloud2section/resources
-      - find /app/share/cloud2section -name __pycache__ -prune -exec rm -rf {} +
-      # The desktop app (stage 3) is the window people get. The Python
-      # window stays as cloud2section-ui-python until Python is removed.
-      - mv /app/bin/cloud2section-ui /app/bin/cloud2section-ui-python
+      - ln -s c2s /app/bin/cloud2section
       - cargo build --release --locked --manifest-path rust-gui/Cargo.toml
       - install -Dm755 rust-gui/target/release/cloud2section-ui /app/bin/cloud2section-ui
+      # Templates, ScanArc macros and licence lists: the programs look in
+      # <prefix>/share/cloud2section/resources.
+      - mkdir -p /app/share/cloud2section
+      - cp -r resources /app/share/cloud2section/resources
+      # Fail the build, not the user's first render, if anything is missing.
+      - /app/bin/c2s dump-layout tests/data/layout_fixture.json > /dev/null
       - /app/bin/cloud2section-ui --cli dump-layout tests/data/layout_fixture.json > /dev/null
-      - cd /tmp && /app/bin/cloud2section-ui --cli init check /nonexistent.e57 > /dev/null && test -f /tmp/check.toml && rm /tmp/check.toml
+      - cd /tmp && /app/bin/cloud2section init check /nonexistent.e57 > /dev/null && test -f /tmp/check.toml && rm /tmp/check.toml
       - install -Dm644 packaging/cloud2section.svg
         /app/share/icons/hicolor/scalable/apps/com.scanarc.Cloud2Section.svg
       - install -Dm644 packaging/flatpak/com.scanarc.Cloud2Section.desktop
@@ -79,8 +60,9 @@ modules:
       - type: dir
         path: ../..
         skip:
-          - rust/target   # local dev build output (hundreds of MB); rebuilt inside
-          - rust-cli/target   # the CLI's local build output; rebuilt inside
-          - rust-gui/target   # the desktop app's local build output; rebuilt inside
+          - rust/target       # local build output (hundreds of MB); rebuilt inside
+          - rust-cli/target
+          - rust-gui/target
           - reference
           - TestProject
+          - .venv

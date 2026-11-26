@@ -2,8 +2,8 @@
 the actual shipped version, run by build-flatpak.sh before every build.
 
 Problem this fixes: build-flatpak.sh always builds and installs whatever
-cloud2section/__init__.py's __version__ currently says (confirmed correct --
-the app's own About dialog reads that same value) -- but the Flatpak
+rust-gui/Cargo.toml's version currently says (the app's own About dialog
+shows that same value) -- but the Flatpak
 AppStream metainfo's <releases> list is a hand-authored block that was last
 edited at v0.13.0 and never touched since. `flatpak list` / GNOME Software
 read that AppStream data for the displayed version, not the running binary,
@@ -40,11 +40,17 @@ _EM_DASH = "—"
 
 
 def _current_version() -> str:
-    text = (_ROOT / "cloud2section" / "__init__.py").read_text()
-    m = re.search(r'__version__ = "([^"]+)"', text)
-    if not m:
-        raise SystemExit("Could not find __version__ in cloud2section/__init__.py")
-    return m.group(1)
+    """The app's version: rust-gui/Cargo.toml (rust-cli/Cargo.toml must agree)."""
+    found = {}
+    for crate in ("rust-gui", "rust-cli"):
+        text = (_ROOT / crate / "Cargo.toml").read_text()
+        m = re.search(r'^version = "([^"]+)"', text, re.M)
+        if not m:
+            raise SystemExit(f"Could not find the version in {crate}/Cargo.toml")
+        found[crate] = m.group(1)
+    if len(set(found.values())) != 1:
+        raise SystemExit(f"Versions differ: {found} -- keep them equal")
+    return found["rust-gui"]
 
 
 def _release_description(version: str) -> str | None:

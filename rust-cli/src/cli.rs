@@ -1,8 +1,9 @@
 //! The command line, shared by the `c2s` binary and the desktop app (which
 //! starts itself as a subprocess to render and export).
 //!
-//! Subcommands implemented so far are the ones whose output is proven
-//! identical to the Python CLI by tests/test_rust_cli_*.py:
+//! The everyday commands are in `HELP`. The others are for tests and the
+//! desktop app (their output was proven identical to the old Python app,
+//! see tests/golden.rs):
 //!
 //!   c2s dump-project <toml>        load the project, print it + derived rules as JSON
 //!   c2s dump-layout <sections.json> the flat sheet layout (layout.compute_layout)
@@ -17,6 +18,22 @@
 //!                                  per-kind title-block variants (template_svg)
 
 use std::io::Read;
+
+const HELP: &str = "\
+cloud2section: orthographic images of facades, sections and plans from point clouds
+
+Usage:
+  cloud2section init  \"Name\" scan.e57          new project file from a template
+  cloud2section run   project.toml             render everything, one at a time
+  cloud2section run   project.toml --only nord one element (repeat --only for more)
+  cloud2section run   project.toml --jobs 0    in parallel, sized from the memory
+  cloud2section run   project.toml --no-macro  without writing the FreeCAD macro
+  cloud2section probe project.toml <name>      why is this element empty?
+  cloud2section info  project.toml             what the project contains
+  cloud2section export macro|dxf|ifc|images project.toml [-o OUT] [--no-split]
+                                               export without rendering
+  cloud2section --version
+";
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -371,8 +388,17 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        None | Some("--help" | "-h" | "help") => {
+            print!("{HELP}");
+            ExitCode::SUCCESS
+        }
+        Some("--version" | "-V") => {
+            println!("cloud2section {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         _ => {
             eprintln!("usage: c2s dump-project <project.toml> | dump-layout <sections.json> | tile-geometry");
+            eprintln!("(cloud2section --help lists the everyday commands)");
             ExitCode::from(2)
         }
     }

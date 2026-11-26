@@ -18,8 +18,8 @@ use crate::layout::{ident, py_hypot, Z_FLAT_MM, Z_LINE_LIFT_MM};
 use crate::project::{compute_drawing_numbers, origin_text_lines, z0_altitude_text, Project};
 use crate::pyval::{py_fixed, py_float_repr, py_repr, py_repr_str, py_str, truthy};
 
-const HEADER: &str = include_str!("../../cloud2section/resources/freecad_macro_header.txt");
-const FOOTER: &str = include_str!("../../cloud2section/resources/freecad_macro_footer.txt");
+const HEADER: &str = include_str!("../../resources/freecad_macro_header.txt");
+const FOOTER: &str = include_str!("../../resources/freecad_macro_footer.txt");
 
 const DEFAULT_SCALE: &str = "1:100";
 const DRAFT_FONT_SIZE: f64 = 5.0;

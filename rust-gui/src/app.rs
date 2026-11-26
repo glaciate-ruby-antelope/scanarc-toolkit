@@ -487,7 +487,7 @@ impl App {
     pub fn start_rename(&mut self, k: Key) {
         match k {
             Key::Item(Kind::Section, _) => {
-                self.say("Section names follow their order in the list (A - A, B - B, …) — drag a section to change its letter.", 5)
+                self.say("Section names follow their order in the list (A - A, B - B, ...). Drag a section to change its letter.", 5)
             }
             Key::Item(kind, i) => self.renaming = Some((k, self.s.state.items(kind)[i].name.clone())),
             Key::Region(p, r) => self.renaming = Some((k, self.s.state.plans[p].regions[r].name.clone())),
@@ -650,7 +650,7 @@ impl App {
         self.show_tab(View::Top);
         self.top.cancel_draw();
         self.top.align = Some(self.align_start);
-        self.say("Drag the round handle (or type an angle) to turn the preview, then click Align — or Reset for north-up.", 6);
+        self.say("Drag the round handle (or type an angle) to turn the preview, then click Align, or Reset for north-up.", 6);
     }
 
     pub fn align_to(&mut self, angle: f64) {
@@ -671,10 +671,10 @@ impl App {
         self.s.enqueue_all();
         if self.s.element_ids().is_empty() {
             let v = if reset { "Reset to north-up" } else { "Aligned" };
-            self.say(format!("{v} (north = {angle:.2}°)."), 5);
+            self.say(format!("{v} (north = {angle:.2} deg)."), 5);
         } else {
             let v = if reset { "Orientation reset to north-up" } else { "Project aligned" };
-            self.say(format!("{v} — existing facades, sections and plans may no longer be in the right place. Re-pick as needed."), 8);
+            self.say(format!("{v}. Existing facades, sections and plans may no longer be in the right place. Re-pick as needed."), 8);
         }
         self.loader = None;
         self.reload_preview();
@@ -766,7 +766,7 @@ impl App {
                 }
                 self.mark_dirty();
                 if self.write_project() {
-                    self.say("\"Create tiles for PNG\" enabled — oversized images are exported as lossless 5 x 5 m tiles.", 6);
+                    self.say("\"Create tiles for PNG\" enabled: oversized images are exported as lossless 5 x 5 m tiles.", 6);
                     self.act(*then);
                 }
             }
@@ -975,7 +975,7 @@ impl App {
         } else {
             let list: Vec<String> = missing.iter().map(|&i| self.s.resolve_cloud(&self.s.state.clouds[i].path).display().to_string()).collect();
             self.warn("Cloud not found", format!(
-                "These project clouds were not found:\n  {}\n\nRight-click a cloud in the Clouds panel and choose Re-link… to locate them.",
+                "These project clouds were not found:\n  {}\n\nRight-click a cloud in the Clouds panel and choose Re-link... to locate them.",
                 list.join("\n  ")
             ));
         }
@@ -1072,7 +1072,7 @@ impl App {
     pub fn ask_remove_clouds(&mut self) {
         let v: Vec<usize> = self.cloud_sel.iter().copied().filter(|&i| i < self.s.state.clouds.len()).collect();
         if !v.is_empty() {
-            let text = format!("Remove {} cloud(s)?\n\nThis only removes them from the project — the files themselves are untouched.", v.len());
+            let text = format!("Remove {} cloud(s)?\n\nThis only removes them from the project; the files themselves are untouched.", v.len());
             self.ask("Remove", text, vec![("Remove", Some(Act::RemoveClouds(v))), ("Cancel", None)]);
         }
     }
@@ -1109,7 +1109,7 @@ impl App {
         let dir = cur.parent().filter(|d| d.exists()).map(Path::to_path_buf)
             .or_else(|| self.s.toml_path.as_deref().and_then(Path::parent).map(Path::to_path_buf)).unwrap_or(self.cfg.last_dir.clone());
         let title = if which.len() > 1 {
-            format!("Re-link '{}' — the chosen folder is reused for the rest", c.name)
+            format!("Re-link '{}': the chosen folder is reused for the rest", c.name)
         } else {
             format!("Re-link cloud '{}'", c.name)
         };
@@ -1135,8 +1135,8 @@ impl App {
         }
         self.mark_dirty();
         if !missing.is_empty() {
-            let shown: Vec<String> = missing.iter().take(20).map(|n| format!("• {n}")).collect();
-            let more = if missing.len() > 20 { format!("\n… and {} more", missing.len() - 20) } else { String::new() };
+            let shown: Vec<String> = missing.iter().take(20).map(|n| format!("- {n}")).collect();
+            let more = if missing.len() > 20 { format!("\n... and {} more", missing.len() - 20) } else { String::new() };
             self.warn("Some files not found", format!("No matching file found in that folder for:\n{}{more}", shown.join("\n")));
         }
         self.say(format!("Re-linked {} of {} cloud(s)", which.len() - missing.len(), which.len()), 5);
@@ -1155,11 +1155,11 @@ impl App {
         }
         let list: Vec<String> = missing.iter().map(|&i| {
             let c = &self.s.state.clouds[i];
-            format!("• {}: {}", c.name, self.s.resolve_cloud(&c.path).display())
+            format!("- {}: {}", c.name, self.s.resolve_cloud(&c.path).display())
         }).collect();
         self.ask("Point cloud(s) not found", format!(
             "These point cloud files could not be found:\n\n{}\n\nWould you like to re-link them now?", list.join("\n")
-        ), vec![("Re-link…", Some(Act::RelinkMissing(Box::new(then)))), ("Cancel", None)]);
+        ), vec![("Re-link...", Some(Act::RelinkMissing(Box::new(then)))), ("Cancel", None)]);
         false
     }
 
@@ -1177,7 +1177,7 @@ impl App {
 
     fn start_load(&mut self) {
         if self.loader.is_some() {
-            self.say("A preview is already loading…", 3);
+            self.say("A preview is already loading...", 3);
             return;
         }
         let paths = self.s.cloud_paths();
@@ -1211,7 +1211,7 @@ impl App {
         // a running batch renders the old state anyway
         self.cancel_background();
         let label = self.cloud_label();
-        self.say_on(format!("Loading {label}…"));
+        self.say_on(format!("Loading {label}..."));
         let ctx = self.ctx.clone();
         self.loader = Some(Loader::start(paths, t, label, move || ctx.request_repaint()));
     }
@@ -1310,7 +1310,7 @@ impl App {
             }
             Err(e) => {
                 let key = kind.what();
-                self.log.end(key, "✗ Could not start the command line.");
+                self.log.end(key, "Failed: could not start the command line.");
                 if kind != JobKind::Background {
                     self.warn("Could not start", format!("The command line could not be started.\n\n{}: {e}", self.cli.0.display()));
                 }
@@ -1349,11 +1349,11 @@ impl App {
             args.extend(["--jobs".to_string(), "0".into()]);
         }
         let shown: Vec<String> = args[2..].to_vec();
-        self.log.start("generate", &format!("▶ cloud2section run {} {}", state::file_name(&toml), shown.join(" ")));
+        self.log.start("generate", &format!("Start: cloud2section run {} {}", state::file_name(&toml), shown.join(" ")));
         let label = if only.is_empty() { "all sections".into() } else { only.join(", ") };
         let total = if only.is_empty() { self.s.element_ids().len() } else { only.len() };
         if self.spawn(JobKind::Generate(only), args, total) {
-            self.say_on(format!("Generating {label}…"));
+            self.say_on(format!("Generating {label}..."));
         }
     }
 
@@ -1394,16 +1394,16 @@ impl App {
             args.extend(["--only".to_string(), n.clone()]);
         }
         self.shadow = Some(shadow);
-        self.log.start("background", &format!("▶ (background) cloud2section run --no-macro --only {}", names.join(" --only ")));
+        self.log.start("background", &format!("Start: (background) cloud2section run --no-macro --only {}", names.join(" --only ")));
         if self.spawn(JobKind::Background, args, names.len()) {
-            self.say_on(format!("Rendering in background: {}…", names.join(", ")));
+            self.say_on(format!("Rendering in background: {}...", names.join(", ")));
             for n in &names {
                 self.s.dirty.remove(n);
             }
             self.s.inflight = names.into_iter().collect();
         } else {
             self.s.failed.extend(names);
-            self.say("Background render could not start — see Log (Ctrl+L)", 8);
+            self.say("Background render could not start, see Log (Ctrl+L)", 8);
         }
     }
 
@@ -1414,7 +1414,7 @@ impl App {
             self.s.rendering = false;
             let back = std::mem::take(&mut self.s.inflight);
             self.s.dirty.extend(back);
-            self.log.end("background", "✗ Cancelled");
+            self.log.end("background", "Cancelled");
             self.queue_at = Some(Instant::now() + QUEUE_DELAY);
         }
     }
@@ -1443,7 +1443,7 @@ impl App {
         self.s.rendering = false;
         self.s.inflight.clear();
         self.pending_export = None;
-        self.log.end(key, "✗ Cancelled");
+        self.log.end(key, "Cancelled");
         self.say("Cancelled", 3);
     }
 
@@ -1456,7 +1456,7 @@ impl App {
         for n in rendering_names(&out) {
             j.started += 1;
             j.progress = None;
-            line = Some(format!("{}: {n} ({}/{})…", if j.kind == JobKind::Background { "Background render" } else { "Rendering" },
+            line = Some(format!("{}: {n} ({}/{})...", if j.kind == JobKind::Background { "Background render" } else { "Rendering" },
                 j.started.min(j.total), j.total));
         }
         if let Some(p) = last_percent(&out) {
@@ -1481,7 +1481,7 @@ impl App {
     fn background_done(&mut self, code: i32) {
         let names = std::mem::take(&mut self.s.inflight);
         if code == 0 {
-            self.log.end("background", "✓ Background render done");
+            self.log.end("background", "Background render done");
             self.say(format!("Background render done ({} image(s))", names.len()), 5);
             self.renumber();
             self.note_rendered(&names);
@@ -1492,8 +1492,8 @@ impl App {
         } else {
             self.s.failed.extend(names);
             self.pending_export = None;
-            self.log.end("background", &format!("✗ Background render exited {code}"));
-            self.say("Background render failed — see Log (Ctrl+L)", 8);
+            self.log.end("background", &format!("Failed: background render exited {code}"));
+            self.say("Background render failed, see Log (Ctrl+L)", 8);
         }
     }
 
@@ -1501,7 +1501,7 @@ impl App {
     fn note_rendered(&mut self, names: &BTreeSet<String>) {
         let empty = self.s.note_rendered(names);
         if !empty.is_empty() {
-            let text = format!("No scan points at {} — no image. Move it onto the scan.", empty.join(", "));
+            let text = format!("No scan points at {}, so no image. Move it onto the scan.", empty.join(", "));
             self.log.text += &format!("{text}\n");
             self.say(text, 10);
         }
@@ -1515,7 +1515,7 @@ impl App {
     }
 
     fn generate_done(&mut self, code: i32, only: &[String]) {
-        self.log.end("generate", &if code == 0 { "✓ Done".to_string() } else { format!("✗ Exited {code}") });
+        self.log.end("generate", &if code == 0 { "Done".to_string() } else { format!("Failed: exited {code}") });
         let pending = self.pending_export.take();
         if code == 0 {
             let covered: Vec<String> = self.run_launch_dirty.iter().filter(|n| only.is_empty() || only.contains(n)).cloned().collect();
@@ -1532,7 +1532,7 @@ impl App {
                 None => self.offer_tiling(Act::ExportRun(Export::Macro), None),
             }
         } else {
-            self.say("Rendering failed — see Log (Ctrl+L)", 8);
+            self.say("Rendering failed, see Log (Ctrl+L)", 8);
         }
         self.kick_queue();
     }
@@ -1562,7 +1562,7 @@ impl App {
         // Images are out of date: render them and go on by itself. A batch
         // already rendering them is left to finish.
         let list = stale.iter().cloned().collect::<Vec<_>>().join(", ");
-        self.say_on(format!("Rendering {list}, then exporting {}…", k.label()));
+        self.say_on(format!("Rendering {list}, then exporting {}...", k.label()));
         self.pending_export = Some(k);
         if stale.is_subset(&self.s.inflight) {
             return;
@@ -1584,9 +1584,9 @@ impl App {
         if big.is_empty() {
             return go(self, no);
         }
-        let mut list: Vec<String> = big.iter().take(8).map(|n| format!("  • {n}")).collect();
+        let mut list: Vec<String> = big.iter().take(8).map(|n| format!("  - {n}")).collect();
         if big.len() > 8 {
-            list.push(format!("  … and {} more", big.len() - 8));
+            list.push(format!("  ... and {} more", big.len() - 8));
         }
         let text = format!(
             "{} rendered image(s) are too large for FreeCAD and most CAD programs to display reliably:\n\n{}\n\nWith \"Create tiles for PNG\" off, \
@@ -1623,21 +1623,21 @@ impl App {
             return;
         }
         self.cancel_background();
-        self.log.start("export", &format!("▶ cloud2section export {} {}", k.arg(), state::file_name(&toml)));
+        self.log.start("export", &format!("Start: cloud2section export {} {}", k.arg(), state::file_name(&toml)));
         let args = vec!["export".to_string(), k.arg().into(), toml.to_string_lossy().into_owned()];
         if self.spawn(JobKind::Export(k), args, 0) {
-            self.say_on(format!("Exporting {}…", k.label()));
+            self.say_on(format!("Exporting {}...", k.label()));
         }
     }
 
     fn export_done(&mut self, code: i32, k: Export) {
         if code == 0 {
-            self.log.end("export", "✓ Export done");
+            self.log.end("export", "Export done");
             let name = self.target(k).map(|t| state::file_name(&t)).unwrap_or_default();
-            self.say(format!("Exported {} → {name}", k.label()), 8);
+            self.say(format!("Exported {}: {name}", k.label()), 8);
         } else {
-            self.log.end("export", &format!("✗ Export exited {code}"));
-            self.say("Export failed — see Log (Ctrl+L)", 8);
+            self.log.end("export", &format!("Failed: export exited {code}"));
+            self.say("Export failed, see Log (Ctrl+L)", 8);
         }
         self.kick_queue();
     }
@@ -1673,7 +1673,7 @@ impl App {
         }
         if st.p.page_template.is_empty() {
             st.p.page_template = state::BUILTIN_TEMPLATE.into();
-            self.say("Print pages enabled — images get their drawing numbers in the file name at the next render.", 6);
+            self.say("Print pages enabled: images get their drawing numbers in the file name at the next render.", 6);
         }
         // not edited here, and may have changed meanwhile (align tool)
         st.p.north_deg = old.north_deg;
@@ -1693,7 +1693,7 @@ impl App {
         }
         if origin_changed {
             if !self.s.element_ids().is_empty() {
-                self.say("Local origin changed — existing facades, sections and plans may no longer be in the right place. Re-pick as needed.", 8);
+                self.say("Local origin changed. Existing facades, sections and plans may no longer be in the right place. Re-pick as needed.", 8);
             }
             self.loader = None;
             self.reload_preview();
@@ -1741,7 +1741,7 @@ impl App {
             self.ctx.request_repaint_after(t.saturating_duration_since(now));
         }
         let title = match &self.s.toml_path {
-            Some(p) => format!("cloud2section — {}", state::file_name(p)),
+            Some(p) => format!("cloud2section - {}", state::file_name(p)),
             None => "cloud2section".into(),
         };
         if title != self.title {

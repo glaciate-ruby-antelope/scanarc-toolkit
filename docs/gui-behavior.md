@@ -1,5 +1,9 @@
 # GUI behaviour (gui*.py + canvas.py)
 
+*Python names below (`*.py`, functions) refer to the old app at the git tag
+`last-python`; the Rust code mirrors them (rust-cli/src, rust-gui/src).*
+
+
 This is also the specification for the Rust GUI: every "must" and "never"
 below has to survive the port. "Why" lines come from real bugs.
 

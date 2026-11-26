@@ -3,24 +3,18 @@ name = "c2s_core"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
-description = "Native (Rust) render core for cloud2section"
+description = "Render engine of cloud2section"
 publish = false
 
 [lib]
 name = "c2s_core"
-# cdylib: the Python extension (maturin / Flatpak). rlib: the Rust CLI
-# (rust-cli/) links the engine directly, without Python.
-crate-type = ["cdylib", "rlib"]
-
-[features]
-default = ["python"]
-python = ["dep:pyo3", "dep:numpy"]
 
 [dependencies]
-# abi3: one build works for every Python >= 3.11 (dev venv and Flatpak alike).
-pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"], optional = true }
-numpy = { version = "0.30", optional = true }
 rayon = "1.11"
+
+[dev-dependencies]
+serde_json = "1"
+sha2 = "0.10"
 
 [profile.release]
 lto = "thin"

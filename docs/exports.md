@@ -1,5 +1,9 @@
 # Exports: layout.py + DXF + IFC + macro
 
+*Python names below (`*.py`, functions) refer to the old app at the git tag
+`last-python`; the Rust code mirrors them (rust-cli/src, rust-gui/src).*
+
+
 **`layout.py` is the single source of the flat-layout geometry.**
 `compute_layout(meta)` / `load_layout(sections.json)` turn rendered-image
 metadata into a `Layout` of frozen placement primitives (all mm):

@@ -1,4 +1,4 @@
-# Python
+# Python (the old app; tools/ scripts still run with python3)
 __pycache__/
 *.pyc
 *.egg-info/
@@ -17,13 +17,10 @@ __pycache__/
 # Local Claude Code settings (machine-specific paths/permissions)
 .claude/settings.local.json
 
-# Rust build output (rust/Cargo.lock IS committed)
+# Rust build output (every Cargo.lock IS committed)
 /rust/target/
 /rust-cli/target/
 
-# setuptools leftovers (pip install)
-/build/
-
-# Reference exports over the sample scans (tools/reference.py)
+# Old reference exports over the sample scans
 /reference/
 /rust-gui/target/

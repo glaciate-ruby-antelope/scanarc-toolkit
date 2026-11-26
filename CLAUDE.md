@@ -6,9 +6,10 @@ survey on Fedora Linux. A generated FreeCAD macro (`.FCMacro`) places every
 image at its correct coordinates, ready for tracing. The same layout also
 exports as DXF or IFC4.
 
-**Direction: the app is moving to Rust and Python will be dropped** (engine,
-then CLI, then GUI). Until a part is ported, Python is the reference that
-Rust must match. Tracker: docs/rust-migration.md.
+**The app is Rust** (engine, command line, desktop app). Python was removed in
+v0.71.0; the git tag `last-python` is the last state with it. Only the FreeCAD
+macros stay Python, because they run inside FreeCAD. All output is plain
+text, no symbols (user's wish).
 
 ## Read the matching note before changing something
 
@@ -17,7 +18,7 @@ touching that area: they hold rules that came from real bugs.
 
 | Working on | Read |
 |---|---|
-| Anything in Rust, or porting Python to Rust | docs/rust-migration.md |
+| Rust conventions, what the tests prove, numpy-exact maths | docs/rust-migration.md |
 | GUI: canvases, tree, dialogs, render queue, preview, log | docs/gui-behavior.md |
 | Rendering: X-ray, surface, regions, slabs, ink/paper | docs/xray-algorithm.md |
 | Memory, `--jobs`, streaming of big clouds | docs/concurrency-memory.md |
@@ -32,79 +33,42 @@ on why. No change history (git has it).
 
 ## Environment
 
-- **Python 3.14 in `.venv/`**, built on a uv-managed standalone CPython, not
-  the system Python: a Fedora upgrade replaces the system one and breaks the
-  venv, and `pye57` lags behind new Python versions.
-- **Rebuild the venv** (new machine, or broken):
-  ```bash
-  python3 -m venv /tmp/boot && /tmp/boot/bin/pip install uv
-  /tmp/boot/bin/uv python install 3.14
-  rm -rf .venv && ~/.local/share/uv/python/cpython-3.14-*/bin/python3.14 -m venv .venv
-  .venv/bin/python -m pip install --require-hashes -r requirements.lock
-  .venv/bin/python -m pip install --no-deps -e .
-  .venv/bin/python -m pip install pytest uv maturin
-  ```
-  The last three lines also sync an existing venv to the pinned versions.
-- **Run from source**: GUI `.venv/bin/python -m cloud2section.gui`,
-  CLI `.venv/bin/python -m cloud2section`.
-- **Rust core** (`rust/`, module `c2s_core`; numpy is the fallback):
-  `VIRTUAL_ENV=$PWD/.venv PATH=$HOME/.cargo/bin:$PATH .venv/bin/maturin develop --release --locked -m rust/Cargo.toml`
-- **Rust CLI `c2s`** (`rust-cli/`):
-  `PATH=$HOME/.cargo/bin:$PATH cargo build --release --locked --manifest-path rust-cli/Cargo.toml`
-- **Rust GUI** (`rust-gui/`, not shipped yet): run it with
-  `PATH=$HOME/.cargo/bin:$PATH cargo run --release --manifest-path rust-gui/Cargo.toml -- [project.toml]`;
-  test it with `cargo test --release` there (`C2S_SHOTS=<folder>` also saves
-  screenshots). It starts itself with `--cli` for renders and exports.
-- **Golden replay** (no Python): `cargo test --release --test golden` in
-  `rust-cli/`; `C2S_BLESS=1` rewrites the expected results, only for a deliberate,
-  reviewed change. Run it with the pytest suite before every commit.
-- **Reference exports** over TestProject: `tools/reference.py make python|rust`,
-  then `compare python rust`. The git tag `python-reference` is the last state
-  with the full Python app.
-- **Tests**: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/`
-  (~80 s with `c2s` built and `TestProject/` present; without them the
-  comparison tests skip). Run before every commit and Flatpak build, also
-  once with `CLOUD2SECTION_NO_RUST=1`.
-- **Switches**: `CLOUD2SECTION_NO_RUST=1` forces numpy;
-  `CLOUD2SECTION_NO_RUST_CLI=1` makes the GUI use the Python CLI.
+- **Rust** via rustup in `~/.cargo`; prefix commands with
+  `PATH=$HOME/.cargo/bin:$PATH`. Always `--release` (debug is ~20x slower).
+- **Desktop app** (`rust-gui/`):
+  `cargo run --release --manifest-path rust-gui/Cargo.toml -- [project.toml]`.
+  It starts itself with `--cli` for renders and exports.
+- **Command line `c2s`** (`rust-cli/`, installed as `cloud2section` in the
+  Flatpak): `cargo build --release --locked --manifest-path rust-cli/Cargo.toml`.
+- **Tests**, before every commit and Flatpak build: `cargo test --release
+  --locked` in `rust/`, `rust-cli/` and `rust-gui/` (`C2S_SHOTS=<folder>` also
+  saves window screenshots). `rust-cli`'s `golden` test replays 903 recorded
+  commands (renders need `TestProject/`, else they skip); `C2S_BLESS=1`
+  re-records them, only for a deliberate, reviewed change, then check with
+  `git diff` that only that change shows. `rust/tests/engine.rs` holds the
+  engine's numpy-exact edge cases. Both were recorded while Python confirmed
+  every result; there is no Python left to compare with.
+- **Tools** in `tools/` are `python3` scripts (standard library only) or
+  bash; they are build tooling, not the app.
 - The user's everyday install is the **Flatpak**
-  (`bash packaging/flatpak/build-flatpak.sh`).
-
-**Python/Rust coupling**: the GUI runs `run` and `export macro|dxf|images`
-through `c2s`, `export ifc` too. A change to `project.py`, `layout.py`,
-`freecad_macro.py`, `template_svg.py`, `projection.py`, `dxf_export.py`,
-`ifc_export.py` or
-`cli.py` (run, probe, info, init, export macro|images|dxf|ifc, cloud readers)
-must be mirrored in `rust-cli/src/`, or the `tests/test_rust_cli_*.py`
-comparisons fail. Shared text files in `resources/` (macro header/footer,
-init template, DXF template) are read by both and need no mirroring.
+  (`bash packaging/flatpak/build-flatpak.sh`, which runs the tests first).
 
 ## Repository layout
 
 ```
-cloud2section/          Python package
-  cli.py                commands, cloud loading, georeference transform
-  geometry.py           section planes, projection, rotated rectangles
-  projection.py         X-ray + surface rendering, streaming
-  project.py            TOML loader, dataclasses, naming, numbering
-  layout.py             sections.json -> sheet layout shared by all exporters
-  freecad_macro.py      .FCMacro writer       template_svg.py  page templates
-  dxf_export.py         DXF                   ifc_export.py    IFC4
-  gui.py                main window (re-exports names moved to gui_*.py)
-  gui_*.py              clouds, render queue, props, dialogs, toml, loader, ...
-  canvas.py             canvases and draggable items     theme.py  light/dark
-  resources/            templates, ScanArc*.FCMacro, licence lists
-rust/                   c2s_core: shared render engine + Python bindings
-rust-cli/               c2s: command line + the GUI's UI-free core
-rust-gui/               desktop app in egui, replaces gui*.py and canvas.py
-tools/                  check_updates.py, update.sh, gen_licenses.py, benchmarks
-tests/                  pytest suite; tests/data holds golden macros
+rust/                   c2s_core: the render engine (X-ray, surface, dilation)
+rust-cli/               c2s: commands, cloud readers, project, layout, macro,
+                        DXF, IFC, and the desktop app's UI-free core
+                        (state.rs, session.rs, preview.rs)
+rust-gui/               the desktop app (egui): window, canvases, dialogs
+resources/              templates, macro header/footer, ScanArc*.FCMacro,
+                        licence lists (shipped in the Flatpak)
+tools/                  check_updates.py, update.sh, gen_licenses.py, licences/
+tests/data/             layout fixtures and golden macros (used by the tests)
+packaging/              Flatpak manifest, build script, desktop files
 docs/                   the notes listed above
 TestProject/            real sample clouds (not committed)
 ```
-
-A test that patches a GUI helper must patch it in the module that uses it,
-e.g. `cloud2section.gui_render.QProcess`.
 
 ## Clouds and coordinates
 
@@ -112,7 +76,8 @@ e.g. `cloud2section.gui_render.QProcess`.
   Z up. Picks and outputs in metres; the FreeCAD macro uses millimetres.
 - Scans are always pre-merged into one .e57/.las. No per-scan grouping
   feature; very large files are handled by streaming.
-- `pye57.read_scan` already applies the scan pose: never apply it again.
+- The E57 reader applies each scan's pose (from the XML, in document order):
+  never apply it a second time.
 
 ## Commands
 
@@ -210,10 +175,11 @@ planes are click-through (`Selectable = False`); toggle them with Space.
   never moves.
 - `ScanArcTrim` must never recompute the whole document (it crashed FreeCAD).
 - `_cadview` copies of X-ray renders use BOX plus snapping to the source greys,
-  never LANCZOS (larger files); bump `_CADVIEW_METHOD` if the method changes.
-- Wheel vs trackpad is decided by scroll phase only, never by device or
-  `pixelDelta`.
-- Golden macro files change only for a deliberate, reviewed layout change.
+  never LANCZOS (larger files); bump `CADVIEW_METHOD` (cadimage.rs) if the method changes.
+- Wheel vs trackpad: the compositor's `axis_source`; only without it, the
+  scroll unit (lines = wheel, points = trackpad). Never by device.
+- Golden macro files and the recorded test cases change only for a
+  deliberate, reviewed change.
 
 ## Keeping everything up to date (Claude: do this unprompted)
 
@@ -221,32 +187,29 @@ The user is not a programmer and relies on Claude to keep things current, safe
 and credited. Explain in plain language.
 
 - **Start of each session, before the first code change**: run
-  `.venv/bin/python tools/check_updates.py` (read-only). On `UPDATES AVAILABLE`,
+  `python3 tools/check_updates.py` (read-only). On `UPDATES AVAILABLE`,
   say in one or two sentences what is outdated and offer to update; on
   `UP TO DATE`, say nothing.
-- **Libraries**: `bash tools/update.sh` updates the Python and Rust locks,
+- **Libraries**: `bash tools/update.sh` updates the three `Cargo.lock`,
   rebuilds, tests, and rolls back by itself on failure. Then: Flatpak build,
   smoke test by the user, patch version bump, commit.
 - **Flatpak runtime**: change `runtime-version` in the manifest AND
   `RUNTIME_VERSION` in `build-flatpak.sh` together; full build; user
   smoke-test. Never ship on an end-of-life runtime.
-- **Dev Python** stays one version behind until `pye57` has a wheel.
-- Only open-source dependencies. Never hand-edit `requirements.lock` or
-  `THIRD_PARTY_LICENSES*` (generated; a test checks them).
-- **Licence** is AGPL-3.0-or-later and must stay GPL-3-compatible (PyQt6 is
-  GPL-3.0-only): never relicense to something permissive.
-- **Version**: `__version__` in `cloud2section/__init__.py`, currently
-  **0.70.0**; keep `pyproject.toml`,
-  `rust-cli/Cargo.toml` and `rust-gui/Cargo.toml` in sync (then build once without
-  `--locked`).
+- Only open-source dependencies. Never hand-edit a `Cargo.lock` or
+  `resources/THIRD_PARTY_LICENSES*` (generated; the Flatpak build checks
+  them with `gen_licenses.py --check`). A font inside a crate needs its own
+  entry in `gen_licenses.py`'s `EMBEDDED`.
+- **Licence** is AGPL-3.0-or-later: never relicense to something permissive.
+- **Version**: `rust-gui/Cargo.toml` and `rust-cli/Cargo.toml`, currently
+  **0.71.0**, always equal (then build once without `--locked`).
 
 ## Roadmap (decided, not built)
 
-1. Rust rewrite (docs/rust-migration.md). The `.FCMacro` bridge and the
-   `ScanArc*.FCMacro` tools stay Python because they run inside FreeCAD. No
-   FreeCAD workbench.
-2. Open-source on GitHub.
-3. AppImage, .deb, .rpm. A hosted Flatpak repository would also enable
+1. Open-source on GitHub.
+2. AppImage, .deb, .rpm. A hosted Flatpak repository would also enable
    self-updates.
 
-panoViewer (separate repo) follows 2 and 3; a Rust rewrite is not decided there.
+No FreeCAD workbench: the `.FCMacro` bridge stays.
+
+panoViewer (separate repo) follows 1 and 2; a Rust rewrite is not decided there.

@@ -330,7 +330,7 @@ fn add_element(doc: &mut Doc, el: &J, layer: &str, arm: f64, dxf_dir: &Path, war
     for t in crate::cadimage::compute_image_tiles(&el["image"], warnings, tile)? {
         let fp = t["filepath"].as_str().unwrap_or("");
         if !Path::new(fp).is_file() {
-            warnings.push(format!("{name}: image not found or unreadable: {fp} (reference written anyway — regenerate with 'cloud2section run')"));
+            warnings.push(format!("{name}: image not found or unreadable: {fp} (reference written anyway; regenerate with 'cloud2section run')"));
         }
         let rel = py_relpath(Path::new(fp), dxf_dir);
         let rel = rel.to_string_lossy().replace('\\', "/");

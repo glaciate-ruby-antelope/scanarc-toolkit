@@ -120,7 +120,7 @@ fn run(c: &Case, base: &Path, root: &str) -> Map<String, J> {
     for (k, v) in j["env"].as_object().unwrap() {
         cmd.env(k, v.as_str().unwrap());
     }
-    cmd.env("C2S_RESOURCES", format!("{root}/cloud2section/resources"));
+    cmd.env("C2S_RESOURCES", format!("{root}/resources"));
     let mut child = cmd.spawn().unwrap();
     let mut pipe = child.stdin.take().unwrap();
     let input = fill(j["stdin"].as_str().unwrap_or(""));
@@ -142,7 +142,12 @@ fn run(c: &Case, base: &Path, root: &str) -> Map<String, J> {
             d
         } else if is_text(&name) {
             let s = blank(&String::from_utf8_lossy(b));
-            let s = if name.ends_with(".ifc") { stamp.replace_all(&guid.replace_all(&s, "'guid'"), "time").into_owned() } else { s };
+            // the IFC names the app's version: a version bump must not count
+            let s = if name.ends_with(".ifc") {
+                stamp.replace_all(&guid.replace_all(&s, "'guid'"), "time").replace(concat!("cloud2section ", env!("CARGO_PKG_VERSION")), "cloud2section VERSION")
+            } else {
+                s
+            };
             sha(s.as_bytes())
         } else {
             sha(b)

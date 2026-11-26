@@ -341,7 +341,7 @@ fn exports_one_after_another() {
     // the first export renders by itself, without a question
     h.state_mut().act(Act::Export(Export::Macro));
     assert!(h.state().dialogs.is_empty());
-    until(&mut h, 60, "macro", |a| a.job.is_none() && a.s.inflight.is_empty() && a.log.text.contains("✓ Export done"));
+    until(&mut h, 60, "macro", |a| a.job.is_none() && a.s.inflight.is_empty() && a.log.text.contains("Export done"));
     let runs = |a: &App| a.log.text.matches("cloud2section run").count();
     let n = runs(h.state());
     for (k, f) in [(Export::Ifc, "House.ifc"), (Export::Dxf, "House.dxf"), (Export::Macro, "House.FCMacro")] {

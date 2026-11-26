@@ -17,38 +17,29 @@ RUNTIME_VERSION="26.08"   # keep equal to runtime-version in the manifest
 
 cd "$PROJECT_ROOT"
 
-# Version from the package source of truth.
-VERSION="$(python3 -c 'import re,pathlib; print(re.search(r"__version__ = \"([^\"]+)\"", pathlib.Path("cloud2section/__init__.py").read_text()).group(1))')"
+# Version: rust-gui/Cargo.toml (sync_metainfo.py checks rust-cli agrees).
+VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' rust-gui/Cargo.toml | head -1)"
 BUNDLE="$PROJECT_ROOT/cloud2section-$VERSION.flatpak"
 
 echo "=== cloud2section Flatpak builder (v$VERSION) ==="
 
-# Never ship a build the tests reject (takes ~7 s). Skipped only when there
-# is no dev venv on this machine (e.g. building on a second computer).
-if [ -x .venv/bin/python ]; then
-    # Rebuild the (not shipped) stage-2 Rust CLI first when Rust is
-    # installed: its oracle tests (tests/test_rust_cli_*.py) compare it with
-    # the Python code and must never run against a stale binary.
-    if [ -x "$HOME/.cargo/bin/cargo" ] || command -v cargo >/dev/null 2>&1; then
-        echo "--- Rebuilding rust-cli (oracle tests) ---"
-        PATH="$HOME/.cargo/bin:$PATH" cargo build -q --release --manifest-path rust-cli/Cargo.toml \
-            || { echo "ERROR: rust-cli failed to build -- not building."; exit 1; }
-    fi
+# Never ship a build the tests reject: the engine, the command line (with the
+# 903 recorded cases, see rust-cli/tests/golden.rs) and the desktop app, and
+# licence lists that match the locked crates. Skipped only when Rust is not
+# installed on this machine (e.g. building on a second computer).
+CARGO="$(command -v cargo || echo "$HOME/.cargo/bin/cargo")"
+if [ -x "$CARGO" ]; then
     echo "--- Running tests ---"
-    # Test THIS checkout, whatever path the venv's editable install points at
-    # (a venv synced from another machine has that machine's paths baked in,
-    # and the tests' `python -m cloud2section` subprocesses then fail).
-    export PYTHONPATH="$PROJECT_ROOT"
-    QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/ -q -W ignore::DeprecationWarning \
-        || { echo "ERROR: tests failed -- not building."; exit 1; }
-    # The Flatpak ships the native core, so both paths must pass.
-    CLOUD2SECTION_NO_RUST=1 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/ -q -W ignore::DeprecationWarning \
-        || { echo "ERROR: tests (numpy path) failed -- not building."; exit 1; }
-    unset PYTHONPATH
+    for crate in rust rust-cli rust-gui; do
+        PATH="$(dirname "$CARGO"):$PATH" "$CARGO" test -q --release --locked --manifest-path "$crate/Cargo.toml" \
+            || { echo "ERROR: $crate tests failed -- not building."; exit 1; }
+    done
+    PATH="$(dirname "$CARGO"):$PATH" python3 -I tools/gen_licenses.py --check \
+        || { echo "ERROR: licence lists are out of date (run tools/gen_licenses.py) -- not building."; exit 1; }
 fi
 
 # Gentle reminder when the pinned libraries haven't been refreshed for a while.
-LOCK_AGE_DAYS=$(( ( $(date +%s) - $(stat -c %Y requirements.lock) ) / 86400 ))
+LOCK_AGE_DAYS=$(( ( $(date +%s) - $(stat -c %Y rust-gui/Cargo.lock) ) / 86400 ))
 if [ "$LOCK_AGE_DAYS" -gt 60 ]; then
     echo "NOTE: libraries were last updated $LOCK_AGE_DAYS days ago -- consider: bash tools/update.sh"
 fi

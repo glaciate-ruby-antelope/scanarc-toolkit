@@ -74,7 +74,7 @@ impl Counts {
                 if !self.pending.contains(p) {
                     self.pending.push(p.clone());
                 }
-                "…".into()
+                "...".into()
             }
         }
     }

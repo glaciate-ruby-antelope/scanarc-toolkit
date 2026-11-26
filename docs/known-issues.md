@@ -104,3 +104,11 @@
   color) can't distinguish this artifact class from real data, only a
   global intensity comparison showed any real separation, at a real
   precision/recall cost the project didn't want to accept.
+- Python's ~600 unit tests went with Python (v0.71.0, tag `last-python`).
+  What they proved for the ported code is kept by the 903 recorded cases and
+  the engine cases (docs/rust-migration.md). Not kept one for one: the Qt
+  GUI's own tests (the Rust app has its window tests; docs/gui-behavior.md
+  still to re-check), and single-rule checks that used stand-in projects
+  (macro numbering and letter tags, georeference detection thresholds, RAM
+  budget, tile sidecar reuse). Port such a rule as a Rust test when that
+  code is next changed.

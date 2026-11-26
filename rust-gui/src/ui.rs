@@ -189,7 +189,7 @@ fn optional(ui: &mut Ui, v: &mut Option<f64>, default: f64, suffix: &str, decima
     if x != v.unwrap_or(default) {
         *v = Some(x);
     }
-    if !blank && ui.add_sized([36.0, ROW], Button::new("✕")).on_hover_text("Use the default").clicked() {
+    if !blank && ui.add_sized([36.0, ROW], Button::new("x")).on_hover_text("Use the default").clicked() {
         *v = None;
     }
 }
@@ -274,29 +274,29 @@ impl App {
             ui.menu_button("File", |ui| {
                 ui.set_min_width(220.0);
                 for (text, key, act) in [
-                    ("New project…", "Ctrl+N", Act::New), ("Open project…", "Ctrl+O", Act::Open), ("Save", "Ctrl+S", Act::Save(None)),
-                    ("Save As…", "Ctrl+Shift+S", Act::SaveAs), ("Close Project", "Ctrl+W", Act::Close),
+                    ("New project...", "Ctrl+N", Act::New), ("Open project...", "Ctrl+O", Act::Open), ("Save", "Ctrl+S", Act::Save(None)),
+                    ("Save As...", "Ctrl+Shift+S", Act::SaveAs), ("Close Project", "Ctrl+W", Act::Close),
                 ] {
                     if item(ui, true, text, key) {
                         self.act(act);
                     }
                 }
                 ui.separator();
-                if item(ui, true, "Add Cloud…", "Ctrl+Shift+O") {
+                if item(ui, true, "Add Cloud...", "Ctrl+Shift+O") {
                     self.act(Act::AddClouds);
                 }
                 ui.separator();
-                if item(ui, true, "Project settings…", "Ctrl+I") {
+                if item(ui, true, "Project settings...", "Ctrl+I") {
                     self.open_settings();
                 }
                 ui.separator();
                 ui.menu_button("Export", |ui| {
                     ui.set_min_width(220.0);
                     for (text, key, k, tip) in [
-                        ("Export DXF…", "", Export::Dxf, "Save the drawings as a DXF file for other CAD programs."),
-                        ("Export IFC…", "", Export::Ifc, "Save the drawings as an IFC file for BIM programs."),
+                        ("Export DXF...", "", Export::Dxf, "Save the drawings as a DXF file for other CAD programs."),
+                        ("Export IFC...", "", Export::Ifc, "Save the drawings as an IFC file for BIM programs."),
                         ("Export FreeCAD Macro", "Ctrl+E", Export::Macro, "Write the FreeCAD macro. Re-running it updates an open document in place."),
-                        ("Export Images…", "", Export::Images, "Copy the rendered images, unchanged, into a folder."),
+                        ("Export Images...", "", Export::Images, "Copy the rendered images, unchanged, into a folder."),
                     ] {
                         if ui.add_enabled(!fg, Button::new(text).shortcut_text(key)).on_hover_text(tip).clicked() {
                             self.act(Act::Export(k));
@@ -333,7 +333,7 @@ impl App {
                 {
                     self.act(Act::Regenerate);
                 }
-                let text = if self.top.align.is_some() { "Cancel Alignment" } else { "Align to Building Axes…" };
+                let text = if self.top.align.is_some() { "Cancel Alignment" } else { "Align to Building Axes..." };
                 if ui.add_enabled(!fg && clouds, Button::new(text))
                     .on_hover_text("Rotate the project so the building lines up with the axes.\nThe north arrow follows automatically.").clicked()
                 {
@@ -467,7 +467,7 @@ impl App {
                     self.cloud_sel = [i].into();
                 }
                 r.context_menu(|ui| {
-                    if ui.button("Re-link…").clicked() {
+                    if ui.button("Re-link...").clicked() {
                         let v = self.cloud_sel.iter().copied().collect();
                         self.act(Act::Relink(v));
                     }
@@ -693,7 +693,7 @@ impl App {
         });
         if !conflicts.is_empty() {
             ui.colored_label(RED, format!(
-                "⚠ Name already used by {} — only one of them will be rendered and imported. Rename it, or give each its own Building.",
+                "Warning: name already used by {}. Only one of them will be rendered and imported. Rename it, or give each its own Building.",
                 conflicts.join(", ")
             ));
         }
@@ -799,7 +799,7 @@ impl App {
             let (p, st) = (&self.s.state.project, &self.s.state);
             egui::Grid::new("info").num_columns(2).show(ui, |ui| {
                 let toml = self.s.toml_path.as_ref().map(|t| t.display().to_string()).unwrap_or_else(|| "(not saved yet)".into());
-                let out = self.s.output_dir().map(|t| t.display().to_string()).unwrap_or_else(|| "—".into());
+                let out = self.s.output_dir().map(|t| t.display().to_string()).unwrap_or_else(|| "(none)".into());
                 for (a, b) in [
                     ("File name:", if p.name.is_empty() { "(untitled)".into() } else { p.name.clone() }),
                     ("Project file:", toml),
@@ -817,7 +817,7 @@ impl App {
             ui.label("Clouds:");
             ScrollArea::vertical().show(ui, |ui| {
                 for c in &st.clouds {
-                    ui.label(format!("{}  —  {}", c.name, c.path));
+                    ui.label(format!("{}  -  {}", c.name, c.path));
                 }
             });
         });
@@ -833,7 +833,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.label("Free software, licensed under the\nGNU Affero General Public License v3.0 or later.\nBuilt on open-source libraries.");
                 ui.add_space(8.0);
-                if ui.button("Third-party licences…").clicked() {
+                if ui.button("Third-party licences...").clicked() {
                     self.show_licences = true;
                 }
             });
@@ -880,7 +880,7 @@ impl App {
                 }
                 2 => {
                     for (i, label) in ["E (LV95)", "N (LV95)", "Elevation"].iter().enumerate() {
-                        let hint = if i == 0 { "not set — paste \"E N alt\" here" } else { "not set" };
+                        let hint = if i == 0 { "not set, paste \"E N alt\" here" } else { "not set" };
                         let r = row(ui, label, "", |ui| fill(ui, text_field(&mut st.origin[i]).hint_text(hint)));
                         if r.lost_focus() {
                             let mut o = [p.origin_e, p.origin_n, p.origin_elevation];

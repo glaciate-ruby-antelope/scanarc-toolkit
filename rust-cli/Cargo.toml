@@ -1,6 +1,6 @@
 [package]
 name = "c2s"
-version = "0.70.0"
+version = "0.71.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "cloud2section command line and project core"
@@ -23,7 +23,7 @@ roxmltree = "0.21"
 regex = "1"
 png = "0.18"
 # the render engine shared with the Python extension (rust/src/engine.rs)
-c2s_core = { path = "../rust", default-features = false }
+c2s_core = { path = "../rust" }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 
 [profile.release]

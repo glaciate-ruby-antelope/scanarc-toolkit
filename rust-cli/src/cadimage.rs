@@ -403,7 +403,7 @@ pub fn compute_image_tiles(img: &J, warnings: &mut Vec<String>, tile: bool) -> R
             }
             let sname = sidecar.file_name().unwrap().to_string_lossy().into_owned();
             warnings.push(format!(
-                "{}: {w}x{h} exceeds what most CADs/FreeCAD can reliably display — references a downsampled copy {sname} ({nw}x{nh}); the full-resolution PNG is unchanged.",
+                "{}: {w}x{h} exceeds what most CADs/FreeCAD can reliably display; references a downsampled copy {sname} ({nw}x{nh}); the full-resolution PNG is unchanged.",
                 img["label"].as_str().unwrap_or("")
             ));
             let mut t = img.clone();

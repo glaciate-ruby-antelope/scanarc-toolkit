@@ -114,9 +114,9 @@ pub fn last_percent(text: &str) -> Option<u32> {
     }).last()
 }
 
-/// Names from "▸ rendering NAME …" lines.
+/// Names from "rendering NAME ..." lines.
 pub fn rendering_names(text: &str) -> Vec<&str> {
-    text.split("▸ rendering ").skip(1).filter_map(|t| t.split_once(" …").map(|s| s.0)).filter(|s| !s.contains('\n')).collect()
+    text.split("  rendering ").skip(1).filter_map(|t| t.split_once(" ...").map(|s| s.0)).filter(|s| !s.contains('\n')).collect()
 }
 
 #[cfg(test)]
@@ -127,7 +127,7 @@ mod tests {
     fn progress_lines() {
         assert_eq!(last_percent("  N: streaming 10%\n  N: streaming 55%\n"), Some(55));
         assert_eq!(last_percent("nothing: streaming x%"), None);
-        assert_eq!(rendering_names("  ▸ rendering A - A …\n  ▸ rendering EG …"), ["A - A", "EG"]);
+        assert_eq!(rendering_names("  rendering A - A ...\n  rendering EG ..."), ["A - A", "EG"]);
     }
 
     #[test]

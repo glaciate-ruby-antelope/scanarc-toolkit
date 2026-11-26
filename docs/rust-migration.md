@@ -1,8 +1,10 @@
-# Rust migration — plan and status
+# Rust migration: done
 
-**Goal: the whole app in Rust, then drop Python.** Three stages, each leaving a
-working app. Until a part is ported, Python is the reference: Rust must match
-its output, and tests run both.
+**The whole app is Rust; Python was removed in v0.71.0.** The last commit
+with the full Python app is tagged `last-python`; Python names in the notes
+(e.g. `projection._xray_accumulate_numpy`) refer to that code. The `.FCMacro`
+bridge and the `ScanArc*.FCMacro` tools stay Python because they run inside
+FreeCAD.
 
 ## Decisions (don't reopen without the user)
 
@@ -12,46 +14,30 @@ its output, and tests run both.
   macro and `ScanArc*.FCMacro` stay Python because they run inside FreeCAD.
 - **IFC** is written by hand in `rust-cli/src/ifc.rs`. The bar used: same content
   when read back with ifcopenshell, and its validator finds nothing.
-- Python falls back to numpy/Python when Rust isn't built
-  (`CLOUD2SECTION_NO_RUST=1`, `CLOUD2SECTION_NO_RUST_CLI=1`).
 - **How equal is equal** (user): DXF — same content when read back; E57 —
   identical renders; `template_svg` — same parsed SVG; rendered PNGs and tiles —
   same pixels; `.FCMacro` and `sections.json` — identical bytes.
 - AGPL-3.0-or-later; open-source crates only. Parallel worker processes are
   deliberately not ported (every Rust job uses all cores).
 
-## Status
+## What keeps the Python proof
 
-**Stage 1 — Rust engine inside the Python app: done and shipped (v0.68.0).**
-X-ray, plan regions, streaming, surface rasterize, depth accumulation, dilation,
-preview. The arithmetic is in `rust/src/engine.rs`; `lib.rs` is the Python layer.
-Optional leftovers:
-- [ ] `_project_filter` (low priority: little time left there, risk to identity)
-- [ ] Section cut overlay in the Python-side core
-- [ ] Re-measure the memory budgets (`cli._job_render_gb`, `_RAM_BYTES_PER_PT_*`,
-      streaming threshold) on a real 200M+ point project
+Python confirmed every one of these while it still existed; they now run
+without it (`cargo test --release` in each crate, also the Flatpak gate):
+- `rust-cli/tests/golden.rs`: 903 recorded `c2s` commands (renders, E57,
+  layout, macro, DXF, IFC, project loading, the GUI core with 300 random edit
+  sequences). Re-record with `C2S_BLESS=1` only for a deliberate, reviewed
+  change, then check `git diff` shows only that change.
+- `rust/tests/engine.rs`: the engine's edge cases (NaN, signed zero, ties,
+  huge values, chunking), inputs from a fixed recipe, results by sha256.
+- `rust-gui/tests/window.rs`: the real window, headless.
 
-**Stage 2 — CLI `c2s`: done. Shipped without IFC in v0.69.0.** Done: cloud readers,
-project, layout, tiles/`_cadview`, macro, `run` (in memory and streaming,
-georeference, `--only`), `init`, `probe`, `info`, `export macro|dxf|ifc|images`.
-- [x] IFC4 export
+## Open
+
+- [ ] Every rule in docs/gui-behavior.md re-checked against the Rust app
 - [ ] AppImage / .deb / .rpm
 - [ ] Open a Rust-made DXF in QCAD/LibreCAD by hand
-
-**Stage 3 — GUI in egui: written, waiting for the user's try-out (branch
-`rust-only`).** The UI-free core (`rust-cli/src/{state,session,preview}.rs`) is
-proven against the Python GUI by `tests/test_rust_gui_core.py` (TOML, 300 random
-edit sequences, preview pixels). `rust-gui/tests/window.rs` drives the real window
-headless: drawing, dragging, undo, zoom, queue, all exports, save prompts.
-- [x] First try by the user: scroll, pinch, drag, dark mode, macro/DXF/IFC work
-- [x] Second try: facades, sections, plans, regions, align, macro import; look is good
-- [ ] File drop and the Open/Save dialogs
-- [x] E57 decode: 245M points render in 19 s (Python 22 s): hardware checksums,
-  and the next chunk is decoded while the current one is drawn
-- [ ] Every rule in docs/gui-behavior.md re-checked
-- [x] Licence list and update tools cover `rust-gui/`
-- [x] Shipped in the Flatpak (v0.70.0); Python window kept as `cloud2section-ui-python`
-- [ ] Check in the Flatpak that the symbols ▸ ✓ ✗ ⚠ show
+- [ ] Re-measure the memory budgets on a real 200M+ point project
 
 Deliberate differences from the Python GUI:
 - Editing one field no longer rounds the others (Python rounded the picks to cm).
@@ -73,6 +59,8 @@ Deliberate differences from the Python GUI:
 - Showing a number never changes it (`number()` in `ui.rs`; a test checks it: the
   first version clamped coordinates to ±99999 and saved that).
 - The align handle sits in the middle of the image when the zero lies outside it.
+- All output is plain text, no symbols (user): "rendering NAME ...", "Done: ...",
+  "Failed: ...". The window finds what is rendering by that line (`proc.rs`).
 - egui's `default_fonts` stays off: its Ubuntu font's licence is disputed as free.
   Hack (`rust-gui/assets/`) is the fixed-width font and the last resort.
 - winit 0.30 has no pinch and no file drop on Wayland: `wayland.rs` adds both.
@@ -80,14 +68,6 @@ Deliberate differences from the Python GUI:
   double-click maximises); without it winit draws a bare frame. It gets the app's
   light/dark via `ViewportCommand::SetTheme`. KDE and X11 draw their own title bar (winit asks the
   desktop first); this one is only used where the desktop refuses (GNOME).
-
-**Then: remove Python** (package, venv, Python in the Flatpak, oracle tests).
-Before that, freeze what the tests compare against, or the safety net goes with it:
-- [x] `c2s`: 903 recorded commands, replayed without Python by
-  `rust-cli/tests/golden.rs` (recorded while Python confirmed each; bless with
-  `C2S_BLESS=1` only for a deliberate change)
-- [ ] `tests/test_rust_core.py` (engine functions called directly)
-- [ ] What only the Python tests check (GUI rules, ScanArc macros, licences, ...)
 
 ## What we learned (needed for any further port)
 
@@ -117,11 +97,11 @@ Before that, freeze what the tests compare against, or the safety net goes with 
 - Streaming: elements over the same clouds share the file reads
   (`render::run_stream_jobs`), faster than Python; only the order of progress
   lines differs. Test hooks: `C2S_AVAILABLE_RAM_GB`, `C2S_STREAM_CHUNK_PTS`.
-- `c2s` finds resources via `C2S_RESOURCES` or the `cloud2section/resources`
-  folder above the binary. Regenerate the DXF skeleton with
-  `tools/gen_dxf_template.py`.
-- Don't load the 1 GB House LAZ in `bench_rust.py`: it loads the whole file and
-  probably crashed a session on the 32 GB laptop.
+- `c2s` finds resources via `C2S_RESOURCES`, else `share/cloud2section/resources`
+  or `resources/` above the binary. The DXF skeleton
+  (`resources/dxf_template_r2010.dxf`) was made with ezdxf; edit it by hand now.
+- The Python GUI (Qt) and its tests are gone; the GUI rules they checked live
+  in docs/gui-behavior.md (still to re-check against the Rust app).
 
 Speed-up measured on synthetic clouds: 40M-point surface facade 15.8 s → 2.35 s;
 60M-point X-ray accumulation 78.9 s → 0.31 s.
@@ -130,6 +110,5 @@ Speed-up measured on synthetic clouds: 40M-point surface facade 15.8 s → 2.35 
 
 Toolchain (once, run by the user):
 `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal`
-Build commands: CLAUDE.md, Environment. Always `--release` (debug is ~20×
-slower). Check the core is active:
-`.venv/bin/python -c "from cloud2section import projection; print(projection._rust)"`
+Build commands: CLAUDE.md, Environment. Always `--release` (debug is ~20x
+slower).
