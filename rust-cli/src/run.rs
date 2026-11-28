@@ -409,6 +409,25 @@ fn plan_regions(plan: &PlanDef) -> Result<Vec<Region>, String> {
         .collect()
 }
 
+/// Thickness of a plan's cut marks in pixels (`cut_point_size`, default 1).
+fn plan_cut_px(plan: &PlanDef) -> Result<usize, String> {
+    match &plan.cut_point_size {
+        Some(v) => Ok(py_int(v)?.max(0) as usize),
+        None => Ok(1),
+    }
+}
+
+/// A plan's cut, if it has one: its own height plus, when the regions are
+/// used (xray), each region's. Same band as sections: 5 cm either side.
+fn plan_cut_spec(plan: &PlanDef, use_regions: bool) -> Result<Option<render::CutSpec>, String> {
+    if plan_cut_px(plan)? == 0 {
+        return Ok(None);
+    }
+    let regions = if use_regions { plan_regions(plan)?.into_iter().zip(plan.regions.iter().map(|r| r.cut_z)).collect() } else { vec![] };
+    let pc = render::PlanCut { z: plan.cut_z, regions };
+    Ok((!pc.is_empty()).then_some(render::CutSpec { half: 0.05, plan: Some(pc) }))
+}
+
 const PLAN_AXES: ([f64; 3], [f64; 3], [f64; 3], [f64; 3]) = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
 
 /// The job's plane: (origin, u, v, n, w_min, w_max).
@@ -449,7 +468,8 @@ fn render_resident(job: &Job, res: &Resident, proj: &Project) -> Result<(crate::
     }
     let plan = job.plan.as_ref().unwrap();
     let regions = plan_regions(plan)?;
-    let Render { img, grid } = if mode == "surface" {
+    let cut = plan_cut_spec(plan, mode != "surface")?;
+    let Render { mut img, grid } = if mode == "surface" {
         if !plan.regions.is_empty() {
             eprintln!("    [WARNING] {}: regions are only supported for xray plans, ignored for this surface-mode render", plan.name);
         }
@@ -459,6 +479,9 @@ fn render_resident(job: &Job, res: &Resident, proj: &Project) -> Result<(crate::
     } else {
         render::generate_xray(&pts, &o, &u, &v, &n, requested, pl.w_min, pl.w_max, job.layers, pad, 0.001, None, tr, dk, 0)?
     };
+    if let Some(cs) = &cut {
+        render::overlay_plan_cut(&mut img, &pts, cs, &grid, plan_cut_px(plan)?, dk);
+    }
     Ok((img, grid, mode))
 }
 
@@ -471,7 +494,7 @@ fn prepare_stream(job: &Job, cds: &[CloudDef], proj: &Project) -> Result<(render
     let pl = job_plane(job)?;
     let has_rgb = || cds.iter().any(|cd| e57_has_rgb(&cd.path));
     let cut_hw = match &job.vertical {
-        Some((_, _, _, cut)) => cut.filter(|c| *c > 0).map(|_| 0.05),
+        Some((_, _, _, cut)) => cut.filter(|c| *c > 0).map(|_| render::CutSpec { half: 0.05, plan: None }),
         None => None,
     };
     if job.vertical.is_some() {
@@ -489,6 +512,10 @@ fn prepare_stream(job: &Job, cds: &[CloudDef], proj: &Project) -> Result<(render
             mode = "xray".into();
         }
     }
+    let cut_hw = match &job.plan {
+        Some(plan) => plan_cut_spec(plan, mode != "surface")?,
+        None => cut_hw,
+    };
     let sj = if mode == "surface" {
         let local: Vec<(u16, usize)> = if ps == 1 {
             job.cloud_point_sizes.iter().flatten().filter_map(|(nm, v)| cds.iter().position(|c| &c.name == nm).map(|i| (i as u16, *v as usize))).collect()
@@ -564,6 +591,10 @@ fn emit(job: &Job, img: &crate::cadimage::Img, grid: &render::Grid, mode: &str, 
     m.insert("render_mode".into(), json!(mode));
     m.insert("z_bottom".into(), f(plan.z_bottom));
     m.insert("z_top".into(), f(plan.z_top));
+    // only with a cut line, so older sections.json files stay as they were
+    if let Some(z) = plan.cut_z.filter(|_| plan_cut_px(plan).is_ok_and(|px| px > 0)) {
+        m.insert("cut_z".into(), f(z));
+    }
     m.insert("u_min_m".into(), f(grid.u_min));
     m.insert("u_max_m".into(), f(grid.u_max));
     m.insert("v_min_m".into(), f(grid.v_min));
@@ -608,6 +639,9 @@ fn render_stream_group(jobs: &[&Job], cds: &[CloudDef], proj: &Project, transfor
                 if *cps > 0 {
                     render::paint_cut_pixels(&mut img, hit, *cps, dk);
                 }
+            }
+            if let (Some(hit), Some(plan)) = (r.cut.as_ref(), j.plan.as_ref()) {
+                render::paint_cut_pixels(&mut img, hit, plan_cut_px(plan)?, dk);
             }
             emit(j, &img, &r.render.grid, &mode, proj)
         })

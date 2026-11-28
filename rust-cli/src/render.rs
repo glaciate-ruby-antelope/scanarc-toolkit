@@ -785,15 +785,73 @@ fn grid_from_hist(p: &Pass1, cell: f64, clip: f64, padding: f64) -> Result<Grid,
     finalize_grid_bounds(u0, u1, v0, v1, cell, padding)
 }
 
+/// Where a cut is taken: within `half` of the plane (sections, `plan` =
+/// None), or of a plan's cut height at that point.
+#[derive(Clone, Debug)]
+pub struct CutSpec {
+    pub half: f64,
+    pub plan: Option<PlanCut>,
+}
+
+/// A plan's cut heights: its own, and each region's (None = the plan's, if
+/// it lies within the region's Z range). The last region containing a
+/// point wins, like the slab itself.
+#[derive(Clone, Debug, Default)]
+pub struct PlanCut {
+    pub z: Option<f64>,
+    pub regions: Vec<(Region, Option<f64>)>,
+}
+
+impl PlanCut {
+    pub fn height_at(&self, u: f64, v: f64) -> Option<f64> {
+        let mut h = self.z;
+        for (r, z) in &self.regions {
+            if in_region(u, v, r) {
+                h = z.or(self.z.filter(|pz| r.5 <= *pz && *pz <= r.6));
+            }
+        }
+        h
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.z.is_none() && self.regions.iter().all(|r| r.1.is_none())
+    }
+}
+
+impl CutSpec {
+    /// Is the point (plane coordinates) in the cut band?
+    pub fn hits(&self, u: f64, v: f64, w: f64) -> bool {
+        let c = match &self.plan {
+            None => 0.0,
+            Some(p) => match p.height_at(u, v) {
+                Some(z) => z,
+                None => return false,
+            },
+        };
+        let d = w - c;
+        d >= -self.half && d <= self.half
+    }
+}
+
 /// Mark this unit's cut-band pixels (`_accumulate_cut_pixels`, float64).
-fn mark_cut(hit: &mut [bool], u: &[f64], v: &[f64], w: &[f64], half: f64, g: &Grid) {
+pub fn mark_cut(hit: &mut [bool], u: &[f64], v: &[f64], w: &[f64], cut: &CutSpec, g: &Grid) {
     for k in 0..u.len() {
-        if w[k] >= -half && w[k] <= half {
+        if cut.hits(u[k], v[k], w[k]) {
             let c = np_f64_to_i32((u[k] - g.u_min) / g.cell).clamp(0, g.n_cols as i32 - 1) as usize;
             let r = np_f64_to_i32((v[k] - g.v_min) / g.cell).clamp(0, g.n_rows as i32 - 1) as usize;
             hit[(g.n_rows - 1 - r) * g.n_cols + c] = true;
         }
     }
+}
+
+/// A plan's cut on an in-memory render: the same per-point rule as the
+/// streaming path, so both give the same pixels.
+pub fn overlay_plan_cut(img: &mut Img, points: &[f64], cut: &CutSpec, g: &Grid, point_size: usize, dark: bool) {
+    let mut hit = vec![false; g.n_cols * g.n_rows];
+    for p in points.chunks_exact(3) {
+        mark_cut(&mut hit, &p[0..1], &p[1..2], &p[2..3], cut, g);
+    }
+    paint_cut_pixels(img, &hit, point_size, dark);
 }
 
 pub struct StreamRender {
@@ -823,7 +881,7 @@ pub enum StreamJob {
         n_layers: usize,
         padding: f64,
         regions: Option<Vec<Region>>,
-        cut_half_width: Option<f64>,
+        cut_spec: Option<CutSpec>,
         transparent: bool,
         dark: bool,
         p1: Pass1,
@@ -838,7 +896,7 @@ pub enum StreamJob {
         padding: f64,
         auto_cell: bool,
         overrides: Vec<(u16, usize)>,
-        cut_half_width: Option<f64>,
+        cut_spec: Option<CutSpec>,
         transparent: bool,
         dark: bool,
         p1: Pass1,
@@ -853,14 +911,14 @@ pub enum StreamJob {
 
 impl StreamJob {
     #[allow(clippy::too_many_arguments)]
-    pub fn xray(pl: Plane, cell: f64, n_layers: usize, padding: f64, regions: Option<Vec<Region>>, cut_half_width: Option<f64>, transparent: bool, dark: bool) -> Self {
+    pub fn xray(pl: Plane, cell: f64, n_layers: usize, padding: f64, regions: Option<Vec<Region>>, cut_spec: Option<CutSpec>, transparent: bool, dark: bool) -> Self {
         let regions = regions.filter(|r| !r.is_empty());
-        StreamJob::Xray { pl, cell, n_layers, padding, regions, cut_half_width, transparent, dark, p1: Pass1::new(), g: None, acc: None, cut: None }
+        StreamJob::Xray { pl, cell, n_layers, padding, regions, cut_spec, transparent, dark, p1: Pass1::new(), g: None, acc: None, cut: None }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn surface(pl: Plane, cell: f64, point_size: usize, padding: f64, auto_cell: bool, overrides: Vec<(u16, usize)>, cut_half_width: Option<f64>, transparent: bool, dark: bool) -> Self {
-        StreamJob::Surface { pl, cell, point_size, padding, auto_cell, overrides, cut_half_width, transparent, dark, p1: Pass1::new(), g: None, pd: vec![], pc: vec![], cur: None, seen: vec![], cut: None }
+    pub fn surface(pl: Plane, cell: f64, point_size: usize, padding: f64, auto_cell: bool, overrides: Vec<(u16, usize)>, cut_spec: Option<CutSpec>, transparent: bool, dark: bool) -> Self {
+        StreamJob::Surface { pl, cell, point_size, padding, auto_cell, overrides, cut_spec, transparent, dark, p1: Pass1::new(), g: None, pd: vec![], pc: vec![], cur: None, seen: vec![], cut: None }
     }
 
     fn plane(&self) -> &Plane {
@@ -895,17 +953,17 @@ impl StreamJob {
     /// Grid from pass 1 (+ surface auto cell); allocates pass-2 state.
     pub fn begin_pass2(&mut self) -> Result<(), String> {
         match self {
-            StreamJob::Xray { pl, cell, n_layers, padding, cut_half_width, p1, g, acc, cut, .. } => {
+            StreamJob::Xray { pl, cell, n_layers, padding, cut_spec, p1, g, acc, cut, .. } => {
                 if p1.total == 0 {
                     return Err(Self::no_points(pl));
                 }
                 let gg = grid_from_hist(p1, *cell, 0.001, *padding)?;
                 *p1 = Pass1::new();
                 *acc = Some(engine::Xray::new(gg.n_cols, gg.n_rows, *n_layers, 0).map_err(|e| e.to_string())?);
-                *cut = cut_half_width.map(|_| vec![false; gg.n_cols * gg.n_rows]);
+                *cut = cut_spec.as_ref().map(|_| vec![false; gg.n_cols * gg.n_rows]);
                 *g = Some(gg);
             }
-            StreamJob::Surface { pl, cell, padding, auto_cell, cut_half_width, p1, g, pd, pc, cut, .. } => {
+            StreamJob::Surface { pl, cell, padding, auto_cell, cut_spec, p1, g, pd, pc, cut, .. } => {
                 if p1.total == 0 {
                     return Err(Self::no_points(pl));
                 }
@@ -921,7 +979,7 @@ impl StreamJob {
                 let n_pix = gg.n_rows * gg.n_cols;
                 *pd = vec![f32::NEG_INFINITY; n_pix];
                 *pc = vec![0u8; n_pix * 3];
-                *cut = cut_half_width.map(|_| vec![false; n_pix]);
+                *cut = cut_spec.as_ref().map(|_| vec![false; n_pix]);
                 *g = Some(gg);
             }
         }
@@ -963,7 +1021,7 @@ impl StreamJob {
 
     pub fn pass2_unit(&mut self, cid: usize, pts: &[f64], rgb: Option<&[u8]>) -> Result<(), String> {
         match self {
-            StreamJob::Xray { pl, regions, cut_half_width, g, acc, cut, .. } => {
+            StreamJob::Xray { pl, regions, cut_spec, g, acc, cut, .. } => {
                 let g = g.as_ref().unwrap();
                 let (u, v, w) = project_unit(pts, &pl.o, &pl.u, &pl.v, &pl.n);
                 let use_regions = regions.is_some();
@@ -980,8 +1038,8 @@ impl StreamJob {
                         }
                     }
                 }
-                if let (Some(hit), Some(hw)) = (cut.as_mut(), *cut_half_width) {
-                    mark_cut(hit, &u, &v, &w, hw, g);
+                if let (Some(hit), Some(cs)) = (cut.as_mut(), cut_spec.as_ref()) {
+                    mark_cut(hit, &u, &v, &w, cs, g);
                 }
                 let acc = acc.as_ref().unwrap();
                 let depth_range = pl.w_max - pl.w_min;
@@ -992,7 +1050,7 @@ impl StreamJob {
                         .map_err(|e| e.to_string())
                 }
             }
-            StreamJob::Surface { pl, point_size, overrides, cut_half_width, g, pd, pc, cur, seen, cut, .. } => {
+            StreamJob::Surface { pl, point_size, overrides, cut_spec, g, pd, pc, cur, seen, cut, .. } => {
                 let g = g.as_ref().unwrap();
                 let grouped = *point_size == 1 && !overrides.is_empty();
                 let gid = if grouped { cid } else { 0 };
@@ -1005,8 +1063,8 @@ impl StreamJob {
                     *cur = Some((gid, engine::Depth::new(g.n_cols, g.n_rows, 0).map_err(|e| e.to_string())?));
                 }
                 let (u, v, w) = project_unit(pts, &pl.o, &pl.u, &pl.v, &pl.n);
-                if let (Some(hit), Some(hw)) = (cut.as_mut(), *cut_half_width) {
-                    mark_cut(hit, &u, &v, &w, hw, g);
+                if let (Some(hit), Some(cs)) = (cut.as_mut(), cut_spec.as_ref()) {
+                    mark_cut(hit, &u, &v, &w, cs, g);
                 }
                 let (mut us, mut vs, mut ws, mut cs) = (vec![], vec![], vec![], rgb.map(|_| Vec::new()));
                 for k in 0..u.len() {
@@ -1125,4 +1183,75 @@ pub fn run_stream_jobs(feed: &dyn Feed, jobs: Vec<StreamJob>, budget: u64, progr
     }
     progress(total, total);
     out.into_iter().map(|o| o.unwrap_or_else(|| Err("not rendered".into()))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Mem(Vec<Vec<f64>>);
+    impl Feed for Mem {
+        fn n_units(&self) -> usize {
+            self.0.len()
+        }
+        fn pass(&self, _colors: bool, f: &mut dyn FnMut(usize, usize, &[f64], Option<&[u8]>) -> Result<(), String>) -> Result<(), String> {
+            self.0.iter().enumerate().try_for_each(|(i, u)| f(i, 0, u, None))
+        }
+    }
+
+    /// A 4 x 4 m grid of points every 2 cm in Z from 0 to 3 m, denser
+    /// towards +X so not every pixel is full ink.
+    fn cloud() -> Vec<f64> {
+        let mut p = Vec::new();
+        for i in 0..40 {
+            for j in 0..40 {
+                let step = 1 + (40 - i) / 4;
+                for k in (0..150).step_by(step) {
+                    p.extend([i as f64 * 0.1, j as f64 * 0.1, k as f64 * 0.02]);
+                }
+            }
+        }
+        p
+    }
+
+    #[test]
+    fn plan_cut_heights_follow_regions() {
+        let r: Region = (1.0, 1.0, 2.0, 2.0, 0.0, 0.0, 3.0);
+        let pc = PlanCut { z: Some(1.0), regions: vec![(r, Some(2.0)), ((5.0, 5.0, 6.0, 6.0, 0.0, 0.0, 3.0), None)] };
+        assert_eq!(pc.height_at(0.5, 0.5), Some(1.0));
+        assert_eq!(pc.height_at(1.5, 1.5), Some(2.0));
+        assert_eq!(pc.height_at(5.5, 5.5), Some(1.0), "a region without its own cut uses the plan's");
+        let high = PlanCut { z: Some(1.0), regions: vec![((1.0, 1.0, 2.0, 2.0, 0.0, 2.5, 5.5), None)] };
+        assert_eq!(high.height_at(1.5, 1.5), None, "a split-level region never inherits a cut below its floor");
+        let only_region = PlanCut { z: None, regions: vec![(r, Some(2.0))] };
+        assert_eq!(only_region.height_at(0.5, 0.5), None);
+        let cs = CutSpec { half: 0.05, plan: Some(pc) };
+        assert!(cs.hits(0.5, 0.5, 1.04) && !cs.hits(0.5, 0.5, 1.06) && cs.hits(1.5, 1.5, 1.96));
+    }
+
+    #[test]
+    fn streaming_and_in_memory_plans_cut_the_same_pixels() {
+        let pts = cloud();
+        let regions: Vec<Region> = vec![(1.0, 1.0, 2.5, 3.0, 15.0, 0.5, 2.5)];
+        let cut = CutSpec { half: 0.05, plan: Some(PlanCut { z: Some(1.2), regions: vec![(regions[0], Some(2.0))] }) };
+        let mem = generate_xray_plan_regions(&pts, 0.0, 3.0, &regions, 0.05, 16, 0.0, 0.001, false, false, 1).unwrap();
+        let mut img = mem.img.clone();
+        overlay_plan_cut(&mut img, &pts, &cut, &mem.grid, 1, false);
+        assert_ne!(img.data, mem.img.data, "the cut must show");
+
+        let pl = Plane { o: [0.0; 3], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0], n: [0.0, 0.0, 1.0], w_min: 0.0, w_max: 3.0 };
+        let units: Vec<Vec<f64>> = pts.chunks(3 * 7919).map(|c| c.to_vec()).collect();
+        let job = StreamJob::xray(pl, 0.05, 16, 0.0, Some(regions), Some(cut.clone()), false, false);
+        let r = run_stream_jobs(&Mem(units), vec![job], u64::MAX, &mut |_, _| {}).pop().unwrap().unwrap();
+        // the streaming grid comes from histograms, so its frame can differ
+        // slightly: compare the marks on the same frame
+        let g = r.render.grid;
+        let blank = || Img { w: g.n_cols, h: g.n_rows, mode: "L", data: vec![255; g.n_cols * g.n_rows] };
+        let (mut a, mut b) = (blank(), blank());
+        paint_cut_pixels(&mut a, r.cut.as_ref().unwrap(), 1, false);
+        overlay_plan_cut(&mut b, &pts, &cut, &g, 1, false);
+        let marks = a.data.iter().filter(|v| **v == 0).count();
+        assert!(marks > 100, "{marks}");
+        assert_eq!(a.data, b.data);
+    }
 }

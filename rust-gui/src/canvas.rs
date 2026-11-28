@@ -45,6 +45,8 @@ pub enum Ev {
     PlanZ { index: usize, z_bottom: f64, z_top: f64 },
     Region { plan: usize, index: usize, p1: P, p2: P, angle: f64 },
     RegionZ { plan: usize, index: usize, z_bottom: f64, z_top: f64 },
+    PlanCut { index: usize, z: f64 },
+    RegionCut { plan: usize, index: usize, z: f64 },
     Reverse(Kind, usize),
     Drawn { what: Draw, p1: P, p2: P },
     DrawnPlan { z_bottom: f64, z_top: f64 },
@@ -62,6 +64,8 @@ enum Part {
     Bottom,
     Rotate,
     Align,
+    /// a plan's or region's cut line (side view)
+    Cut,
 }
 
 struct Drag {
@@ -305,6 +309,24 @@ impl Canvas {
         Some([x0.min(x1), ya.min(yb), x0.max(x1), ya.max(yb)])
     }
 
+    /// Side view: the selected plan's or region's cut line, (x0, x1, y) in
+    /// scene pixels. A region without its own cut shows the plan's.
+    fn cut_line(&self, sc: &Scene, key: Key, xf: &Xf) -> Option<(f64, f64, f64)> {
+        if self.view != View::Side {
+            return None;
+        }
+        let z = match key {
+            Key::Item(Kind::Plan, i) => sc.state.plans.get(i)?.cut_z?,
+            Key::Region(p, r) => {
+                let (pl, reg) = (sc.state.plans.get(p)?, sc.state.plans.get(p)?.regions.get(r)?);
+                reg.cut_z.or(pl.cut_z.filter(|z| (reg.z_bottom..=reg.z_top).contains(z)))?
+            }
+            _ => return None,
+        };
+        let b = self.band(sc, key, xf)?;
+        Some((b[0], b[2], xf.to_scene([0.0, z])[1]))
+    }
+
     fn body_hit(&self, sc: &Scene, key: Key, xf: &Xf, rect: Rect, at: Pos2) -> bool {
         let to = |p: P| {
             let s = self.screen(rect, xf.to_scene(p));
@@ -355,6 +377,12 @@ impl Canvas {
                     return Some((s, Some(part)));
                 }
             }
+            if let Some((x0, x1, y)) = self.cut_line(sc, s, xf) {
+                let (a, b) = (self.screen(rect, [x0, y]), self.screen(rect, [x1, y]));
+                if (at.y - a.y).abs() <= GRAB * 0.7 && at.x >= a.x.min(b.x) - GRAB && at.x <= a.x.max(b.x) + GRAB {
+                    return Some((s, Some(Part::Cut)));
+                }
+            }
         }
         for key in self.keys(sc).into_iter().rev() {
             if let (View::Top, Key::Item(k, i)) = (self.view, key) {
@@ -373,7 +401,10 @@ impl Canvas {
     fn begin_drag(&mut self, sc: &Scene, rect: Rect, at: Pos2, key: Key, part: Part) {
         let Some(xf) = self.xf else { return };
         let s = self.scene(rect, at);
-        let handle = self.handles(sc, key, &xf).into_iter().find(|h| h.0 == part).map(|h| h.1).unwrap_or(s);
+        let handle = match (part, self.cut_line(sc, key, &xf)) {
+            (Part::Cut, Some((_, _, y))) => [s[0], y],
+            _ => self.handles(sc, key, &xf).into_iter().find(|h| h.0 == part).map(|h| h.1).unwrap_or(s),
+        };
         let (start, rect0) = match key {
             Key::Item(k, i) => ((sc.state.items(k)[i].p1, sc.state.items(k)[i].p2), ([0.0; 2], 0.0, 0.0)),
             Key::Region(p, r) => {
@@ -398,6 +429,7 @@ impl Canvas {
                 let (zb, zt) = match d.part {
                     Part::Top => (e.z_bottom, w[1].max(e.z_bottom + 0.01)),
                     Part::Bottom => (w[1].min(e.z_top - 0.01), e.z_top),
+                    Part::Cut => return Some(Ev::PlanCut { index, z: w[1].max(e.z_bottom).min(e.z_top) }),
                     _ => return None,
                 };
                 Some(Ev::PlanZ { index, z_bottom: zb, z_top: zt })
@@ -425,6 +457,7 @@ impl Canvas {
                     let (zb, zt) = match d.part {
                         Part::Top => (r.z_bottom, w[1].max(r.z_bottom + 0.01)),
                         Part::Bottom => (w[1].min(r.z_top - 0.01), r.z_top),
+                        Part::Cut => return Some(Ev::RegionCut { plan, index, z: w[1].max(r.z_bottom).min(r.z_top) }),
                         _ => return None,
                     };
                     return Some(Ev::RegionZ { plan, index, z_bottom: zb, z_top: zt });
@@ -615,6 +648,7 @@ impl Canvas {
             match self.hit(sc, rect, at) {
                 Some((_, None)) | Some((_, Some(Part::Rotate))) => CursorIcon::PointingHand,
                 Some((_, Some(Part::Body))) | None => CursorIcon::Default,
+                Some((_, Some(Part::Cut))) => CursorIcon::ResizeVertical,
                 Some(_) => CursorIcon::AllScroll,
             }
         };
@@ -702,7 +736,12 @@ impl Canvas {
                     }
                     Key::Item(k, i) => &sc.state.items(k)[i].name,
                 };
-                label(pos2(r.left().max(rect.left()) + 8.0, r.center().y - 8.0), name);
+                // near the top, clear of the cut line, which starts halfway
+                let y = if r.height() > 60.0 { r.top() + 8.0 } else { r.center().y - 8.0 };
+                label(pos2(r.left().max(rect.left()) + 8.0, y), name);
+                if sel {
+                    self.paint_cut(painter, rect, sc, xf, key);
+                }
             }
         }
         if sel {
@@ -717,6 +756,30 @@ impl Canvas {
                 }
             }
         }
+    }
+
+    /// The cut line: ink colour like the cut marks it makes, with a grip
+    /// at the right end and its height.
+    fn paint_cut(&self, painter: &Painter, rect: Rect, sc: &Scene, xf: &Xf, key: Key) {
+        let Some((x0, x1, y)) = self.cut_line(sc, key, xf) else { return };
+        let (a, b) = (self.screen(rect, [x0, y]), self.screen(rect, [x1, y]));
+        let (l, r) = (a.x.min(b.x).max(rect.left()), a.x.max(b.x).min(rect.right()));
+        if l >= r {
+            return;
+        }
+        let ink = if sc.dark { Color32::WHITE } else { Color32::BLACK };
+        let hover = painter.ctx().input(|i| i.pointer.latest_pos()).is_some_and(|p| (p.y - a.y).abs() <= GRAB * 0.7 && p.x >= l && p.x <= r);
+        let shadow = if sc.dark { rgba(0, 0, 0, 160) } else { rgba(255, 255, 255, 180) };
+        painter.hline(l..=r, a.y, Stroke::new(if hover { 5.0 } else { 4.0 }, shadow));
+        painter.hline(l..=r, a.y, Stroke::new(if hover { 2.5 } else { 1.8 }, ink));
+        let grip = Rect::from_center_size(pos2(r - 22.0, a.y), vec2(26.0, 10.0));
+        painter.rect(grip, 0.0, ink, Stroke::new(1.0, shadow), egui::StrokeKind::Middle);
+        for dx in [-5.0, 0.0, 5.0] {
+            painter.vline(grip.center().x + dx, grip.y_range().shrink(2.0), Stroke::new(1.0, shadow));
+        }
+        let z = xf.to_world([0.0, y])[1];
+        let font = FontId::new(13.0, egui::FontFamily::Name("bold".into()));
+        painter.text(pos2(r - 40.0, a.y - 3.0), Align2::RIGHT_BOTTOM, format!("cut {z:.2} m"), font, ink);
     }
 
     fn paint_drawing(&self, painter: &Painter, rect: Rect, what: Draw, a: P, b: P, shift: bool) {

@@ -135,11 +135,14 @@ name     = "roof"
 z_bottom = 3.00
 z_top    = 6.00
 render_mode = "surface"
+# cut_z = 4.00              # cut line height (bold marks); absent = no cut line
+# cut_point_size = 1        # px, 0 hides it; the GUI starts new plans halfway
 
 # [[plans.regions]]         # rectangle with its own Z range; xray only
 # name = "wing_a" ; points = [[1.0, 2.0], [5.0, 8.0]]   # opposite corners
 # z_bottom = 0.00 ; z_top = 3.50
 # angle_deg = 0.0           # degrees CCW from +X about its own centre
+# cut_z = 1.20              # this rectangle's cut line; absent = the plan's
 ```
 
 - `render_mode`: the project default is `xray`; the GUI writes `surface`
@@ -202,7 +205,7 @@ and credited. Explain in plain language.
   entry in `gen_licenses.py`'s `EMBEDDED`.
 - **Licence** is AGPL-3.0-or-later: never relicense to something permissive.
 - **Version**: `rust-gui/Cargo.toml` and `rust-cli/Cargo.toml`, currently
-  **0.71.2**, always equal (then build once without `--locked`).
+  **0.72.0**, always equal (then build once without `--locked`).
 
 ## Roadmap (decided, not built)
 

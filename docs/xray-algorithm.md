@@ -160,6 +160,16 @@ convention has regressed more than once.
 Three effective modes: xray (greyscale, full depth), surface RGB, xray+cut
 overlay (sections: xray base + black thick points at the cut plane).
 
+**Plan cut** (`cut_z`, `cut_point_size`): same marks and 5 cm band as a
+section, at height `cut_z`. Opt-in: no `cut_z` means no cut, so old
+projects and the recorded cases render as before. A region's `cut_z`
+applies inside its rectangle (absent = the plan's, only if within the
+region's Z range: a split level never cuts the floor below; last region wins, like
+the slab); regions count only in xray, as for the slab. One per-point rule
+(`CutSpec::hits`) serves both the in-memory and the streaming render.
+sections.json gets `"cut_z"` only when a cut is drawn; the GUI's staleness
+check compares it.
+
 **Point size: 2px default, manual per-cloud override only — no automatic
 per-cloud sizing.** `point_size` (project/section/plan scalar) defaults to
 `1`, a sentinel for `_DEFAULT_SURFACE_POINT_SIZE = 2`, unless a cloud has a

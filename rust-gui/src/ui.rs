@@ -60,6 +60,13 @@ impl eframe::App for App {
             ui.add_enabled_ui(!locked, |ui| self.side_panel(ui));
         });
         self.cfg.side_width = side.response.rect.width();
+        if self.cfg.inspector {
+            let pad = Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(4, 6));
+            let r = Panel::right("inspector").frame(pad).resizable(true).default_size(self.cfg.inspector_width).min_size(280.0).show(ui, |ui| {
+                ui.add_enabled_ui(!locked, |ui| self.inspector(ui));
+            });
+            self.cfg.inspector_width = r.response.rect.width();
+        }
         egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.canvases(ui, locked));
         self.windows(&ctx);
         self.modal(&ctx);
@@ -194,7 +201,51 @@ fn optional(ui: &mut Ui, v: &mut Option<f64>, default: f64, suffix: &str, decima
     }
 }
 
+/// A foldable group of fields; true when its header was clicked.
+fn group(ui: &mut Ui, name: &str, open: bool, add: impl FnOnce(&mut Ui)) -> bool {
+    let head = RichText::new(name).strong();
+    let r = egui::CollapsingHeader::new(head).id_salt(("group", name)).open(Some(open)).show(ui, |ui| {
+        add(ui);
+        ui.add_space(4.0);
+    });
+    r.header_response.clicked()
+}
+
+/// Cut height of a plan: a number with "x" to remove it, or a button to add it.
+fn cut_height(ui: &mut Ui, z: &mut Option<f64>, add: impl FnOnce(&mut Option<f64>), tip: &str) {
+    match *z {
+        None => {
+            if fill(ui, Button::new("Add cut line")).on_hover_text(tip).clicked() {
+                add(z);
+            }
+        }
+        Some(mut v) => {
+            let w = ui.available_width() - 44.0;
+            ui.add_sized([w, ROW], number(&mut v, " m", 2)).on_hover_text(tip);
+            *z = Some(v);
+            if ui.add_sized([36.0, ROW], Button::new("x")).on_hover_text("Remove the cut line").clicked() {
+                *z = None;
+            }
+        }
+    }
+}
+
 impl App {
+    fn unfolded(&self, name: &str) -> bool {
+        !self.cfg.folded.iter().any(|f| f == name)
+    }
+
+    fn toggle_fold(&mut self, name: &str, clicked: bool) {
+        if !clicked {
+            return;
+        }
+        if self.unfolded(name) {
+            self.cfg.folded.push(name.into());
+        } else {
+            self.cfg.folded.retain(|f| f != name);
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let hit = |m: Modifiers, k: K| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
         // the longer combination first: Ctrl+S would also match Ctrl+Shift+S
@@ -345,6 +396,10 @@ impl App {
                 if item(ui, true, "Show Log", "Ctrl+L") {
                     self.show_log = true;
                 }
+                let text = if self.cfg.inspector { "Hide Parameters" } else { "Show Parameters" };
+                if item(ui, true, text, "") {
+                    self.cfg.inspector = !self.cfg.inspector;
+                }
                 if item(ui, true, "Project Information", "") {
                     self.show_info = true;
                 }
@@ -416,73 +471,127 @@ impl App {
 
     fn side_panel(&mut self, ui: &mut Ui) {
         let pad = Frame::NONE.inner_margin(egui::Margin::symmetric(4, 6));
-        Panel::top("clouds").frame(pad).resizable(true).show_separator_line(false).default_size(140.0).min_size(110.0).show(ui, |ui| {
+        Panel::top("clouds").frame(pad).resizable(false).show_separator_line(false).show(ui, |ui| {
             card(ui).show(ui, |ui| self.clouds_panel(ui));
-        });
-        Panel::bottom("params").frame(pad).resizable(true).show_separator_line(false).default_size(360.0).min_size(140.0).show(ui, |ui| {
-            card(ui).show(ui, |ui| {
-                ui.label(title("Parameters"));
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.params(ui));
-            });
         });
         egui::CentralPanel::default().frame(pad).show(ui, |ui| {
             card(ui).show(ui, |ui| self.sections_panel(ui));
         });
     }
 
+    /// Parameters of the selected element, in foldable groups.
+    fn inspector(&mut self, ui: &mut Ui) {
+        card(ui).show(ui, |ui| {
+            ui.set_min_height(ui.available_height());
+            ui.horizontal(|ui| {
+                ui.label(title("Parameters"));
+                let what = match self.primary() {
+                    Some(Key::Item(k, _)) => match k {
+                        Kind::Plan => "Plan",
+                        Kind::Facade => "Facade",
+                        Kind::Section => "Section",
+                    },
+                    Some(Key::Region(..)) => "Region",
+                    None => "",
+                };
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.weak(what));
+            });
+            ui.add_space(4.0);
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                self.params(ui)
+            });
+        });
+    }
+
+    /// One header line; the list unfolds on demand, and always while a
+    /// cloud is missing (that warning must never hide).
     fn clouds_panel(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(title("Clouds"));
+        let n = self.s.state.clouds.len();
+        let missing = (0..n).filter(|&i| !self.s.resolve_cloud(&self.s.state.clouds[i].path).exists()).count();
+        let forced = n == 0 || missing > 0;
+        let id = ui.make_persistent_id("clouds list");
+        let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, self.cfg.clouds_open);
+        if forced {
+            st.set_open(true);
+        } else if st.is_open() != self.cfg.clouds_open {
+            st.set_open(self.cfg.clouds_open);
+        }
+        let open = st.is_open();
+        let mut toggled = false;
+        st.show_header(ui, |ui| {
+            let r = ui.add(egui::Label::new(title(&format!("Clouds ({n})"))).sense(Sense::click()));
+            toggled = r.clicked();
+            if missing > 0 {
+                ui.colored_label(RED, format!("{missing} missing"));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Add point cloud").clicked() {
                     self.act(Act::AddClouds);
                 }
             });
+        })
+        .body(|ui| {
+            ScrollArea::vertical().max_height(list_height(ui) * 6.5).auto_shrink([false, true]).show(ui, |ui| self.cloud_rows(ui));
         });
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if self.s.state.clouds.is_empty() {
-                ui.weak("No point cloud yet. Add one, or drop a file here.");
-            }
-            for i in 0..self.s.state.clouds.len() {
-                let path = self.s.resolve_cloud(&self.s.state.clouds[i].path);
-                let name = self.s.state.clouds[i].name.clone();
-                let missing = !path.exists();
-                let count = if missing { "missing".into() } else { self.counts.label(&path) };
-                let on = self.cloud_sel.contains(&i);
-                let r = list_row(ui, on, &name, &count, missing);
-                if r.clicked() {
-                    let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
-                    if shift {
-                        let from = self.cloud_sel.first().copied().unwrap_or(i);
-                        self.cloud_sel = (from.min(i)..=from.max(i)).collect();
-                    } else if ctrl {
-                        if !self.cloud_sel.remove(&i) {
-                            self.cloud_sel.insert(i);
-                        }
-                    } else {
-                        self.cloud_sel = [i].into();
+        let now = egui::collapsing_header::CollapsingState::load(ui.ctx(), id).is_some_and(|s| s.is_open());
+        if !forced {
+            // the arrow toggles egui's state; a click on the title toggles here
+            self.cfg.clouds_open = if toggled { !open } else { now };
+        }
+    }
+
+    fn cloud_rows(&mut self, ui: &mut Ui) {
+        if self.s.state.clouds.is_empty() {
+            ui.weak("No point cloud yet. Add one, or drop a file here.");
+        }
+        for i in 0..self.s.state.clouds.len() {
+            let path = self.s.resolve_cloud(&self.s.state.clouds[i].path);
+            let name = self.s.state.clouds[i].name.clone();
+            let missing = !path.exists();
+            let count = if missing { "missing".into() } else { self.counts.label(&path) };
+            let on = self.cloud_sel.contains(&i);
+            let r = list_row(ui, on, &name, &count, missing);
+            if r.clicked() {
+                let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+                if shift {
+                    let from = self.cloud_sel.first().copied().unwrap_or(i);
+                    self.cloud_sel = (from.min(i)..=from.max(i)).collect();
+                } else if ctrl {
+                    if !self.cloud_sel.remove(&i) {
+                        self.cloud_sel.insert(i);
                     }
-                }
-                if r.secondary_clicked() && !on {
+                } else {
                     self.cloud_sel = [i].into();
                 }
-                r.context_menu(|ui| {
-                    if ui.button("Re-link...").clicked() {
-                        let v = self.cloud_sel.iter().copied().collect();
-                        self.act(Act::Relink(v));
-                    }
-                    if ui.button("Remove").clicked() {
-                        self.ask_remove_clouds();
-                    }
-                });
-                let place = if missing { "File not found:\n" } else { "" };
-                r.on_hover_text(format!("{place}{}", path.display()));
             }
-        });
+            if r.secondary_clicked() && !on {
+                self.cloud_sel = [i].into();
+            }
+            r.context_menu(|ui| {
+                if ui.button("Re-link...").clicked() {
+                    let v = self.cloud_sel.iter().copied().collect();
+                    self.act(Act::Relink(v));
+                }
+                if ui.button("Remove").clicked() {
+                    self.ask_remove_clouds();
+                }
+            });
+            let place = if missing { "File not found:\n" } else { "" };
+            r.on_hover_text(format!("{place}{}", path.display()));
+        }
     }
 
     fn sections_panel(&mut self, ui: &mut Ui) {
-        ui.label(title("Sections"));
+        ui.horizontal(|ui| {
+            ui.label(title("Elements"));
+            ui.add_space(8.0);
+            let w = ui.available_width() - if self.filter.is_empty() { 0.0 } else { 36.0 };
+            ui.add_sized([w, ROW], text_field(&mut self.filter).hint_text("Filter by name"));
+            if !self.filter.is_empty() && ui.add_sized([30.0, ROW], Button::new("x")).on_hover_text("Show all").clicked() {
+                self.filter.clear();
+            }
+        });
+        ui.add_space(4.0);
         Panel::bottom("add element").frame(Frame::NONE.inner_margin(egui::Margin { top: 8, ..Default::default() })).show_separator_line(false).show(ui, |ui| {
             let plan = self.selected_plan().is_some();
             let mut buttons: Vec<(&str, Draw, bool)> = if self.tab == View::Side {
@@ -513,27 +622,65 @@ impl App {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.spacing_mut().interact_size.y = list_height(ui);
             ui.spacing_mut().button_padding.y = 1.0;
+            let needle = self.filter.trim().to_lowercase();
             for (kind, title) in [(Kind::Plan, "Plans"), (Kind::Facade, "Facades"), (Kind::Section, "Sections")] {
                 let n = self.s.state.items(kind).len();
-                let head = RichText::new(format!("{title} ({n})")).color(ui.visuals().weak_text_color());
-                egui::CollapsingHeader::new(head).id_salt(title).default_open(true).show(ui, |ui| {
+                // filtering: an element shows when it or one of its regions matches
+                let shown: Vec<(usize, Vec<usize>)> = (0..n)
+                    .filter_map(|i| {
+                        let all: Vec<usize> = (0..if kind == Kind::Plan { self.s.state.plans[i].regions.len() } else { 0 }).collect();
+                        if needle.is_empty() || self.key_text(Key::Item(kind, i)).to_lowercase().contains(&needle) {
+                            return Some((i, all));
+                        }
+                        let hits: Vec<usize> = all.into_iter().filter(|&r| self.key_text(Key::Region(i, r)).to_lowercase().contains(&needle)).collect();
+                        (!hits.is_empty()).then_some((i, hits))
+                    })
+                    .collect();
+                if !needle.is_empty() && shown.is_empty() {
+                    continue;
+                }
+                let count = if needle.is_empty() { format!("{n}") } else { format!("{} of {n}", shown.len()) };
+                let head = RichText::new(format!("{title} ({count})")).color(ui.visuals().weak_text_color());
+                let mut h = egui::CollapsingHeader::new(head).id_salt(title).default_open(true);
+                if !needle.is_empty() {
+                    h = h.open(Some(true));
+                }
+                h.show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for i in 0..n {
+                    for (i, regions) in shown {
                         order.push(Key::Item(kind, i));
                         self.tree_row(ui, Key::Item(kind, i), &order);
-                        if kind == Kind::Plan {
-                            for r in 0..self.s.state.plans.get(i).map_or(0, |p| p.regions.len()) {
-                                order.push(Key::Region(i, r));
-                                ui.indent(("region", i, r), |ui| self.tree_row(ui, Key::Region(i, r), &order));
-                            }
+                        for r in regions {
+                            order.push(Key::Region(i, r));
+                            ui.indent(("region", i, r), |ui| self.tree_row(ui, Key::Region(i, r), &order));
                         }
                     }
                 });
+            }
+            if !needle.is_empty() && order.is_empty() {
+                ui.weak("No element matches.");
             }
             if ui.input(|i| i.pointer.any_released()) {
                 self.tree_drag = None;
             }
         });
+    }
+
+    /// The tree's text for an element ("<building> <name>") or region.
+    fn key_text(&self, key: Key) -> String {
+        match key {
+            Key::Item(kind, i) => {
+                let Some(e) = self.s.state.items(kind).get(i) else { return String::new() };
+                let name = if e.name.is_empty() { format!("{}_{}", kind.key(), i + 1) } else { e.name.clone() };
+                let b = e.building.trim();
+                if b.is_empty() { name } else { format!("{b} {name}") }
+            }
+            Key::Region(p, r) => match self.s.state.plans.get(p).and_then(|pl| pl.regions.get(r)) {
+                Some(reg) if !reg.name.is_empty() => reg.name.clone(),
+                Some(_) => format!("region_{}", r + 1),
+                None => String::new(),
+            },
+        }
     }
 
     fn tree_row(&mut self, ui: &mut Ui, key: Key, order: &[Key]) {
@@ -551,19 +698,10 @@ impl App {
                 return;
             }
         }
-        let text = match key {
-            Key::Item(kind, i) => {
-                let Some(e) = self.s.state.items(kind).get(i) else { return };
-                let name = if e.name.is_empty() { format!("{}_{}", kind.key(), i + 1) } else { e.name.clone() };
-                let b = e.building.trim();
-                if b.is_empty() { name } else { format!("{b} {name}") }
-            }
-            Key::Region(p, r) => match self.s.state.plans.get(p).and_then(|pl| pl.regions.get(r)) {
-                Some(reg) if !reg.name.is_empty() => reg.name.clone(),
-                Some(_) => format!("region_{}", r + 1),
-                None => return,
-            },
-        };
+        let text = self.key_text(key);
+        if text.is_empty() {
+            return;
+        }
         let on = self.sel.contains(&key);
         let empty = matches!(key, Key::Item(k, i) if self.s.is_empty_element(&self.s.state.items(k)[i]));
         let mut r = list_row(ui, on, &text, if empty { "no points" } else { "" }, false);
@@ -587,7 +725,7 @@ impl App {
             self.select(key, false);
         }
         // reorder by dragging, within one list (regions can't be dragged)
-        if let Key::Item(kind, i) = key {
+        if let (Key::Item(kind, i), true) = (key, self.filter.trim().is_empty()) {
             if r.drag_started() {
                 self.tree_drag = Some((kind, i));
             }
@@ -631,12 +769,29 @@ impl App {
 
     fn region_params(&mut self, ui: &mut Ui, p: usize, r: usize) {
         let old = self.s.state.plans[p].regions[r].clone();
+        let plan_cut = self.s.state.plans[p].cut_z;
         let mut reg = old.clone();
-        row(ui, "Name", "", |ui| fill(ui, text_field(&mut reg.name)));
-        row(ui, "Floor Z", "Bottom height inside this rectangle, replacing the plan's own.", |ui| fill(ui, number(&mut reg.z_bottom, " m", 2)));
-        row(ui, "Ceiling Z", "Top height inside this rectangle, replacing the plan's own.", |ui| fill(ui, number(&mut reg.z_top, " m", 2)));
-        let tip = "Rotation of the rectangle, counter-clockwise. You can also drag its round handle.";
-        row(ui, "Angle", tip, |ui| fill(ui, number(&mut reg.angle_deg, " °", 1).speed(0.2)));
+        let (g, h) = (self.unfolded("General"), self.unfolded("Geometry"));
+        let mut clicked = [false; 2];
+        clicked[0] = group(ui, "General", g, |ui| {
+            row(ui, "Name", "", |ui| fill(ui, text_field(&mut reg.name)));
+        });
+        clicked[1] = group(ui, "Geometry", h, |ui| {
+            row(ui, "Floor Z", "Bottom height inside this rectangle, replacing the plan's own.", |ui| fill(ui, number(&mut reg.z_bottom, " m", 2)));
+            row(ui, "Ceiling Z", "Top height inside this rectangle, replacing the plan's own.", |ui| fill(ui, number(&mut reg.z_top, " m", 2)));
+            let tip = "Height of this rectangle's cut line (bold marks). You can also drag the line in the Elevation View.";
+            let mid = (reg.z_bottom + reg.z_top) / 2.0;
+            let inherited = plan_cut.filter(|z| (reg.z_bottom..=reg.z_top).contains(z));
+            row(ui, "Cut height", tip, |ui| match inherited {
+                // without its own, the region follows the plan's (shown grey)
+                Some(pz) => optional(ui, &mut reg.cut_z, pz, " m", 2, tip),
+                None => cut_height(ui, &mut reg.cut_z, |z| *z = Some(mid), tip),
+            });
+            let tip = "Rotation of the rectangle, counter-clockwise. You can also drag its round handle.";
+            row(ui, "Angle", tip, |ui| fill(ui, number(&mut reg.angle_deg, " °", 1).speed(0.2)));
+        });
+        self.toggle_fold("General", clicked[0]);
+        self.toggle_fold("Geometry", clicked[1]);
         if reg.angle_deg != old.angle_deg {
             let (c, hw, hh) = crate::geometry::rect_center(old.p1, old.p2, old.angle_deg);
             (reg.p1, reg.p2) = crate::geometry::rect_for_angle(c, hw, hh, reg.angle_deg);
@@ -652,55 +807,76 @@ impl App {
         let mut building = e.building.clone();
         let conflicts = self.s.name_conflicts(kind, i, &e.name);
         let mut committed = false;
-        let tip = "Building name printed in this element's title block; leave empty for none.\nTwo elements may share a name if their buildings differ.";
+        let open = [self.unfolded("General"), self.unfolded("Geometry"), self.unfolded("Render")];
+        let mut clicked = [false; 3];
+        let project_mode = self.s.state.project.render_mode.clone();
         // the ids follow the element, so a field keeps its own focus and undo
         ui.push_id(e.uid, |ui| {
-            row(ui, "Building", tip, |ui| fill(ui, text_field(&mut building).hint_text("blank on print page")));
-            let r = row(ui, "Name", "", |ui| fill(ui, text_field(&mut e.name)));
-            committed = r.lost_focus();
-            if kind == Kind::Plan {
-                row(ui, "Floor Z", "Bottom height of the plan slice.", |ui| fill(ui, number(&mut e.z_bottom, " m", 2)));
-                row(ui, "Ceiling Z", "Top height of the plan slice.", |ui| fill(ui, number(&mut e.z_top, " m", 2)));
-            } else {
-                for (label, p) in [("Point 1", &mut e.p1), ("Point 2", &mut e.p2)] {
-                    row(ui, label, "", |ui| {
-                        let w = (ui.available_width() - 8.0) / 2.0;
-                        ui.add_sized([w, ROW], number(&mut p[0], "", 2).prefix("X  "));
-                        ui.add_sized([w, ROW], number(&mut p[1], "", 2).prefix("Y  "));
-                    });
+            clicked[0] = group(ui, "General", open[0], |ui| {
+                let tip = "Building name printed in this element's title block; leave empty for none.\nTwo elements may share a name if their buildings differ.";
+                row(ui, "Building", tip, |ui| fill(ui, text_field(&mut building).hint_text("blank on print page")));
+                let r = row(ui, "Name", "", |ui| fill(ui, text_field(&mut e.name)));
+                committed = r.lost_focus();
+                if !conflicts.is_empty() {
+                    ui.colored_label(RED, format!(
+                        "Warning: name already used by {}. Only one of them will be rendered and imported. Rename it, or give each its own Building.",
+                        conflicts.join(", ")
+                    ));
                 }
-            }
-            if kind == Kind::Section {
-                let tip = "How far to look past the cut, in the direction of the arrow.";
-                row(ui, "Depth in front", tip, |ui| optional(ui, &mut e.w_front, 2.0, " m", 2, tip));
-                // an old slab_depth acts as the depth behind
-                let mut back = e.w_back.or(e.slab_depth);
-                let tip = "How much to include behind the cut, against the arrow.";
-                row(ui, "Depth behind", tip, |ui| optional(ui, &mut back, 0.0, " m", 2, tip));
-                if back != e.w_back.or(e.slab_depth) {
-                    (e.w_back, e.slab_depth) = (back, None);
+                row(ui, "Include layout", "Give this element its own numbered print page.", |ui| ui.checkbox(&mut e.include_layout, ""));
+            });
+            clicked[1] = group(ui, "Geometry", open[1], |ui| {
+                if kind == Kind::Plan {
+                    row(ui, "Floor Z", "Bottom height of the plan slice.", |ui| fill(ui, number(&mut e.z_bottom, " m", 2)));
+                    row(ui, "Ceiling Z", "Top height of the plan slice.", |ui| fill(ui, number(&mut e.z_top, " m", 2)));
+                    let tip = "Height of the cut line: walls cut there are drawn with bold marks.\nYou can also drag the line in the Elevation View.";
+                    let mut cut = e.cut_z;
+                    row(ui, "Cut height", tip, |ui| cut_height(ui, &mut cut, |z| *z = Some(f64::NAN), tip));
+                    if cut.is_some() && e.cut_z.is_none() {
+                        state::add_cut_lines(&mut e);
+                    } else {
+                        e.cut_z = cut;
+                    }
+                } else {
+                    for (label, p) in [("Point 1", &mut e.p1), ("Point 2", &mut e.p2)] {
+                        row(ui, label, "", |ui| {
+                            let w = (ui.available_width() - 8.0) / 2.0;
+                            ui.add_sized([w, ROW], number(&mut p[0], "", 2).prefix("X  "));
+                            ui.add_sized([w, ROW], number(&mut p[1], "", 2).prefix("Y  "));
+                        });
+                    }
                 }
-            }
-            let mut mode = e.render_mode.clone().unwrap_or_else(|| self.s.state.project.render_mode.clone());
-            let tip = "xray: grey see-through drawing. surface: colour photo of the outer surface.";
-            if row(ui, "Render mode", tip, |ui| combo(ui, "mode", &mut mode, &["xray", "surface"])) {
-                e.render_mode = Some(mode);
-            }
-            if kind == Kind::Section {
-                let mut c = e.cut_point_size.map(|v| v as f64);
-                let tip = "Thickness of the bold cut line in pixels; 0 hides it.";
-                row(ui, "Cut line", tip, |ui| optional(ui, &mut c, 1.0, " px", 0, tip));
-                e.cut_point_size = c.map(|v| (v as i64).max(0));
-            }
-            row(ui, "Include layout", "Give this element its own numbered print page.", |ui| ui.checkbox(&mut e.include_layout, ""));
+                if kind == Kind::Section {
+                    let tip = "How far to look past the cut, in the direction of the arrow.";
+                    row(ui, "Depth in front", tip, |ui| optional(ui, &mut e.w_front, 2.0, " m", 2, tip));
+                    // an old slab_depth acts as the depth behind
+                    let mut back = e.w_back.or(e.slab_depth);
+                    let tip = "How much to include behind the cut, against the arrow.";
+                    row(ui, "Depth behind", tip, |ui| optional(ui, &mut back, 0.0, " m", 2, tip));
+                    if back != e.w_back.or(e.slab_depth) {
+                        (e.w_back, e.slab_depth) = (back, None);
+                    }
+                }
+            });
+            clicked[2] = group(ui, "Render", open[2], |ui| {
+                let mut mode = e.render_mode.clone().unwrap_or_else(|| project_mode.clone());
+                let tip = "xray: grey see-through drawing. surface: colour photo of the outer surface.";
+                if row(ui, "Render mode", tip, |ui| combo(ui, "mode", &mut mode, &["xray", "surface"])) {
+                    e.render_mode = Some(mode);
+                }
+                let has_cut = kind == Kind::Section || e.cut_z.is_some() || e.regions.iter().any(|r| r.cut_z.is_some());
+                if has_cut {
+                    let mut c = e.cut_point_size.map(|v| v as f64);
+                    let tip = "Thickness of the bold cut line in pixels; 0 hides it.";
+                    row(ui, "Cut line", tip, |ui| optional(ui, &mut c, 1.0, " px", 0, tip));
+                    e.cut_point_size = c.map(|v| (v as i64).max(0));
+                }
+                self.render_from(ui, &mut e);
+            });
         });
-        if !conflicts.is_empty() {
-            ui.colored_label(RED, format!(
-                "Warning: name already used by {}. Only one of them will be rendered and imported. Rename it, or give each its own Building.",
-                conflicts.join(", ")
-            ));
+        for (k, name) in ["General", "Geometry", "Render"].iter().enumerate() {
+            self.toggle_fold(name, clicked[k]);
         }
-        self.render_from(ui, &mut e);
         if e != old {
             self.edit(kind, i, |x| *x = e);
         }
@@ -720,8 +896,8 @@ impl App {
         if names.is_empty() || (names.len() == 1 && !surface) {
             return;
         }
-        ui.add_space(8.0);
-        ui.label(title("Render from"));
+        ui.add_space(6.0);
+        ui.weak("Render from");
         ui.scope(|ui| {
             let mut on: Vec<bool> = names.iter().map(|n| e.clouds.as_ref().is_none_or(|c| c.contains(n))).collect();
             let mut changed = false;
@@ -765,6 +941,10 @@ impl App {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let tip = "Show or hide the Parameters panel.";
+                    if ui.add(Button::selectable(self.cfg.inspector, "Parameters")).on_hover_text(tip).clicked() {
+                        self.cfg.inspector = !self.cfg.inspector;
+                    }
                     if ui.button("Fit").on_hover_text("Show the whole scan.").clicked() {
                         if self.tab == View::Top { self.top.fit_view() } else { self.side.fit_view() }
                     }

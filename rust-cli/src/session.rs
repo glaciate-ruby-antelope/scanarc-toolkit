@@ -613,7 +613,14 @@ impl Session {
     fn geometry_matches(e: &Element, k: Kind, img: &J) -> bool {
         let close = |a: f64, b: &J| b.as_f64().is_some_and(|b| (a - b).abs() < 1e-4);
         if k == Kind::Plan {
-            return close(e.z_bottom, &img["z_bottom"]) && close(e.z_top, &img["z_top"]);
+            // sections.json has "cut_z" only when the plan has a cut line
+            let cut = e.cut_z.filter(|_| e.cut_point_size != Some(0));
+            let cut_ok = match (cut, img.get("cut_z")) {
+                (None, None) => true,
+                (Some(z), Some(j)) => close(z, j),
+                _ => false,
+            };
+            return close(e.z_bottom, &img["z_bottom"]) && close(e.z_top, &img["z_top"]) && cut_ok;
         }
         (0..2).all(|i| close(e.p1[i], &img["p1_xy"][i]) && close(e.p2[i], &img["p2_xy"][i]))
     }
@@ -727,7 +734,7 @@ mod tests {
         let mut st = State::new("01/01/2026");
         let mut plan = Element::new("EG");
         (plan.drawing_number, plan.building) = (Some(210), "Haus A".into());
-        plan.regions.push(Region { name: "r".into(), p1: [0.0, 0.0], p2: [1.0, 1.0], z_bottom: 0.0, z_top: 2.0, angle_deg: 0.0 });
+        plan.regions.push(Region { name: "r".into(), p1: [0.0, 0.0], p2: [1.0, 1.0], z_bottom: 0.0, z_top: 2.0, angle_deg: 0.0, cut_z: None });
         st.plans = vec![plan, Element::new("EG copy")];
         st.facades = vec![Element::new("Nord")];
         st.sections = vec![Element::new("A - A")];

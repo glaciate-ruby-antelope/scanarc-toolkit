@@ -9,12 +9,17 @@ below has to survive the port. "Why" lines come from real bugs.
 
 ## Layout
 
-- Left sidebar, three resizable blocks: **Clouds** (tree + "Add point cloud"
-  below), **Sections** (tree with roots Plans/Facades/Sections; a plan's
-  regions nest under it; add buttons below; remove by right-click or Delete),
-  **Parameters** (form for the one selected element).
-- Right, tabs at the bottom: **Elevation View** (side/XZ), **Plan View**
-  (top/XY).
+- Left sidebar: **Clouds** as one header line ("Clouds (n)", "Add point
+  cloud" button), folded by default; it is forced open while there is no
+  cloud or one is missing, and the header shows "n missing" in red.
+  **Elements** fills the rest: filter field, tree with roots
+  Plans/Facades/Sections (a plan's regions nest under it), add buttons
+  below; remove by right-click or Delete. No drag reorder while filtering.
+- Right: **Parameters** panel (resizable, hidden by the "Parameters" button
+  or Window menu) with foldable groups General / Geometry / Render. Width,
+  shown/hidden, folded groups and the clouds fold are kept in `gui.json`
+  (egui memory is not persisted).
+- Middle, tabs on top: **Elevation View** (side/XZ), **Plan View** (top/XY).
 - Splitter styles are set on each QSplitter, never on QMainWindow: a style
   sheet on an ancestor breaks the grey placeholder palettes.
 - Window title: "cloud2section — <name>.toml". Geometry kept in QSettings;
@@ -65,6 +70,10 @@ check catches missing names).
   as separator. Overrides have a "✕" that blanks them to the project default.
 - A blank, unfocused override shows the effective default in grey; arrow keys
   start from it. `_OptSpinInt`'s blank value is `minimum - 1`, so `0` is real.
+- Groups: General (Building, Name, Include layout), Geometry (points or
+  Z, cut height, depths), Render (mode, cut line px, Render from).
+  Plans: Cut height ("Add cut line" when none, "x" removes it), Cut line px
+  shown once a cut exists.
 - Fields: facades — render mode. Sections — depth in front (`w_front`), depth
   behind (`w_back`), render mode, point size cut (`cut_point_size`, blank = 1,
   `0` = no cut line). All — Building, Name, Include layout (new elements drawn
@@ -136,6 +145,11 @@ per (project, image) for the session. Never from the background queue.
   the line's angle.
 - **`PlanBandItem`**: horizontal band with top/bottom handles. A region's band
   is purple, limited to the region's X width, editable in Z only.
+- **Cut line** (side view, selected plan or region only): ink-coloured line
+  across the band with a grip and "cut N m"; drag it vertically. Handles win
+  over the line. `App::edit` runs `keep_cuts_inside` after every plan edit,
+  so floor/ceiling changes push the cut along. New plans and regions get
+  `cut_z` halfway (`add_cut_lines`); older plans get it from "Add cut line".
 - **`PlanRegionItem`**: rectangle with two opposite-corner handles, body drag,
   and a rotate handle above the top edge while selected. `boundingRect()` must
   include the rotate handle or it stops receiving clicks. Compute the angle in
@@ -147,7 +161,8 @@ per (project, image) for the session. Never from the background queue.
 - Region items exist only while their plan is selected, in both views.
 - A selected region is `_selected_region = (plan, region)`, separate from
   `_selected_key`, which stays on the plan: a region has no render job.
-- Region props: Name, Floor Z, Ceiling Z, Angle. New regions take the plan's Z
+- Region props: Name, Floor Z, Ceiling Z, Cut height (blank = the plan's,
+  only if it lies in the region's Z range), Angle. New regions take the plan's Z
   range. Angle field and rotate handle update each other and the side band.
 - Region rows can't be dragged (the reorder code assumes integer indices).
 

@@ -56,10 +56,13 @@ pub struct Region {
     pub z_bottom: f64,
     pub z_top: f64,
     pub angle_deg: f64,
+    /// Height of the cut line inside this rectangle; None = the plan's.
+    pub cut_z: Option<f64>,
 }
 
-/// A facade, section or plan. `p1`/`p2`/`w_*`/`cut_point_size` only mean
-/// something for verticals, `z_*`/`regions` only for plans.
+/// A facade, section or plan. `p1`/`p2`/`w_*` only mean something for
+/// verticals, `z_*`/`cut_z`/`regions` only for plans. `cut_point_size`:
+/// sections and plans.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Element {
     /// Stable for this session, so an element can be followed through edits,
@@ -83,6 +86,8 @@ pub struct Element {
     pub drawing_number: Option<i64>,
     pub z_bottom: f64,
     pub z_top: f64,
+    /// Plans: height of the cut line; None = no cut line.
+    pub cut_z: Option<f64>,
     pub regions: Vec<Region>,
 }
 
@@ -97,7 +102,7 @@ impl Element {
             uid: next_uid(), name: name.into(), building: String::new(), p1: [0.0; 2], p2: [0.0; 2], w_front: None, w_back: None,
             slab_depth: None, cell_size: None, n_voxel_layers: None, render_mode: None, point_size: None, cut_point_size: None,
             clouds: None, cloud_point_sizes: Vec::new(), include_layout: false, drawing_number: None, z_bottom: 0.0, z_top: 1.0,
-            regions: Vec::new(),
+            cut_z: None, regions: Vec::new(),
         }
     }
 
@@ -256,11 +261,13 @@ fn element(t: &Table, k: Kind) -> R<Element> {
     if k == Kind::Plan {
         e.z_bottom = req_num(t, "z_bottom")?;
         e.z_top = req_num(t, "z_top")?;
+        e.cut_z = opt_num(t, "cut_z")?;
+        e.cut_point_size = opt_int(t, "cut_point_size")?;
         for r in tables(t, "regions")? {
             let (p1, p2) = points(r)?;
             e.regions.push(Region {
                 name: req_text(r, "name")?, p1, p2, z_bottom: req_num(r, "z_bottom")?, z_top: req_num(r, "z_top")?,
-                angle_deg: opt_num(r, "angle_deg")?.unwrap_or(0.0),
+                angle_deg: opt_num(r, "angle_deg")?.unwrap_or(0.0), cut_z: opt_num(r, "cut_z")?,
             });
         }
     } else {
@@ -481,6 +488,9 @@ pub fn to_toml(s: &State) -> String {
         l.push(format!("name     = {}", quote(&e.name)));
         l.push(format!("z_bottom = {:.4}", e.z_bottom));
         l.push(format!("z_top    = {:.4}", e.z_top));
+        if let Some(v) = e.cut_z {
+            l.push(format!("cut_z    = {v:.4}"));
+        }
         if let Some(v) = e.cell_size {
             l.push(format!("{:14} = {}", "cell_size", py_float_repr(v)));
         }
@@ -490,8 +500,10 @@ pub fn to_toml(s: &State) -> String {
         if let Some(v) = &e.render_mode {
             l.push(format!("{:14} = {}", "render_mode", quote(v)));
         }
-        if let Some(v) = e.point_size {
-            l.push(format!("{:14} = {v}", "point_size"));
+        for (k, v) in [("point_size", e.point_size), ("cut_point_size", e.cut_point_size)] {
+            if let Some(v) = v {
+                l.push(format!("{k:14} = {v}"));
+            }
         }
         push_common(&mut l, e);
         for r in &e.regions {
@@ -502,6 +514,9 @@ pub fn to_toml(s: &State) -> String {
             l.push(format!("z_top    = {:.4}", r.z_top));
             if r.angle_deg != 0.0 {
                 l.push(format!("angle_deg = {:.4}", r.angle_deg));
+            }
+            if let Some(v) = r.cut_z {
+                l.push(format!("cut_z    = {v:.4}"));
             }
             l.push(String::new());
         }
@@ -537,6 +552,27 @@ pub fn section_letter_name(index: usize) -> String {
 }
 
 /// (front, behind) depth drawn on the canvas. Facades have no depth box.
+/// Cut lines stay between their floor and ceiling: they move with them.
+pub fn keep_cuts_inside(e: &mut Element) {
+    // max/min, not clamp: a floor briefly above the ceiling must not panic
+    if let Some(z) = &mut e.cut_z {
+        *z = z.max(e.z_bottom).min(e.z_top);
+    }
+    for r in &mut e.regions {
+        if let Some(z) = &mut r.cut_z {
+            *z = z.max(r.z_bottom).min(r.z_top);
+        }
+    }
+}
+
+/// Give a plan a cut line halfway up, and each region its own.
+pub fn add_cut_lines(e: &mut Element) {
+    e.cut_z.get_or_insert((e.z_bottom + e.z_top) / 2.0);
+    for r in &mut e.regions {
+        r.cut_z.get_or_insert((r.z_bottom + r.z_top) / 2.0);
+    }
+}
+
 pub fn effective_slab(e: &Element, k: Kind) -> (f64, f64) {
     if k == Kind::Facade {
         return (0.0, 0.0);
@@ -672,6 +708,29 @@ mod tests {
         assert_eq!(o[1], Some(1200000.0));
         apply_origin_text(&mut o, 0, "");
         assert_eq!(o, [None, Some(1200000.0), Some(600.0)]);
+    }
+
+    fn tempfile_dir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("c2s-state-{}-{}", std::process::id(), next_uid()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn plan_cuts_survive_a_save() {
+        let mut st = State::new("01/01/2026");
+        let mut e = Element::new("EG");
+        (e.z_bottom, e.z_top, e.cut_z, e.cut_point_size) = (0.0, 3.0, Some(1.2), Some(2));
+        e.regions.push(Region { name: "r".into(), p1: [0.0; 2], p2: [1.0; 2], z_bottom: 1.0, z_top: 2.0, angle_deg: 0.0, cut_z: Some(1.5) });
+        e.regions.push(Region { name: "s".into(), p1: [0.0; 2], p2: [1.0; 2], z_bottom: 1.0, z_top: 2.0, angle_deg: 0.0, cut_z: None });
+        st.plans.push(e);
+        let d = tempfile_dir();
+        let f = d.join("p.toml");
+        std::fs::write(&f, to_toml(&st)).unwrap();
+        let back = load(&f, "01/01/2026").unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!((back.plans[0].cut_z, back.plans[0].cut_point_size), (Some(1.2), Some(2)));
+        assert_eq!((back.plans[0].regions[0].cut_z, back.plans[0].regions[1].cut_z), (Some(1.5), None));
     }
 
     #[test]

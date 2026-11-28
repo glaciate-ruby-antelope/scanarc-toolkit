@@ -267,6 +267,8 @@ pub struct App {
     /// last duplicate-name warning shown (one per name)
     dup_warned: Option<(Key, String)>,
     pub tree_drag: Option<(Kind, usize)>,
+    /// element list filter text
+    pub filter: String,
     /// the local zero is far from the scan: rendering makes no sense
     bad_zero: bool,
     pub quitting: bool,
@@ -284,7 +286,7 @@ impl App {
             counts: Counts::default(), loader: None, job: None, queue_at: None, shadow: None, run_launch_dirty: BTreeSet::new(),
             pending_export: None, tiling_declined: HashSet::new(), log: Log::default(), status: None, dialogs: VecDeque::new(), file_rx: None,
             file_dialog: system_file_dialog(ctx), cli: Cli::this_program(), cfg, system_theme, show_log: false, show_info: false,
-            show_about: false, show_licences: false, settings: None, align_start: 0.0, scan_centre: None, font_applied: None, frame_theme: None, renaming: None, dup_warned: None, tree_drag: None,
+            show_about: false, show_licences: false, settings: None, align_start: 0.0, scan_centre: None, font_applied: None, frame_theme: None, renaming: None, dup_warned: None, tree_drag: None, filter: String::new(),
             bad_zero: false, quitting: false, extras: None, title: String::new(),
         }
     }
@@ -442,6 +444,10 @@ impl App {
     }
 
     pub fn edit(&mut self, kind: Kind, index: usize, f: impl FnOnce(&mut Element)) {
+        let f = |e: &mut Element| {
+            f(e);
+            state::keep_cuts_inside(e);
+        };
         if self.s.edit(kind, index, f) {
             self.mark_dirty();
         }
@@ -593,6 +599,8 @@ impl App {
             Ev::RegionZ { plan, index, z_bottom, z_top } => {
                 self.edit_region(plan, index, |r| (r.z_bottom, r.z_top) = (z_bottom, z_top))
             }
+            Ev::PlanCut { index, z } => self.edit(Kind::Plan, index, |e| e.cut_z = Some(z)),
+            Ev::RegionCut { plan, index, z } => self.edit_region(plan, index, |r| r.cut_z = Some(z)),
             Ev::Reverse(kind, index) => {
                 self.edit(kind, index, |e| std::mem::swap(&mut e.p1, &mut e.p2));
                 self.select(Key::Item(kind, index), true);
@@ -621,6 +629,7 @@ impl App {
                 let mut e = Element::new(&state::unique_name(self.s.state.plans.iter().map(|e| e.name.as_str()), "new_plan"));
                 (e.z_bottom, e.z_top, e.include_layout) = (z_bottom, z_top, true);
                 e.render_mode = Some("xray".into());
+                state::add_cut_lines(&mut e);
                 self.add(Kind::Plan, e);
             }
             Ev::Align(a) => self.align_to(a),
@@ -641,7 +650,7 @@ impl App {
         let pl = &self.s.state.plans[plan];
         let name = state::unique_name(pl.regions.iter().map(|r| r.name.as_str()), "new_region");
         let (z_bottom, z_top) = (pl.z_bottom, pl.z_top);
-        let r = Region { name, p1, p2, z_bottom, z_top, angle_deg: 0.0 };
+        let r = Region { name, p1, p2, z_bottom, z_top, angle_deg: 0.0, cut_z: Some((z_bottom + z_top) / 2.0) };
         self.edit(Kind::Plan, plan, |e| e.regions.push(r));
         let last = self.s.state.plans[plan].regions.len() - 1;
         self.select(Key::Region(plan, last), true);

@@ -169,6 +169,8 @@ pub struct PlanRegionDef {
     pub z_bottom: f64,
     pub z_top: f64,
     pub angle_deg: f64,
+    /// cut line height inside the rectangle; None = the plan's
+    pub cut_z: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -177,6 +179,9 @@ pub struct PlanDef {
     pub title: String,
     pub z_bottom: f64,
     pub z_top: f64,
+    /// cut line height; None = no cut line (unless a region has one)
+    pub cut_z: Option<f64>,
+    pub cut_point_size: Option<Value>,
     pub cell_size: Option<Value>,
     pub n_voxel_layers: Option<Value>,
     pub render_mode: Option<Value>,
@@ -633,16 +638,29 @@ fn parse_plan_region(v: &Value, plan_name: &str) -> R<PlanRegionDef> {
         }
     };
     let points = [idx(0)?, idx(1)?];
+    let (z_bottom, z_top) = (conv(py_float(zb))?, conv(py_float(zt))?);
+    let cut_z = parse_cut_z(r, z_bottom, z_top, &format!("Plan '{plan_name}' region '{}'", py_str(&name)))?;
     Ok(PlanRegionDef {
         name,
         points,
-        z_bottom: conv(py_float(zb))?,
-        z_top: conv(py_float(zt))?,
+        z_bottom,
+        z_top,
         angle_deg: match r.get("angle_deg") {
             Some(v) => conv(py_float(v))?,
             None => 0.0,
         },
+        cut_z,
     })
+}
+
+/// Optional `cut_z`, which must lie between the floor and the ceiling.
+fn parse_cut_z(t: &toml::Table, z_bottom: f64, z_top: f64, label: &str) -> R<Option<f64>> {
+    let Some(v) = t.get("cut_z") else { return Ok(None) };
+    let z = conv(py_float(v))?;
+    if !(z_bottom..=z_top).contains(&z) {
+        return Err(PyError::value(format!("{label}: cut_z ({}) must lie between z_bottom ({}) and z_top ({})", py_str(v), z_bottom, z_top)));
+    }
+    Ok(Some(z))
 }
 
 fn parse_plan(v: &Value) -> R<PlanDef> {
@@ -668,6 +686,7 @@ fn parse_plan(v: &Value) -> R<PlanDef> {
         None => None,
     };
     let building = p.get("building").map(py_str).unwrap_or_default();
+    let cut_z = parse_cut_z(p, z_bottom, z_top, &label)?;
     let mut regions = Vec::new();
     if let Some(rs) = p.get("regions") {
         let items = rs.as_array().ok_or_else(|| PyError::type_("regions must be a list"))?;
@@ -679,6 +698,8 @@ fn parse_plan(v: &Value) -> R<PlanDef> {
         title: String::new(),
         z_bottom,
         z_top,
+        cut_z,
+        cut_point_size: p.get("cut_point_size").cloned(),
         cell_size: p.get("cell_size").cloned(),
         n_voxel_layers: p.get("n_voxel_layers").cloned(),
         render_mode: p.get("render_mode").cloned(),
@@ -929,7 +950,7 @@ fn section_json(e: &SectionDef) -> J {
 }
 
 fn plan_json(e: &PlanDef) -> J {
-    json!({
+    let mut j = json!({
         "name": e.name, "title": e.title,
         "z_bottom": float_json(e.z_bottom), "z_top": float_json(e.z_top),
         "cell_size": opt_json(e.cell_size.as_ref()), "n_voxel_layers": opt_json(e.n_voxel_layers.as_ref()),
@@ -941,7 +962,20 @@ fn plan_json(e: &PlanDef) -> J {
             "z_bottom": float_json(r.z_bottom), "z_top": float_json(r.z_top),
             "angle_deg": float_json(r.angle_deg),
         })).collect::<Vec<_>>(),
-    })
+    });
+    // the cut keys only when used, so older projects print as before
+    if let Some(z) = e.cut_z {
+        j["cut_z"] = float_json(z);
+    }
+    if let Some(v) = &e.cut_point_size {
+        j["cut_point_size"] = to_json(v);
+    }
+    for (r, rj) in e.regions.iter().zip(j["regions"].as_array_mut().unwrap()) {
+        if let Some(z) = r.cut_z {
+            rj["cut_z"] = float_json(z);
+        }
+    }
+    j
 }
 
 fn opt_float_json(v: Option<f64>) -> J {

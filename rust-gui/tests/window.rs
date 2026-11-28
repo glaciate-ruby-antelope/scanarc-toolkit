@@ -62,8 +62,8 @@ fn project(dir: &Path, extra: &str) -> PathBuf {
 
 const ELEMENTS: &str = "[[facades]]\nname = 'Nord'\npoints = [[10.0, 14.0], [-10.0, 14.0]]\nrender_mode = 'surface'\ninclude_layout = true\n\n\
     [[sections]]\nname = 'A - A'\npoints = [[0.0, -9.0], [0.0, 13.0]]\ninclude_layout = true\n\n\
-    [[plans]]\nname = 'Dach'\nz_bottom = 5.0\nz_top = 10.0\ninclude_layout = true\nbuilding = 'Haupthaus'\n\n\
-    [[plans.regions]]\nname = 'Anbau'\npoints = [[-4.0, -4.0], [4.0, 5.0]]\nz_bottom = 6.0\nz_top = 8.0\nangle_deg = 20.0\n";
+    [[plans]]\nname = 'Dach'\nz_bottom = 5.0\nz_top = 10.0\ncut_z = 7.0\ninclude_layout = true\nbuilding = 'Haupthaus'\n\n\
+    [[plans.regions]]\nname = 'Anbau'\npoints = [[-4.0, -4.0], [4.0, 5.0]]\nz_bottom = 6.0\nz_top = 8.0\nangle_deg = 20.0\ncut_z = 7.5\n";
 
 #[test]
 fn empty_window() {
@@ -90,6 +90,9 @@ fn open_render_and_export() {
     h.run_steps(3);
     assert_eq!(h.state().tab, View::Top);
     shot(&mut h, "3_section");
+    h.state_mut().select(Key::Item(Kind::Plan, 0), false);
+    h.run_steps(3);
+    shot(&mut h, "3a_plan_cut");
     h.state_mut().select(Key::Region(0, 0), false);
     h.run_steps(3);
     shot(&mut h, "4_region_side");
@@ -157,7 +160,7 @@ fn draw_drag_undo_with_the_mouse() {
     h.run_steps(3);
     h.get_by_label("Add facade").click();
     h.run_steps(3);
-    drag(&mut h, egui::pos2(600.0, 300.0), egui::pos2(1000.0, 300.0));
+    drag(&mut h, egui::pos2(450.0, 300.0), egui::pos2(850.0, 300.0));
     assert_eq!(h.state().s.state.facades.len(), 1);
     let f = h.state().s.state.facades[0].clone();
     assert!(f.p2[0] > f.p1[0] + 1.0 && (f.p1[1] - f.p2[1]).abs() < 0.2, "{:?} {:?}", f.p1, f.p2);
@@ -166,7 +169,7 @@ fn draw_drag_undo_with_the_mouse() {
     assert!(h.state().s.dirty.contains("new_facade") && h.state().unsaved);
 
     // drag the right end point upwards (screen) = +Y (world)
-    drag(&mut h, egui::pos2(1000.0, 300.0), egui::pos2(1000.0, 200.0));
+    drag(&mut h, egui::pos2(850.0, 300.0), egui::pos2(850.0, 200.0));
     let g = h.state().s.state.facades[0].clone();
     assert!(g.p2[1] > f.p2[1] + 0.5 && (g.p1[0] - f.p1[0]).abs() < 1e-9, "{:?} {:?}", g.p1, g.p2);
 
@@ -185,8 +188,18 @@ fn draw_drag_undo_with_the_mouse() {
     h.run_steps(3);
     drag(&mut h, egui::pos2(800.0, 350.0), egui::pos2(820.0, 450.0));
     assert_eq!(h.state().s.state.plans.len(), 1);
-    let p = &h.state().s.state.plans[0];
+    let p = h.state().s.state.plans[0].clone();
     assert!(p.z_top > p.z_bottom + 0.05);
+    // a new plan's cut line starts halfway; drag it up (screen) = higher
+    assert_eq!(p.cut_z, Some((p.z_bottom + p.z_top) / 2.0));
+    drag(&mut h, egui::pos2(600.0, 400.0), egui::pos2(600.0, 385.0));
+    let q = h.state().s.state.plans[0].clone();
+    let c = q.cut_z.unwrap();
+    assert!(c > p.cut_z.unwrap() + 0.05 && c <= q.z_top && (q.z_bottom, q.z_top) == (p.z_bottom, p.z_top), "{q:?}");
+    // never above the ceiling
+    drag(&mut h, egui::pos2(600.0, 385.0), egui::pos2(600.0, 150.0));
+    assert_eq!(h.state().s.state.plans[0].cut_z, Some(q.z_top));
+    shot(&mut h, "10a_cut_line");
     h.get_by_label("Add region").click();
     h.run_steps(3);
     assert_eq!(h.state().tab, View::Top);
@@ -531,4 +544,57 @@ fn duplicate_from_the_right_click_menu() {
     assert_eq!((f[1].p2, f[1].include_layout), ([5.0, 0.0], true));
     assert_eq!(h.state().primary(), Some(Key::Item(Kind::Facade, 1)));
     assert!(h.state().s.dirty.contains("Nord copy") && h.state().unsaved);
+}
+
+#[test]
+fn an_old_plan_gets_its_cut_line_from_one_click() {
+    if roof().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let old = "[[plans]]\nname = 'EG'\nz_bottom = 0.0\nz_top = 3.0\n\n\
+        [[plans.regions]]\nname = 'Wing'\npoints = [[-4.0, -4.0], [4.0, 5.0]]\nz_bottom = 1.0\nz_top = 2.0\n";
+    let toml = project(dir.path(), old);
+    let mut h = harness();
+    h.state_mut().load_project(&toml);
+    h.run_steps(3);
+    h.state_mut().select(Key::Item(Kind::Plan, 0), false);
+    h.run_steps(3);
+    assert_eq!(h.state().s.state.plans[0].cut_z, None);
+    h.get_by_label("Add cut line").click();
+    h.run_steps(3);
+    let p = &h.state().s.state.plans[0];
+    assert_eq!((p.cut_z, p.regions[0].cut_z), (Some(1.5), Some(1.5)));
+    assert!(h.state().unsaved);
+}
+
+#[test]
+fn the_cloud_list_folds_but_never_hides_a_missing_cloud() {
+    if roof().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let toml = project(dir.path(), "");
+    let mut h = harness();
+    h.state_mut().load_project(&toml);
+    h.run_steps(3);
+    assert!(h.query_by_label("roof").is_none(), "folded by default");
+    h.get_by_label("Clouds (1)").click();
+    h.run_steps(3);
+    h.get_by_label("roof");
+    h.get_by_label("Clouds (1)").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("roof").is_none());
+
+    // a missing cloud opens the list and says so in the header
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let gone = text.replace(&roof().unwrap().display().to_string(), "/nowhere/gone.laz");
+    std::fs::write(&toml, gone).unwrap();
+    let mut h = harness();
+    h.state_mut().load_project(&toml);
+    h.run_steps(3);
+    h.state_mut().dialogs.clear();
+    h.run_steps(3);
+    h.get_by_label("1 missing");
+    h.get_by_label("roof");
 }
