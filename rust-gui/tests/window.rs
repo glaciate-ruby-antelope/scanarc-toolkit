@@ -598,3 +598,32 @@ fn the_cloud_list_folds_but_never_hides_a_missing_cloud() {
     h.get_by_label("1 missing");
     h.get_by_label("roof");
 }
+
+#[test]
+fn the_filter_field_never_widens_the_side_panel() {
+    let mut h = harness();
+    h.run_steps(5);
+    let before = h.state().cfg.side_width;
+    h.state_mut().filter = "a long name nobody has".into();
+    h.run_steps(30);
+    assert!((h.state().cfg.side_width - before).abs() < 1.0, "{before} -> {}", h.state().cfg.side_width);
+}
+
+#[test]
+fn closing_during_a_render_only_asks_about_unsaved_edits() {
+    if roof().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let toml = project(dir.path(), ELEMENTS);
+    let mut h = harness();
+    h.state_mut().load_project(&toml);
+    until(&mut h, 60, "a render starts", |a| a.job.is_some());
+    h.state_mut().unsaved = true;
+    h.state_mut().act(Act::Close);
+    h.run_steps(3);
+    assert_eq!(h.state().dialogs.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), ["Unsaved changes"]);
+    h.get_by_label("Discard").click();
+    h.run_steps(3);
+    assert!(h.state().s.toml_path.is_none() && h.state().job.is_none());
+}

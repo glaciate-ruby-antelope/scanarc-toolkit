@@ -60,13 +60,11 @@ impl eframe::App for App {
             ui.add_enabled_ui(!locked, |ui| self.side_panel(ui));
         });
         self.cfg.side_width = side.response.rect.width();
-        if self.cfg.inspector {
-            let pad = Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(4, 6));
-            let r = Panel::right("inspector").frame(pad).resizable(true).default_size(self.cfg.inspector_width).min_size(280.0).show(ui, |ui| {
-                ui.add_enabled_ui(!locked, |ui| self.inspector(ui));
-            });
-            self.cfg.inspector_width = r.response.rect.width();
-        }
+        let pad = Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(4, 6));
+        let r = Panel::right("inspector").frame(pad).resizable(true).default_size(self.cfg.inspector_width).min_size(280.0).show(ui, |ui| {
+            ui.add_enabled_ui(!locked, |ui| self.inspector(ui));
+        });
+        self.cfg.inspector_width = r.response.rect.width();
         egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.canvases(ui, locked));
         self.windows(&ctx);
         self.modal(&ctx);
@@ -396,10 +394,6 @@ impl App {
                 if item(ui, true, "Show Log", "Ctrl+L") {
                     self.show_log = true;
                 }
-                let text = if self.cfg.inspector { "Hide Parameters" } else { "Show Parameters" };
-                if item(ui, true, text, "") {
-                    self.cfg.inspector = !self.cfg.inspector;
-                }
                 if item(ui, true, "Project Information", "") {
                     self.show_info = true;
                 }
@@ -541,9 +535,6 @@ impl App {
     }
 
     fn cloud_rows(&mut self, ui: &mut Ui) {
-        if self.s.state.clouds.is_empty() {
-            ui.weak("No point cloud yet. Add one, or drop a file here.");
-        }
         for i in 0..self.s.state.clouds.len() {
             let path = self.s.resolve_cloud(&self.s.state.clouds[i].path);
             let name = self.s.state.clouds[i].name.clone();
@@ -585,11 +576,15 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(title("Elements"));
             ui.add_space(8.0);
-            let w = ui.available_width() - if self.filter.is_empty() { 0.0 } else { 36.0 };
-            ui.add_sized([w, ROW], text_field(&mut self.filter).hint_text("Filter by name"));
-            if !self.filter.is_empty() && ui.add_sized([30.0, ROW], Button::new("x")).on_hover_text("Show all").clicked() {
-                self.filter.clear();
-            }
+            // right to left: the x first, then the field takes exactly what is
+            // left, so the row never asks for more than the panel (it grew)
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !self.filter.is_empty() && ui.add_sized([30.0, ROW], Button::new("x")).on_hover_text("Show all").clicked() {
+                    self.filter.clear();
+                }
+                let w = ui.available_width().floor();
+                ui.add_sized([w, ROW], text_field(&mut self.filter).hint_text("Filter by name"));
+            });
         });
         ui.add_space(4.0);
         Panel::bottom("add element").frame(Frame::NONE.inner_margin(egui::Margin { top: 8, ..Default::default() })).show_separator_line(false).show(ui, |ui| {
@@ -758,10 +753,7 @@ impl App {
 
     fn params(&mut self, ui: &mut Ui) {
         match self.primary() {
-            None => {
-                ui.add_space(20.0);
-                ui.vertical_centered(|ui| ui.weak("Select a section\nor draw one on the canvas."));
-            }
+            None => {}
             Some(Key::Region(p, r)) => self.region_params(ui, p, r),
             Some(Key::Item(k, i)) => self.item_params(ui, k, i),
         }
@@ -941,10 +933,6 @@ impl App {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let tip = "Show or hide the Parameters panel.";
-                    if ui.add(Button::selectable(self.cfg.inspector, "Parameters")).on_hover_text(tip).clicked() {
-                        self.cfg.inspector = !self.cfg.inspector;
-                    }
                     if ui.button("Fit").on_hover_text("Show the whole scan.").clicked() {
                         if self.tab == View::Top { self.top.fit_view() } else { self.side.fit_view() }
                     }

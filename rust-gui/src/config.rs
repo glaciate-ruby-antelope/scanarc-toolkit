@@ -21,8 +21,7 @@ pub struct Config {
     pub appearance: Appearance,
     pub window: [f32; 2],
     pub side_width: f32,
-    /// Parameters panel on the right: shown, width, folded groups
-    pub inspector: bool,
+    /// Parameters panel on the right: width, folded groups
     pub inspector_width: f32,
     pub folded: Vec<String>,
     /// cloud list unfolded (it always opens while a cloud is missing)
@@ -41,7 +40,7 @@ impl Config {
     /// Settings that are never saved (tests).
     pub fn in_memory() -> Self {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into());
-        Config { file: None, last_dir: home, appearance: Appearance::Auto, window: [1400.0, 860.0], side_width: 340.0, inspector: true, inspector_width: 360.0, folded: vec![], clouds_open: false, ui_scale: 1.0 }
+        Config { file: None, last_dir: home, appearance: Appearance::Auto, window: [1400.0, 860.0], side_width: 340.0, inspector_width: 360.0, folded: vec![], clouds_open: false, ui_scale: 1.0 }
     }
 
     pub fn load() -> Self {
@@ -66,7 +65,6 @@ impl Config {
         if let Some(w) = num(&v["inspector_width"], 280.0, 2000.0) {
             c.inspector_width = w;
         }
-        c.inspector = v["inspector"].as_bool().unwrap_or(true);
         c.clouds_open = v["clouds_open"].as_bool().unwrap_or(false);
         c.folded = v["folded"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
         c
@@ -76,7 +74,7 @@ impl Config {
         let Some(f) = &self.file else { return };
         let a = Appearance::ALL.iter().find(|a| a.0 == self.appearance).map(|a| a.1).unwrap_or("auto");
         let v = json!({"last_dir": self.last_dir, "appearance": a, "window": self.window, "side_width": self.side_width, "ui_scale": self.ui_scale,
-            "inspector": self.inspector, "inspector_width": self.inspector_width, "folded": self.folded, "clouds_open": self.clouds_open});
+            "inspector_width": self.inspector_width, "folded": self.folded, "clouds_open": self.clouds_open});
         if let Some(d) = f.parent() {
             let _ = std::fs::create_dir_all(d);
         }

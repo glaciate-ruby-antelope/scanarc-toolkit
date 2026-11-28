@@ -749,16 +749,8 @@ impl App {
                 let dir = self.s.toml_path.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or(self.cfg.last_dir.clone());
                 self.pick("Save project as", dir, false, true, false, FileAct::SaveAs);
             }
-            Act::Quit => {
-                if self.job.is_some() {
-                    self.ask("Render in progress", "An image is still being generated. Quit anyway and interrupt it?", vec![
-                        ("Quit anyway", Some(Act::QuitUnsaved)),
-                        ("Cancel", None),
-                    ]);
-                } else {
-                    self.act(Act::QuitUnsaved);
-                }
-            }
+            // a running render is simply stopped: only unsaved edits ask
+            Act::Quit => self.act(Act::QuitUnsaved),
             Act::QuitUnsaved => self.guard_unsaved("Save before closing?", Act::QuitNow),
             Act::QuitNow => self.quit(),
             Act::AddClouds => {

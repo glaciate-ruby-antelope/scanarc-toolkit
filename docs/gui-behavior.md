@@ -15,9 +15,11 @@ below has to survive the port. "Why" lines come from real bugs.
   **Elements** fills the rest: filter field, tree with roots
   Plans/Facades/Sections (a plan's regions nest under it), add buttons
   below; remove by right-click or Delete. No drag reorder while filtering.
-- Right: **Parameters** panel (resizable, hidden by the "Parameters" button
-  or Window menu) with foldable groups General / Geometry / Render. Width,
-  shown/hidden, folded groups and the clouds fold are kept in `gui.json`
+  The filter row is laid out right to left so it never asks for more than
+  the panel's width (a resizable panel grows to fit, frame after frame).
+- Empty areas stay empty: no hint text (the Add buttons are enough).
+- Right: **Parameters** panel (resizable, always shown) with foldable
+  groups General / Geometry / Render. Width, folded groups and the clouds fold are kept in `gui.json`
   (egui memory is not persisted).
 - Middle, tabs on top: **Elevation View** (side/XZ), **Plan View** (top/XY).
 - Splitter styles are set on each QSplitter, never on QMainWindow: a style
@@ -197,7 +199,8 @@ per (project, image) for the session. Never from the background queue.
 - Cancel must kill the whole process group: `CLOUD2SECTION_GUI_SUBPROCESS=1`
   makes the child call `setsid()`, `_kill_process_tree` uses `killpg` and then
   `waitForFinished(2000)`. Killing only the child orphans its workers.
-- Quitting during a render asks, then cancels everything.
+- Quitting or closing the project (Ctrl+W) during a render does not ask
+  (user's wish): it cancels everything; only unsaved edits ask first.
 
 ## Preview (top/side)
 
