@@ -514,6 +514,19 @@ impl App {
         }
     }
 
+    /// Copies of the selected elements (regions are copied with their plan).
+    pub fn duplicate_selected(&mut self) {
+        let mut items: Vec<(Kind, usize)> = self.sel.iter().filter_map(|k| if let Key::Item(k, i) = k { Some((*k, *i)) } else { None }).collect();
+        items.sort();
+        items.dedup();
+        let copies: Vec<Key> = items.into_iter().filter_map(|(k, i)| self.s.duplicate(k, i).map(|j| Key::Item(k, j))).collect();
+        if let Some(&first) = copies.first() {
+            self.mark_dirty();
+            self.select(first, false);
+            self.sel = copies;
+        }
+    }
+
     pub fn reorder(&mut self, kind: Kind, from: usize, to: usize) {
         if to == from || to == from + 1 {
             return;

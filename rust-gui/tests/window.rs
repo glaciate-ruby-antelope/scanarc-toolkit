@@ -512,3 +512,23 @@ fn a_shared_images_folder_is_noticed() {
     h.run_steps(3);
     assert!(h.state().dialogs.is_empty());
 }
+
+#[test]
+fn duplicate_from_the_right_click_menu() {
+    let mut h = harness();
+    h.run_steps(2);
+    let mut e = c2s::state::Element::new("Nord");
+    (e.p1, e.p2, e.include_layout) = ([0.0, 0.0], [5.0, 0.0], true);
+    h.state_mut().s.add(Kind::Facade, e);
+    h.run_steps(3);
+    h.get_by_label("Nord").click_secondary();
+    h.run_steps(3);
+    shot(&mut h, "16_row_menu");
+    h.get_by_label("Duplicate").click();
+    h.run_steps(3);
+    let f = &h.state().s.state.facades;
+    assert_eq!(f.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Nord", "Nord copy"]);
+    assert_eq!((f[1].p2, f[1].include_layout), ([5.0, 0.0], true));
+    assert_eq!(h.state().primary(), Some(Key::Item(Kind::Facade, 1)));
+    assert!(h.state().s.dirty.contains("Nord copy") && h.state().unsaved);
+}

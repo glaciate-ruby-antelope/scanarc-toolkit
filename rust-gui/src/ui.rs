@@ -150,7 +150,7 @@ fn list_row(ui: &mut Ui, on: bool, text: &str, note: &str, bad: bool) -> egui::R
     let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click_and_drag());
     let v = ui.visuals();
     if on || r.hovered() {
-        ui.painter().rect_filled(rect, 6.0, if on { v.selection.bg_fill } else { v.faint_bg_color });
+        ui.painter().rect_filled(rect, 0.0, if on { v.selection.bg_fill } else { v.faint_bg_color });
     }
     let colour = if bad { RED } else if on { v.selection.stroke.color } else { v.text_color() };
     let weak = if bad { RED } else { v.weak_text_color() };
@@ -606,6 +606,9 @@ impl App {
         r.context_menu(|ui| {
             if ui.button("Rename").clicked() {
                 self.start_rename(key);
+            }
+            if matches!(key, Key::Item(..)) && ui.button("Duplicate").clicked() {
+                self.duplicate_selected();
             }
             if ui.button("Remove").clicked() {
                 self.ask_delete();

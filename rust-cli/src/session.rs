@@ -368,6 +368,31 @@ impl Session {
         index
     }
 
+    /// A copy of an element (with its regions) at the end of its list, so no
+    /// other element is renumbered or renamed; returns its index. Sections
+    /// take the next letter, others "<name> copy" (then "copy 2"...), a name
+    /// no element uses. A fixed drawing number is not copied.
+    pub fn duplicate(&mut self, kind: Kind, index: usize) -> Option<usize> {
+        let src = self.state.items(kind).get(index)?;
+        let base = format!("{} copy", src.name.trim());
+        let mut e = src.copy();
+        (e.name, e.drawing_number) = (String::new(), None);
+        self.state.items_mut(kind).push(e);
+        let i = self.state.items(kind).len() - 1;
+        let name = if kind == Kind::Section {
+            section_letter_name(i)
+        } else {
+            // unused even as a plain name, so no other element's identity changes
+            let taken: BTreeSet<String> = self.state.elements().map(|(_, e)| name_key(&e.name)).collect();
+            (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") })
+                .find(|c| !taken.contains(&name_key(c))).unwrap()
+        };
+        self.state.items_mut(kind)[i].name = name;
+        let id = self.id_of(kind, i);
+        self.enqueue(&id);
+        Some(i)
+    }
+
     /// Move an element within its list; returns its new position.
     pub fn reorder(&mut self, kind: Kind, from: usize, to: usize) -> Option<usize> {
         let items = self.state.items_mut(kind);
@@ -690,4 +715,31 @@ pub fn run_script(toml: &Path, ops: &J) -> Result<J, String> {
     Ok(json!({
         "dirty": s.dirty, "stale": s.stale_names(), "ids": s.ids(), "toml": crate::state::to_toml(&s.state),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Region;
+
+    #[test]
+    fn duplicate_appends_a_free_copy() {
+        let mut st = State::new("01/01/2026");
+        let mut plan = Element::new("EG");
+        (plan.drawing_number, plan.building) = (Some(210), "Haus A".into());
+        plan.regions.push(Region { name: "r".into(), p1: [0.0, 0.0], p2: [1.0, 1.0], z_bottom: 0.0, z_top: 2.0, angle_deg: 0.0 });
+        st.plans = vec![plan, Element::new("EG copy")];
+        st.facades = vec![Element::new("Nord")];
+        st.sections = vec![Element::new("A - A")];
+        let mut s = Session::new(st, None);
+        let i = s.duplicate(Kind::Plan, 0).unwrap();
+        let (orig, copy) = (&s.state.plans[0], &s.state.plans[i]);
+        assert_eq!((i, copy.name.as_str(), copy.drawing_number), (2, "EG copy 2", None));
+        assert_eq!((copy.building.as_str(), copy.regions.len()), ("Haus A", 1));
+        assert_ne!(orig.uid, copy.uid);
+        assert_eq!(s.state.plans[1].name, "EG copy", "others untouched");
+        let (f, c) = (s.duplicate(Kind::Facade, 0).unwrap(), s.duplicate(Kind::Section, 0).unwrap());
+        assert_eq!((s.state.facades[f].name.as_str(), s.state.sections[c].name.as_str()), ("Nord copy", "B - B"));
+        assert!(s.duplicate(Kind::Facade, 9).is_none());
+    }
 }

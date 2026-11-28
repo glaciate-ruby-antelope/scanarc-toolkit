@@ -100,6 +100,11 @@ impl Element {
             regions: Vec::new(),
         }
     }
+
+    /// The same element as a new one (its own identity this session).
+    pub fn copy(&self) -> Self {
+        Element { uid: next_uid(), ..self.clone() }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]

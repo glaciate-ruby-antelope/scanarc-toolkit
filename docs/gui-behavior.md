@@ -31,6 +31,11 @@ below has to survive the port. "Why" lines come from real bugs.
 - **Window**: Show Log (Ctrl+L) / Project Information / Appearance (Follow
   System, Light, Dark) / About
 
+## Look
+
+- Straight corners everywhere (user's wish): widget, window, menu and card
+  radii are 0 in `style.rs`; keep any new frame or painted box square.
+
 ## Light/dark appearance (`theme.py`)
 
 - Follows the desktop setting live on GNOME and KDE via the
@@ -226,6 +231,11 @@ per (project, image) for the session. Never from the background queue.
   already open document.
 - Extended selection. Use `itemSelectionChanged`, not `currentItemChanged`.
   Multi-delete goes by descending index in each category.
+- Right-click Duplicate (`Session::duplicate`) appends the copy at the end of
+  its list, so no other element is renumbered or renamed (traced work in
+  FreeCAD follows names). Sections take the next letter; others get
+  "<name> copy", a name no element uses even on another building. A fixed
+  `drawing_number` is not copied.
 - No "Generate" button: the queue and staleness check converge by themselves.
 
 ## Duplicate element names

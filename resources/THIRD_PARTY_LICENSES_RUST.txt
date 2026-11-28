@@ -10647,7 +10647,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ============================================================================
-Used by: yeslogic-fontconfig-sys 6.0.1 (LICENSE)
+Used by: yeslogic-fontconfig-sys 6.0.2 (LICENSE)
 ============================================================================
 
 The MIT License (MIT)

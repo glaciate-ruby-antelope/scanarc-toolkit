@@ -116,7 +116,8 @@ fn pal(dark: bool) -> Pal {
 fn palette(dark: bool) -> Visuals {
     let p = pal(dark);
     let mut v = if dark { Visuals::dark() } else { Visuals::light() };
-    let r = CornerRadius::same(8);
+    // straight corners everywhere (user's wish): no rounding
+    let r = CornerRadius::ZERO;
     for (w, fill, text) in [
         (&mut v.widgets.noninteractive, p.card, p.text),
         (&mut v.widgets.inactive, p.button, p.text),
@@ -136,8 +137,8 @@ fn palette(dark: bool) -> Visuals {
     v.panel_fill = p.window;
     v.window_fill = p.card;
     v.window_stroke = Stroke::new(1.0, p.line);
-    v.window_corner_radius = CornerRadius::same(14);
-    v.menu_corner_radius = CornerRadius::same(10);
+    v.window_corner_radius = CornerRadius::ZERO;
+    v.menu_corner_radius = CornerRadius::ZERO;
     let shadow = Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(if dark { 120 } else { 50 }) };
     v.window_shadow = shadow;
     v.popup_shadow = shadow;
@@ -151,10 +152,10 @@ fn palette(dark: bool) -> Visuals {
     v
 }
 
-/// A white (dark grey) rounded panel.
+/// A white (dark grey) panel with straight corners.
 pub fn card(ui: &Ui) -> Frame {
     let p = pal(ui.visuals().dark_mode);
-    Frame::NONE.fill(p.card).corner_radius(12).inner_margin(Margin::same(12)).stroke(Stroke::new(1.0, p.line))
+    Frame::NONE.fill(p.card).inner_margin(Margin::same(12)).stroke(Stroke::new(1.0, p.line))
 }
 
 pub fn title(text: &str) -> RichText {
