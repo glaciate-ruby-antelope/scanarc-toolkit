@@ -28,27 +28,33 @@ fn printer() -> impl Fn(usize, usize, &str) + Sync {
     }
 }
 
-/// `pano import`: prints "Tiles ready: <folder>" once the panoramas can be
-/// viewed, then "Done: <folder>" once the elevation data is written too.
-pub fn import(e57: &Path) -> R<String> {
+/// `pano import <e57> [-o FOLDER]`: converts into `FOLDER/<stem> (converted)`
+/// (the project's Panoramas folder), else next to the .e57. Prints
+/// "Tiles ready: <folder>" once the panoramas can be viewed, then
+/// "Done: <folder>" once the elevation data is written too.
+pub fn import(e57: &Path, root: Option<&Path>) -> R<String> {
     if !source::is_e57(e57) {
         return Err(err(format!("{}: not an .e57 file", e57.display())));
     }
-    if !source::needs_import(e57) {
-        return Ok(format!("Done: {}\n", source::folder_of(e57).display()));
+    if !source::needs_import(e57, root) {
+        return Ok(format!("Done: {}\n", source::folder_of(e57, root).display()));
     }
-    let dest = source::import(e57, &printer(), &|d| println!("Tiles ready: {}", d.display())).map_err(err)?;
+    let dest = source::import(e57, root, &printer(), &|d| println!("Tiles ready: {}", d.display())).map_err(err)?;
     Ok(format!("Done: {}\n", dest.display()))
 }
 
-/// The project's panorama source (`[project] panoramas`), resolved against the TOML.
-pub fn project_source(toml: &Path) -> R<(PathBuf, crate::state::State)> {
+/// The project's panoramas (`source::project_panoramas`), its state and its
+/// own folder (`files`, when it has one).
+pub fn project_source(toml: &Path) -> R<(PathBuf, crate::state::State, Option<PathBuf>)> {
     let st = crate::state::load(toml, "").map_err(err)?;
-    if st.project.panoramas.is_empty() {
-        return Err(err("The project has no panoramas (add them in the Panorama View, or set panoramas = \"...\" under [project])."));
-    }
     let base = toml.parent().unwrap_or(Path::new(""));
-    Ok((base.join(&st.project.panoramas), st))
+    let key = (!st.project.panoramas.is_empty()).then(|| base.join(&st.project.panoramas));
+    let clouds: Vec<PathBuf> = st.clouds.iter().map(|c| base.join(&c.path)).collect();
+    let files = (!st.project.files.is_empty()).then(|| base.join(&st.project.files));
+    match source::project_panoramas(key, &clouds, &mut |p| source::e57_has_photos(p)) {
+        Some(src) => Ok((src, st, files)),
+        None => Err(err("The project has no panoramas (an .e57 with photos, or 360 jpgs without point clouds).")),
+    }
 }
 
 /// `export web <toml> --code CODE [-o LOCATION]`: the password-protected web
@@ -60,11 +66,12 @@ pub fn export_web(toml: &Path, code: &str, location: Option<&Path>) -> R<(String
     if code.is_empty() || !code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Err(err("The project code may only use letters, digits, - and _."));
     }
-    let (src, st) = project_source(toml)?;
-    if source::needs_import(&src) {
-        source::import(&src, &printer(), &|_| {}).map_err(err)?;
+    let (src, st, files) = project_source(toml)?;
+    let root = crate::folders::sub(files.as_deref(), crate::folders::PANORAMAS);
+    if source::needs_import(&src, root.as_deref()) {
+        source::import(&src, root.as_deref(), &printer(), &|_| {}).map_err(err)?;
     }
-    let opened = source::open(&src).map_err(err)?;
+    let opened = source::open(&src, root.as_deref()).map_err(err)?;
     let p = &st.project;
     let frame = source::Frame::new([p.origin_e, p.origin_n, p.origin_elevation], p.north_deg, source::station_bounds(&opened.panos));
 
@@ -86,10 +93,13 @@ pub fn export_web(toml: &Path, code: &str, location: Option<&Path>) -> R<(String
         None => None,
     };
 
-    let location = match location {
-        Some(l) => l.to_path_buf(),
-        None => toml.parent().unwrap_or(Path::new("")).to_path_buf(),
+    // default: the project's Web folder, else next to the TOML
+    let location = match (location, crate::folders::sub(files.as_deref(), crate::folders::WEB)) {
+        (Some(l), _) => l.to_path_buf(),
+        (None, Some(w)) => w,
+        (None, None) => toml.parent().unwrap_or(Path::new("")).to_path_buf(),
     };
+    std::fs::create_dir_all(&location).map_err(|e| err(format!("{}: {e}", location.display())))?;
     let location = std::path::absolute(&location).unwrap_or(location);
     let today = ScreenshotNamer::today(); // YYYY-MM-DD
     let folder_name = format!("{today}_{code}");

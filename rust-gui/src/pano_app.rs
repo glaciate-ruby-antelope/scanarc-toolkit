@@ -2,18 +2,18 @@
 //! project, the left tools panel, and File > Export > Web.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver};
 
 use crate::app::App;
 use crate::pano::PanoEv;
 use crate::style::{primary, ROW};
 use eframe::egui::{self, Align, Button, Layout, Modal, Ui};
 
-/// Export > Web: asking for the project code, then the folder, then running.
+/// Export > Web: asking for the project code, then running (into the
+/// project's Web folder).
 pub struct WebExport {
     pub code: String,
     pub asking: bool,
-    pick: Option<Receiver<Option<PathBuf>>>,
+    start: bool,
     proc: Option<crate::proc::Proc>,
     text: String,
 }
@@ -24,13 +24,23 @@ impl App {
         [p.origin_e, p.origin_n, p.origin_elevation]
     }
 
+    /// What the Panorama tab shows (`source::project_panoramas`): an .e57
+    /// (named, or the first cloud with photos), or 360 jpgs without clouds.
+    pub fn project_panoramas(&mut self) -> Option<PathBuf> {
+        let clouds = self.s.cloud_paths();
+        let photos = &mut self.pano.photos;
+        let mut has = |p: &std::path::Path| *photos.entry(p.to_path_buf()).or_insert_with(|| c2s::pano::source::e57_has_photos(p));
+        c2s::pano::source::project_panoramas(self.s.panorama_path(), &clouds, &mut has)
+    }
+
     /// Every frame, before drawing.
     pub fn pano_frame(&mut self, gl: Option<&std::sync::Arc<eframe::glow::Context>>) {
         let ctx = self.ctx.clone();
         let (origin, north) = (self.origin(), self.s.state.project.north_deg);
-        let src = self.s.panorama_path();
+        let src = self.project_panoramas();
+        let dirs = self.s.files_sub(c2s::folders::PANORAMAS).zip(self.s.files_sub(c2s::folders::SCREENSHOTS));
         // an .e57 still to import waits until the tab is shown
-        self.pano.set_source(src, origin, north, &self.cli, &ctx, self.pano_tab);
+        self.pano.set_source(src, dirs, origin, north, &self.cli, &ctx, self.pano_tab);
         self.pano.trackpad = self.extras.as_ref().and_then(|x| x.trackpad());
         let evs = self.pano.poll(gl, &ctx, origin, north);
         self.pano_events(evs);
@@ -59,7 +69,7 @@ impl App {
         if !st.is_empty() && inside * 2 < st.len() {
             self.warn("Panoramas and clouds do not match", format!(
                 "Only {inside} of {} panorama stations lie on the point clouds. The panoramas probably come from another registration or \
-                 coordinate system, so the dots on the Plan View and the measurements would not match the drawings.",
+                 coordinate system, so the dots on the Plan tab and the measurements would not match the drawings.",
                 st.len()
             ));
         }
@@ -70,13 +80,9 @@ impl App {
             match e {
                 PanoEv::Warn(t, x) => self.warn(&t, x),
                 PanoEv::Status(t) => self.say(t, 5),
-                PanoEv::Chosen(p) => {
-                    let stored = self.s.store_cloud_path(&p);
-                    if stored != self.s.state.project.panoramas {
-                        self.s.state.project.panoramas = stored;
-                        self.mark_dirty();
-                    }
-                    self.pano_tab = true;
+                PanoEv::Pick => {
+                    let dir = self.pano.source.as_deref().and_then(|s| s.parent()).map(PathBuf::from).unwrap_or(self.cfg.last_dir.clone());
+                    self.pick("Open panoramas", dir, crate::app::Pick::Panoramas, false, false, crate::app::FileAct::Panoramas);
                 }
             }
         }
@@ -112,11 +118,24 @@ impl App {
             self.pano.cam = c2s::pano::view::Camera { yaw: y.to_radians(), pitch: p.to_radians(), fov: f };
         }
         let ready = self.pano.current.is_some() && self.pano.wanted.is_none();
+        // C2S_SELFTEST_MEASURE=1: a horizontal measurement next to the station (the panel's result layout)
+        if ready && std::env::var_os("C2S_SELFTEST_MEASURE").is_some() && self.pano.points.is_empty() {
+            if let Some(p) = self.pano.current.and_then(|i| self.pano.opened.as_ref()?.panos.get(i)?.position) {
+                self.pano.tool = Some(crate::pano::Tool::Horizontal);
+                self.pano.points = vec![[p[0] + 1.0, p[1] + 2.0, p[2] - 1.5], [p[0] + 4.25, p[1] + 5.5, p[2] - 1.2]];
+            }
+        }
         if std::env::var_os("C2S_SELFTEST_VERBOSE").is_some() {
             eprintln!("selftest: stage {} opened {} current {:?} wanted {:?} error {:?} import {}", STAGE.load(SeqCst), self.pano.opened.is_some(), self.pano.current, self.pano.wanted, self.pano.error, self.pano.importing());
         }
+        // a picture of the window even when the panoramas never open (after ~10 s)
+        static FRAMES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let timed_out = FRAMES.fetch_add(1, SeqCst) == 600;
+        if timed_out {
+            eprintln!("selftest: timeout, saving the window as it is");
+        }
         let n = if ready && STAGE.load(SeqCst) >= 1 { STAGE.fetch_add(1, SeqCst) } else { 0 };
-        if n == 5 {
+        if n == 5 || timed_out {
             let ctx = self.ctx.clone();
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
                 let (w, h) = (img.size[0], img.size[1]);
@@ -136,15 +155,41 @@ impl App {
     }
 
     /// The left panel on the Panorama View tab.
+    /// The file chooser answered "Open panoramas": an .e57 joins the project
+    /// (it may sit with clouds); 360 jpgs are a project of their own.
+    pub fn panoramas_chosen(&mut self, file: &std::path::Path) {
+        use c2s::pano::source;
+        let set = |app: &mut App, p: &std::path::Path| {
+            let stored = app.s.store_cloud_path(p);
+            if stored != app.s.state.project.panoramas {
+                app.s.state.project.panoramas = stored;
+                app.mark_dirty();
+            }
+            app.pano_tab = true;
+        };
+        if source::is_e57(file) {
+            if !source::e57_has_photos(file) {
+                return self.warn("No photos", format!("{} holds no photos.", c2s::state::file_name(file)));
+            }
+            return set(self, file);
+        }
+        let dir = if file.is_dir() { file.to_path_buf() } else { file.parent().map(PathBuf::from).unwrap_or_default() };
+        let st = &self.s.state;
+        if st.clouds.is_empty() && st.facades.is_empty() && st.sections.is_empty() && st.plans.is_empty() {
+            return set(self, &dir);
+        }
+        let text = "Point clouds and 360 jpg photos are not loaded together.\n\nThe photos open as a new project of their own; \
+                    this project stays as it is.";
+        self.ask("Open 360 photos", text, vec![("New project", Some(crate::app::Act::PanoProject(dir))), ("Cancel", None)]);
+    }
+
     pub fn pano_panel(&mut self, ui: &mut Ui) {
-        let e57s: Vec<(String, PathBuf)> = self.s.state.clouds.iter().map(|c| (c.name.clone(), self.s.resolve_cloud(&c.path)))
-            .filter(|(_, p)| c2s::pano::source::is_e57(p) && p.exists()).collect();
         // not while importing: the export would start a second import into the same folder
         let can_export = self.web.is_none() && self.pano.opened.is_some() && !self.pano.importing();
         let (evs, export) = crate::style::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(ui.available_height());
-            self.pano.panel(ui, &e57s, can_export)
+            self.pano.panel(ui, can_export)
         }).inner;
         self.pano_events(evs);
         if export {
@@ -163,8 +208,8 @@ impl App {
         if self.web.is_some() {
             return;
         }
-        if self.s.state.project.panoramas.is_empty() {
-            return self.warn("No panoramas", "Open the panoramas in the Panorama View first.");
+        if self.pano.opened.is_none() {
+            return self.warn("No panoramas", "This project has no panoramas to export.");
         }
         if self.pano.importing() {
             return self.warn("Import still running", "Wait until the panorama import has finished.");
@@ -173,7 +218,7 @@ impl App {
             return self.warn("Save the project first", "The web export is made from the saved project file.");
         }
         let code = self.s.state.project.project_code.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
-        self.web = Some(WebExport { code, asking: true, pick: None, proc: None, text: String::new() });
+        self.web = Some(WebExport { code, asking: true, start: false, proc: None, text: String::new() });
     }
 
     /// The project-code question.
@@ -188,7 +233,8 @@ impl App {
             ui.set_max_width(520.0);
             ui.heading("Export to web");
             ui.add_space(6.0);
-            ui.label("Project code (letters, digits, - and _). The export folder is named YYYY-MM-DD_<code>, which is also its folder name on the server.");
+            ui.label("Project code (letters, digits, - and _). The export folder is named YYYY-MM-DD_<code>, which is also its folder name on the server. \
+                      It is written into the project's Web folder, with the login PDF beside it.");
             ui.add_space(6.0);
             let t = ui.add(egui::TextEdit::singleline(&mut w.code).desired_width(f32::INFINITY));
             t.request_focus();
@@ -201,7 +247,7 @@ impl App {
                 if ui.add(Button::new("Cancel").min_size(egui::vec2(84.0, ROW))).clicked() {
                     cancel = true;
                 }
-                if ui.add_enabled(ok, primary("Choose folder ...").min_size(egui::vec2(84.0, ROW))).clicked() {
+                if ui.add_enabled(ok, primary("Export").min_size(egui::vec2(84.0, ROW))).clicked() {
                     go = true;
                 }
             });
@@ -213,48 +259,37 @@ impl App {
             self.web = None;
         } else if go {
             w.asking = false;
-            let (tx, rx) = channel();
-            let (ctx2, dir) = (ctx.clone(), self.s.toml_path.as_ref().and_then(|t| t.parent()).map(|b| b.to_path_buf()).unwrap_or_default());
-            std::thread::spawn(move || {
-                let _ = tx.send(rfd::FileDialog::new().set_title("Folder for the web export").set_directory(dir).pick_folder());
-                ctx2.request_repaint();
-            });
-            w.pick = Some(rx);
+            w.start = true;
         }
     }
 
     fn poll_web(&mut self) {
         let Some(w) = &mut self.web else { return };
-        if let Some(rx) = &w.pick {
-            match rx.try_recv() {
-                Ok(Some(folder)) => {
-                    w.pick = None;
-                    let code = w.code.clone();
-                    // the export reads the saved file: save pending edits first
-                    if self.unsaved && !self.write_project() {
-                        self.web = None;
-                        return;
+        if w.start {
+            w.start = false;
+            let code = w.code.clone();
+            // the export reads the saved file: save pending edits first (this
+            // also gives an old project its own folder)
+            if self.unsaved && !self.write_project() {
+                self.web = None;
+                return;
+            }
+            let Some(toml) = self.s.toml_path.clone() else { return };
+            let args: Vec<String> = ["export", "web"].map(String::from).into_iter()
+                .chain([toml.display().to_string(), "--code".into(), code]).collect();
+            let ctx = self.ctx.clone();
+            self.log.text += "\nExport to web\n";
+            match crate::proc::Proc::spawn(&self.cli, &args, move || ctx.request_repaint()) {
+                Ok(p) => {
+                    if let Some(w) = &mut self.web {
+                        w.proc = Some(p);
                     }
-                    let Some(toml) = self.s.toml_path.clone() else { return };
-                    let args: Vec<String> = ["export", "web"].map(String::from).into_iter()
-                        .chain([toml.display().to_string(), "--code".into(), code, "-o".into(), folder.display().to_string()]).collect();
-                    let ctx = self.ctx.clone();
-                    self.log.text += &format!("\nExport to web: {}\n", folder.display());
-                    match crate::proc::Proc::spawn(&self.cli, &args, move || ctx.request_repaint()) {
-                        Ok(p) => {
-                            if let Some(w) = &mut self.web {
-                                w.proc = Some(p);
-                            }
-                            self.say("Exporting to web ...", 3600);
-                        }
-                        Err(e) => {
-                            self.web = None;
-                            self.warn("Export failed", e.to_string());
-                        }
-                    }
+                    self.say("Exporting to web ...", 3600);
                 }
-                Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => self.web = None,
-                Err(_) => {}
+                Err(e) => {
+                    self.web = None;
+                    self.warn("Export failed", e.to_string());
+                }
             }
             return;
         }

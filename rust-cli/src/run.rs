@@ -627,25 +627,29 @@ fn render_stream_group(jobs: &[&Job], cds: &[CloudDef], proj: &Project, transfor
     let feed = E57Feed::new(cds, *transform);
     let label = jobs.iter().zip(&prepared).filter(|(_, p)| p.is_ok()).map(|(j, _)| j.name.as_str()).collect::<Vec<_>>().join(", ");
     let mut prog = progress_echo(&label);
-    let mut results = render::run_stream_jobs(&feed, states, shared_pass_budget(), &mut prog).into_iter();
     let dk = proj.dark_background;
-    jobs.iter()
-        .zip(prepared)
-        .map(|(j, p)| {
-            let mode = p?;
-            let r = results.next().unwrap()?;
-            let mut img = r.render.img;
-            if let (Some(hit), Some((_, _, _, Some(cps)))) = (r.cut.as_ref(), j.vertical.as_ref()) {
-                if *cps > 0 {
-                    render::paint_cut_pixels(&mut img, hit, *cps, dk);
-                }
+    // states hold only the jobs that prepared fine: their places in `jobs`
+    let ok: Vec<usize> = prepared.iter().enumerate().filter(|(_, p)| p.is_ok()).map(|(i, _)| i).collect();
+    // each image is saved as soon as its batch is done (memory: one batch)
+    let mut save = |k: usize, r: Result<render::StreamRender, String>| -> Result<J, String> {
+        let (j, mode) = (jobs[ok[k]], prepared[ok[k]].clone()?);
+        let r = r?;
+        let mut img = r.render.img;
+        if let (Some(hit), Some((_, _, _, Some(cps)))) = (r.cut.as_ref(), j.vertical.as_ref()) {
+            if *cps > 0 {
+                render::paint_cut_pixels(&mut img, hit, *cps, dk);
             }
-            if let (Some(hit), Some(plan)) = (r.cut.as_ref(), j.plan.as_ref()) {
-                render::paint_cut_pixels(&mut img, hit, plan_cut_px(plan)?, dk);
-            }
-            emit(j, &img, &r.render.grid, &mode, proj)
-        })
-        .collect()
+        }
+        if let (Some(hit), Some(plan)) = (r.cut.as_ref(), j.plan.as_ref()) {
+            render::paint_cut_pixels(&mut img, hit, plan_cut_px(plan)?, dk);
+        }
+        emit(j, &img, &r.render.grid, &mode, proj)
+    };
+    let mut saved = render::run_stream_jobs(&feed, states, shared_pass_budget(), &mut prog, &mut save).into_iter();
+    prepared.into_iter().map(|p| match p {
+        Ok(_) => saved.next().unwrap(),
+        Err(e) => Err(e),
+    }).collect()
 }
 
 fn read_json(p: &Path) -> Option<J> {
@@ -937,7 +941,9 @@ pub fn run(toml: &Path, only: &[String], jobs: i64, no_macro: bool, res_dir: &Pa
 
     let meta_path = proj.output_dir.join("sections.json");
     let macro_name = py_str(&proj.name).replace(' ', "_");
-    let macro_path = toml.parent().unwrap_or(Path::new("")).join(format!("{macro_name}.FCMacro"));
+    let cad = crate::folders::cad_dir(toml, proj.files_dir.as_deref());
+    let _ = std::fs::create_dir_all(&cad);
+    let macro_path = cad.join(format!("{macro_name}.FCMacro"));
     let n_fresh = images.len();
     if filter.is_some() {
         images = merge_images(images, &meta_path, &proj);

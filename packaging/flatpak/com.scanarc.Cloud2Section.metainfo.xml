@@ -26,7 +26,7 @@
       tone mapping; a surface mode renders the outermost RGB surface instead.
     </p>
     <p>
-      The Panorama View shows the scanner's 360 degree photos (BLK360 jpg/txt
+      The Panorama tab shows the scanner's 360 degree photos (BLK360 jpg/txt
       exports or E57 files with photos), with measuring tools, and exports them
       as a password-protected website.
     </p>
@@ -48,6 +48,7 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.74.0" date="2026-11-29" />
     <release version="0.73.0" date="2026-11-29" />
     <release version="0.72.1" date="2026-11-29" />
     <release version="0.72.0" date="2026-11-28" />

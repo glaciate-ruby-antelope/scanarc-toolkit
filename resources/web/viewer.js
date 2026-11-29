@@ -363,10 +363,9 @@ zeroClearBtn.addEventListener("click", () => {
   updateZeroStatus();
 });
 
-// Local and global coordinates render into two visually separate boxed
-// sections (like the Local Zero box below them), each coordinate on its
-// own line -- never comma-joined or interleaved, so the two coordinate
-// systems can't be misread as one mixed list.
+// The measured distance shows first (measureExtra); project and LV95
+// coordinates follow in two separate folded boxes (<details>), each
+// coordinate on its own line, so the two systems are never one mixed list.
 const localResultBox = document.getElementById("localResultBox");
 const globalResultBox = document.getElementById("globalResultBox");
 const localRows = document.getElementById("localRows");
@@ -399,25 +398,38 @@ function clearResultBoxes() {
 // Point A / Point B for the height tool; null for the single-point tool.
 function showResultBoxes(points) {
   clearResultBoxes();
-  const hasLocal = !!localZero;
-  localResultBox.hidden = !hasLocal;
-  globalResultBox.hidden = false;
+  // Positions are LV95 only when the export knew the georeference (it then
+  // fixes a local zero away from 0/0); otherwise they are already project
+  // coordinates and there is no LV95 box.
+  const zero = localZero || { e: 0, n: 0, alt: 0, north: 0 };
+  const hasLv95 = !!localZero && (localZero.e !== 0 || localZero.n !== 0);
+  localResultBox.hidden = false;
+  globalResultBox.hidden = !hasLv95;
   for (const { label, abs } of points) {
-    if (hasLocal) {
-      if (label) addPointLabel(localRows, label);
-      // Project coordinates: Cloud Viewer's export adds `north` (degrees
-      // clockwise from project +Y), the drawings' rotation.
-      const r = -(localZero.north || 0) * Math.PI / 180;
-      const dx = abs.x - localZero.e, dy = abs.y - localZero.n;
-      addRow(localRows, `E: ${(Math.cos(r) * dx - Math.sin(r) * dy).toFixed(3)}`);
-      addRow(localRows, `N: ${(Math.sin(r) * dx + Math.cos(r) * dy).toFixed(3)}`);
-      addRow(localRows, `Z: ${(abs.z - localZero.alt).toFixed(3)}`);
-    }
+    if (label) addPointLabel(localRows, label);
+    // Project coordinates: Cloud Viewer's export adds `north` (degrees
+    // clockwise from project +Y), the drawings' rotation.
+    const r = -(zero.north || 0) * Math.PI / 180;
+    const dx = abs.x - zero.e, dy = abs.y - zero.n;
+    addRow(localRows, `E: ${(Math.cos(r) * dx - Math.sin(r) * dy).toFixed(3)}`);
+    addRow(localRows, `N: ${(Math.sin(r) * dx + Math.cos(r) * dy).toFixed(3)}`);
+    addRow(localRows, `Z: ${(abs.z - zero.alt).toFixed(3)}`);
+    if (!hasLv95) continue;
     if (label) addPointLabel(globalRows, label);
-    addRow(globalRows, `X: ${abs.x.toFixed(3)}`);
-    addRow(globalRows, `Y: ${abs.y.toFixed(3)}`);
+    addRow(globalRows, `E: ${abs.x.toFixed(3)}`);
+    addRow(globalRows, `N: ${abs.y.toFixed(3)}`);
     addRow(globalRows, `Z: ${abs.z.toFixed(3)}`);
   }
+}
+
+// The headline: what was measured, then the distance in large type.
+function showDistance(what, metres) {
+  measureExtra.replaceChildren();
+  measureExtra.append(what);
+  const v = document.createElement("span");
+  v.className = "value";
+  v.textContent = `${metres.toFixed(2)} m`;
+  measureExtra.appendChild(v);
 }
 
 function showMeasureReadout(text) {
@@ -589,7 +601,7 @@ function handleMeasureClick(e) {
         ]);
         if (measureMode === "height") {
           const dz = Math.abs(result.z - measureFirstPoint.z);
-          measureExtra.textContent = `Height (ΔZ): ${dz.toFixed(2)} m`;
+          showDistance("Height difference", dz);
         } else {
           // Same L-shaped line as the height tool (addMeasureLine's
           // horizontal leg already runs at Point A's elevation from A over
@@ -597,7 +609,7 @@ function handleMeasureClick(e) {
           // distance), just reporting that leg's length as the headline
           // number instead of the vertical leg's.
           const dh = Math.hypot(result.x - measureFirstPoint.x, result.y - measureFirstPoint.y);
-          measureExtra.textContent = `Horizontal distance: ${dh.toFixed(2)} m`;
+          showDistance("Horizontal distance", dh);
         }
         measureFirstPoint = null; // ready for a new pair
       }

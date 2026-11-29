@@ -872,7 +872,7 @@ pub struct Plane {
 
 /// One streaming render as a state machine, so several jobs over the same
 /// clouds can share each read of the file (`run_stream_jobs`): pass 1 per
-/// unit, then `begin_pass2`, pass 2 per unit, `finish`. Every job sees the
+/// unit, then `plan_pass2` + `alloc_pass2`, pass 2 per unit, `finish`. Every job sees the
 /// units in the same order as when it runs alone, so its output is the same.
 pub enum StreamJob {
     Xray {
@@ -951,19 +951,19 @@ impl StreamJob {
     }
 
     /// Grid from pass 1 (+ surface auto cell); allocates pass-2 state.
-    pub fn begin_pass2(&mut self) -> Result<(), String> {
+    /// After pass 1: the job's grid (cheap). Its pass-2 memory comes later,
+    /// with `alloc_pass2`, only when its batch is read.
+    pub fn plan_pass2(&mut self) -> Result<(), String> {
         match self {
-            StreamJob::Xray { pl, cell, n_layers, padding, cut_spec, p1, g, acc, cut, .. } => {
+            StreamJob::Xray { pl, cell, padding, p1, g, .. } => {
                 if p1.total == 0 {
                     return Err(Self::no_points(pl));
                 }
                 let gg = grid_from_hist(p1, *cell, 0.001, *padding)?;
                 *p1 = Pass1::new();
-                *acc = Some(engine::Xray::new(gg.n_cols, gg.n_rows, *n_layers, 0).map_err(|e| e.to_string())?);
-                *cut = cut_spec.as_ref().map(|_| vec![false; gg.n_cols * gg.n_rows]);
                 *g = Some(gg);
             }
-            StreamJob::Surface { pl, cell, padding, auto_cell, cut_spec, p1, g, pd, pc, cut, .. } => {
+            StreamJob::Surface { pl, cell, padding, auto_cell, p1, g, .. } => {
                 if p1.total == 0 {
                     return Err(Self::no_points(pl));
                 }
@@ -976,11 +976,25 @@ impl StreamJob {
                 };
                 let gg = grid_from_hist(p1, c, 0.001, *padding)?;
                 *p1 = Pass1::new();
-                let n_pix = gg.n_rows * gg.n_cols;
+                *g = Some(gg);
+            }
+        }
+        Ok(())
+    }
+
+    /// The pass-2 accumulators for the planned grid.
+    pub fn alloc_pass2(&mut self) -> Result<(), String> {
+        match self {
+            StreamJob::Xray { n_layers, cut_spec, g, acc, cut, .. } => {
+                let gg = g.as_ref().ok_or("pass 2 not planned")?;
+                *acc = Some(engine::Xray::new(gg.n_cols, gg.n_rows, *n_layers, 0).map_err(|e| e.to_string())?);
+                *cut = cut_spec.as_ref().map(|_| vec![false; gg.n_cols * gg.n_rows]);
+            }
+            StreamJob::Surface { cut_spec, g, pd, pc, cut, .. } => {
+                let n_pix = g.as_ref().map(|gg| gg.n_rows * gg.n_cols).ok_or("pass 2 not planned")?;
                 *pd = vec![f32::NEG_INFINITY; n_pix];
                 *pc = vec![0u8; n_pix * 3];
                 *cut = cut_spec.as_ref().map(|_| vec![false; n_pix]);
-                *g = Some(gg);
             }
         }
         Ok(())
@@ -1105,13 +1119,22 @@ impl StreamJob {
 
 /// Run several streaming jobs over the SAME feed: pass 1 for all of them in
 /// one read, then pass 2 in batches whose combined pass-2 memory fits
-/// `budget` bytes (each batch = one more read). Results in job order;
+/// `budget` bytes (each batch = one more read). A batch's memory exists only
+/// while it is read, and each finished image goes to `done(index, result)`
+/// at once (it saves it), so memory never holds every element of a big
+/// project at the same time. Returns `done`'s values in job order;
 /// `progress(done, total)` covers the whole group.
-pub fn run_stream_jobs(feed: &dyn Feed, jobs: Vec<StreamJob>, budget: u64, progress: &mut dyn FnMut(usize, usize)) -> Vec<Result<StreamRender, String>> {
+pub fn run_stream_jobs<T>(
+    feed: &dyn Feed,
+    jobs: Vec<StreamJob>,
+    budget: u64,
+    progress: &mut dyn FnMut(usize, usize),
+    done_job: &mut dyn FnMut(usize, Result<StreamRender, String>) -> T,
+) -> Vec<T> {
     let n_units = feed.n_units();
-    let mut out: Vec<Option<Result<StreamRender, String>>> = (0..jobs.len()).map(|_| None).collect();
+    let mut out: Vec<Option<T>> = (0..jobs.len()).map(|_| None).collect();
     if n_units == 0 {
-        return jobs.iter().map(|_| Err("No cloud units to render.".to_string())).collect();
+        return (0..jobs.len()).map(|k| done_job(k, Err("No cloud units to render.".to_string()))).collect();
     }
     let mut jobs: Vec<Option<StreamJob>> = jobs.into_iter().map(Some).collect();
     // estimated read count for the progress bar: pass 1 + (guess) one pass 2
@@ -1126,12 +1149,12 @@ pub fn run_stream_jobs(feed: &dyn Feed, jobs: Vec<StreamJob>, budget: u64, progr
         Ok(())
     });
     if let Err(e) = r {
-        return jobs.iter().map(|_| Err(e.clone())).collect();
+        return (0..jobs.len()).map(|k| done_job(k, Err(e.clone()))).collect();
     }
     for (k, slot) in jobs.iter_mut().enumerate() {
         if let Some(j) = slot.as_mut() {
-            if let Err(e) = j.begin_pass2() {
-                out[k] = Some(Err(e));
+            if let Err(e) = j.plan_pass2() {
+                out[k] = Some(done_job(k, Err(e)));
                 *slot = None;
             }
         }
@@ -1154,9 +1177,15 @@ pub fn run_stream_jobs(feed: &dyn Feed, jobs: Vec<StreamJob>, budget: u64, progr
         batches.push(cur);
     }
     total = n_units * (1 + batches.len().max(1));
-    for batch in batches {
-        let colours = batch.iter().any(|&k| jobs[k].as_ref().is_some_and(|j| j.needs_colours()));
+    let n_batches = batches.len();
+    for (bi, batch) in batches.into_iter().enumerate() {
         let mut failed: Vec<(usize, String)> = Vec::new();
+        for &k in &batch {
+            if let Some(Err(e)) = jobs[k].as_mut().map(StreamJob::alloc_pass2) {
+                failed.push((k, e));
+            }
+        }
+        let colours = batch.iter().any(|&k| jobs[k].as_ref().is_some_and(|j| j.needs_colours()));
         let r = feed.pass(colours, &mut |_i, cid, pts, rgb| {
             progress(done, total);
             done += 1;
@@ -1172,17 +1201,23 @@ pub fn run_stream_jobs(feed: &dyn Feed, jobs: Vec<StreamJob>, budget: u64, progr
             }
             Ok(())
         });
+        if bi + 1 == n_batches {
+            progress(total, total); // printed before the last images, as always
+        }
         for &k in &batch {
             let j = jobs[k].take().unwrap();
-            out[k] = Some(match (&r, failed.iter().find(|(f, _)| *f == k)) {
+            let res = match (&r, failed.iter().find(|(f, _)| *f == k)) {
                 (Err(e), _) => Err(e.clone()),
                 (_, Some((_, e))) => Err(e.clone()),
                 _ => j.finish(),
-            });
+            };
+            out[k] = Some(done_job(k, res));
         }
     }
-    progress(total, total);
-    out.into_iter().map(|o| o.unwrap_or_else(|| Err("not rendered".into()))).collect()
+    if n_batches == 0 {
+        progress(total, total);
+    }
+    out.into_iter().enumerate().map(|(k, o)| o.unwrap_or_else(|| done_job(k, Err("not rendered".into())))).collect()
 }
 
 #[cfg(test)]
@@ -1242,7 +1277,7 @@ mod tests {
         let pl = Plane { o: [0.0; 3], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0], n: [0.0, 0.0, 1.0], w_min: 0.0, w_max: 3.0 };
         let units: Vec<Vec<f64>> = pts.chunks(3 * 7919).map(|c| c.to_vec()).collect();
         let job = StreamJob::xray(pl, 0.05, 16, 0.0, Some(regions), Some(cut.clone()), false, false);
-        let r = run_stream_jobs(&Mem(units), vec![job], u64::MAX, &mut |_, _| {}).pop().unwrap().unwrap();
+        let r = run_stream_jobs(&Mem(units), vec![job], u64::MAX, &mut |_, _| {}, &mut |_, r| r).pop().unwrap().unwrap();
         // the streaming grid comes from histograms, so its frame can differ
         // slightly: compare the marks on the same frame
         let g = r.render.grid;

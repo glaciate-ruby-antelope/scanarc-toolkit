@@ -21,15 +21,41 @@ pub fn is_e57(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("e57"))
 }
 
-/// The folder holding the panoramas: an .e57's `(converted)` folder, or the
-/// folder itself.
-pub fn folder_of(source: &Path) -> PathBuf {
-    if is_e57(source) { e57_cache_dir(source) } else { source.to_path_buf() }
+/// The folder holding the panoramas: an .e57's `<stem> (converted)` folder
+/// (inside `root`, the project's Panoramas folder, else next to the .e57),
+/// or the jpg folder itself.
+pub fn folder_of(source: &Path, root: Option<&Path>) -> PathBuf {
+    if !is_e57(source) {
+        return source.to_path_buf();
+    }
+    let beside = e57_cache_dir(source);
+    match root {
+        Some(r) => r.join(beside.file_name().unwrap_or_default()),
+        None => beside,
+    }
 }
 
 /// Does an .e57 still need importing (no complete, current conversion)?
-pub fn needs_import(source: &Path) -> bool {
-    is_e57(source) && !e57_cache_is_fresh(source, &e57_cache_dir(source))
+pub fn needs_import(source: &Path, root: Option<&Path>) -> bool {
+    is_e57(source) && !e57_cache_is_fresh(source, &folder_of(source, root))
+}
+
+/// Does an .e57 hold photos? Reads only its header and XML, never the points.
+pub fn e57_has_photos(p: &Path) -> bool {
+    is_e57(p) && e57::E57Reader::from_file(p).is_ok_and(|r| !r.images().is_empty())
+}
+
+/// The panoramas a project shows. 360 jpgs are a project of their own: with
+/// point clouds they are ignored. An .e57 may come with clouds (often the
+/// scanner's own file next to CloudCompare exports). Without `panoramas`, the
+/// first .e57 cloud that holds photos. `has_photos` is `e57_has_photos`
+/// (the GUI passes a cached one).
+pub fn project_panoramas(key: Option<PathBuf>, clouds: &[PathBuf], has_photos: &mut dyn FnMut(&Path) -> bool) -> Option<PathBuf> {
+    match key {
+        Some(k) if is_e57(&k) => Some(k),
+        Some(k) => clouds.is_empty().then_some(k),
+        None => clouds.iter().find(|c| has_photos(c)).cloned(),
+    }
 }
 
 /// Does the folder already hold viewable panoramas (true after import phase 1)?
@@ -41,11 +67,11 @@ pub fn has_panoramas(dir: &Path) -> bool {
 }
 
 /// Open a folder (jpg/txt, or a converted .e57) or an already imported .e57.
-pub fn open(source: &Path) -> Result<Opened, String> {
+pub fn open(source: &Path, root: Option<&Path>) -> Result<Opened, String> {
     if !source.exists() {
         return Err(format!("{}: not found", source.display()));
     }
-    let dir = folder_of(source);
+    let dir = folder_of(source, root);
     if is_e57(source) && !has_panoramas(&dir) {
         return Err(format!("{}: not imported yet (cloud2section pano import)", source.display()));
     }
@@ -61,10 +87,14 @@ pub fn open(source: &Path) -> Result<Opened, String> {
 /// be viewed), then elevation data. Plain-text progress goes to `progress`.
 pub fn import(
     source: &Path,
+    root: Option<&Path>,
     progress: e57_import::Progress,
     on_tiles: &dyn Fn(&Path),
 ) -> Result<PathBuf, String> {
-    let dest = e57_cache_dir(source);
+    let dest = folder_of(source, root);
+    if let Some(r) = root {
+        std::fs::create_dir_all(r).map_err(|e| format!("{}: {e}", r.display()))?;
+    }
     let never = || false;
     let tiles = e57_import::import_tiles(source, &dest, progress, &never)?.ok_or("cancelled")?;
     if !has_panoramas(&dest) {
@@ -152,6 +182,22 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jpgs_never_come_with_clouds() {
+        let jpgs = Some(PathBuf::from("/p/photos"));
+        let e57 = Some(PathBuf::from("/p/scan.e57"));
+        let clouds = [PathBuf::from("/p/a.laz"), PathBuf::from("/p/b.e57")];
+        let mut none = |_: &Path| false;
+        assert_eq!(project_panoramas(jpgs.clone(), &[], &mut none), jpgs);
+        assert_eq!(project_panoramas(jpgs, &clouds, &mut none), None);
+        // an .e57 may sit with clouds (CloudCompare exports + the scanner's file)
+        assert_eq!(project_panoramas(e57.clone(), &clouds, &mut none), e57);
+        // without a key: the first cloud with photos, else nothing
+        let mut b_has = |p: &Path| p.ends_with("b.e57");
+        assert_eq!(project_panoramas(None, &clouds, &mut b_has), Some(clouds[1].clone()));
+        assert_eq!(project_panoramas(None, &clouds, &mut none), None);
+    }
 
     #[test]
     fn frames_round_trip() {

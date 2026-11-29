@@ -20,6 +20,9 @@ fn main() -> ExitCode {
             .with_inner_size(cfg.window)
             .with_min_inner_size([800.0, 500.0])
             .with_drag_and_drop(true),
+        // OpenGL always: the Panorama tab draws with it. (A test build also
+        // compiles wgpu in, which eframe would otherwise prefer.)
+        renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
     let project = args.first().map(std::path::PathBuf::from).filter(|p| p.extension().is_some_and(|e| e == "toml") && p.is_file());

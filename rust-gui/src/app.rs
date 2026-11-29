@@ -95,6 +95,12 @@ pub enum Act {
     SiteSettings,
     CancelJob,
     CancelLoad,
+    /// 360 jpgs (their folder) as a new project of their own: asks about
+    /// unsaved changes, then where to save it.
+    PanoProject(PathBuf),
+    PanoProjectNow(PathBuf),
+    /// Add clouds to a 360-jpg project: the jpgs leave the project.
+    AddPathsNoPanos(Vec<PathBuf>),
 }
 
 pub struct Dialog {
@@ -112,13 +118,25 @@ pub enum FileAct {
     SaveAs,
     AddClouds,
     Relink(Vec<usize>, Option<Box<Act>>),
+    /// panoramas for the Panorama tab (an .e57, or a jpg inside a folder of them)
+    Panoramas,
+    /// where to save the new project for this folder of 360 jpgs
+    NewPano(PathBuf),
+}
+
+/// Which files a file dialog offers.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pick {
+    Toml,
+    Clouds,
+    Panoramas,
 }
 
 /// What a file dialog should ask for.
 pub struct FileReq {
     pub title: String,
     pub dir: PathBuf,
-    pub clouds: bool,
+    pub kind: Pick,
     pub save: bool,
     pub multi: bool,
 }
@@ -133,7 +151,11 @@ pub fn system_file_dialog(ctx: &egui::Context) -> FileDialog {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let mut d = rfd::FileDialog::new().set_title(&r.title).set_directory(&r.dir);
-            d = if r.clouds { d.add_filter("Point clouds", &["laz", "las", "e57", "LAZ", "LAS", "E57"]) } else { d.add_filter("TOML files", &["toml"]) };
+            d = match r.kind {
+                Pick::Clouds => d.add_filter("Point clouds", &["laz", "las", "e57", "LAZ", "LAS", "E57"]),
+                Pick::Panoramas => d.add_filter("Panoramas (.e57 or 360 jpg)", &["e57", "E57", "jpg", "JPG", "jpeg", "JPEG"]),
+                Pick::Toml => d.add_filter("TOML files", &["toml"]),
+            };
             if !r.save {
                 d = d.add_filter("All files", &["*"]);
             }
@@ -246,7 +268,8 @@ pub struct App {
     pub log: Log,
     pub status: Option<(String, Instant)>,
     pub dialogs: VecDeque<Dialog>,
-    file_rx: Option<(Receiver<Option<Vec<PathBuf>>>, FileAct)>,
+    /// the open file dialog: its answer, what to do with it, since when
+    file_rx: Option<(Receiver<Option<Vec<PathBuf>>>, FileAct, Instant)>,
     pub file_dialog: FileDialog,
     pub cli: Cli,
     pub cfg: Config,
@@ -325,10 +348,20 @@ impl App {
         }
     }
 
-    fn pick(&mut self, title: &str, dir: PathBuf, clouds: bool, save: bool, multi: bool, then: FileAct) {
+    pub fn pick(&mut self, title: &str, dir: PathBuf, kind: Pick, save: bool, multi: bool, then: FileAct) {
         if self.file_rx.is_none() {
-            self.file_rx = Some(((self.file_dialog)(FileReq { title: title.into(), dir, clouds, save, multi }), then));
+            self.file_rx = Some(((self.file_dialog)(FileReq { title: title.into(), dir, kind, save, multi }), then, Instant::now()));
         }
+    }
+
+    /// A file dialog was asked for this long ago and has not answered.
+    pub fn file_dialog_waiting(&self) -> Option<std::time::Duration> {
+        self.file_rx.as_ref().map(|f| f.2.elapsed())
+    }
+
+    /// Stop waiting for a file dialog that never showed up.
+    pub fn cancel_file_dialog(&mut self) {
+        self.file_rx = None;
     }
 
     pub fn dialog_open(&self) -> bool {
@@ -741,7 +774,7 @@ impl App {
         match a {
             Act::New => {
                 let dir = self.cfg.last_dir.clone();
-                self.pick("New project", dir, false, true, false, FileAct::New);
+                self.pick("New project", dir, Pick::Toml, true, false, FileAct::New);
             }
             Act::Open => self.guard_unsaved("Save before opening?", Act::Open),
             Act::OpenPath(p) => self.guard_unsaved("Save before opening?", Act::OpenPath(p)),
@@ -750,7 +783,7 @@ impl App {
             Act::Save(then) => {
                 if self.s.toml_path.is_none() {
                     let dir = self.cfg.last_dir.clone();
-                    self.pick("Save project", dir, false, true, false, FileAct::Save(then));
+                    self.pick("Save project", dir, Pick::Toml, true, false, FileAct::Save(then));
                 } else if self.write_project() {
                     if let Some(t) = then {
                         self.act(*t);
@@ -759,7 +792,7 @@ impl App {
             }
             Act::SaveAs => {
                 let dir = self.s.toml_path.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or(self.cfg.last_dir.clone());
-                self.pick("Save project as", dir, false, true, false, FileAct::SaveAs);
+                self.pick("Save project as", dir, Pick::Toml, true, false, FileAct::SaveAs);
             }
             // a running render is simply stopped: only unsaved edits ask
             Act::Quit => self.act(Act::QuitUnsaved),
@@ -767,9 +800,19 @@ impl App {
             Act::QuitNow => self.quit(),
             Act::AddClouds => {
                 let dir = self.s.toml_path.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or(self.cfg.last_dir.clone());
-                self.pick("Add point cloud", dir, true, false, true, FileAct::AddClouds);
+                self.pick("Add point cloud", dir, Pick::Clouds, false, true, FileAct::AddClouds);
             }
             Act::AddPaths(p) => self.add_clouds(p),
+            Act::AddPathsNoPanos(p) => {
+                self.s.state.project.panoramas.clear();
+                self.mark_dirty();
+                self.add_clouds(p);
+            }
+            Act::PanoProject(dir) => self.guard_unsaved("Save before opening the panoramas?", Act::PanoProjectNow(dir)),
+            Act::PanoProjectNow(dir) => {
+                let at = dir.parent().map(Path::to_path_buf).unwrap_or(self.cfg.last_dir.clone());
+                self.pick("New project for the panoramas", at, Pick::Toml, true, false, FileAct::NewPano(dir));
+            }
             Act::RemoveClouds(v) => self.remove_clouds(&v),
             Act::Relink(v) => self.ask_relink(v, None),
             Act::RelinkMissing(then) => {
@@ -839,7 +882,7 @@ impl App {
         match a {
             Act::Open => {
                 let dir = self.cfg.last_dir.clone();
-                self.pick("Open project", dir, false, false, false, FileAct::Open);
+                self.pick("Open project", dir, Pick::Toml, false, false, FileAct::Open);
             }
             Act::OpenPath(p) => self.load_project(&p),
             Act::Close => {
@@ -887,6 +930,13 @@ impl App {
             FileAct::SaveAs => self.save_as(&state::ensure_toml_suffix(&first)),
             FileAct::AddClouds => self.add_clouds(got),
             FileAct::Relink(which, next) => self.relink(&which, &first, next),
+            FileAct::Panoramas => self.panoramas_chosen(&first),
+            FileAct::NewPano(dir) => {
+                self.file_chosen(FileAct::New, got);
+                self.s.state.project.panoramas = self.s.store_cloud_path(&dir);
+                self.write_project();
+                self.pano_tab = true;
+            }
         }
     }
 
@@ -920,6 +970,7 @@ impl App {
             let mut old = Session::new(std::mem::replace(st, State::new(&today())), old_path.clone());
             let clouds = old.cloud_paths();
             old.state.project.output_dir = self.s.state.project.output_dir.clone();
+            old.state.project.files = self.s.state.project.files.clone();
             old.state.project.name = self.s.state.project.name.clone();
             for (c, p) in old.state.clouds.iter_mut().zip(clouds) {
                 c.path = self.s.store_cloud_path(&p);
@@ -954,8 +1005,48 @@ impl App {
         }
         self.unsaved = false;
         self.say(format!("Saved {}", state::file_name(&p)), 3);
+        self.migrate_folders();
         self.kick_queue();
         true
+    }
+
+    /// An old project (renders in `sections`, exports beside the TOML, converted
+    /// panoramas beside the .e57) moves into "<stem> Cloud Viewer" once, on
+    /// save, while nothing is writing into those folders.
+    fn migrate_folders(&mut self) {
+        let Some(toml) = self.s.toml_path.clone() else { return };
+        if !self.s.state.project.files.is_empty() || self.job.is_some() || self.loader.is_some() || self.s.rendering || !self.s.inflight.is_empty()
+            || self.pano.importing() || self.web.is_some()
+        {
+            return;
+        }
+        let panos = self.project_panoramas();
+        let keep = self.s.shares_images_with().is_some();
+        let had_meta = self.s.output_dir().is_some_and(|d| d.join("sections.json").is_file());
+        let log = c2s::folders::migrate(&mut self.s.state, &toml, panos.as_deref(), keep);
+        if let Err(e) = state::save(&self.s.state, &toml) {
+            self.warn("Could not save", format!("{}\n\n{e}", toml.display()));
+            return;
+        }
+        let (files, out) = (self.s.state.project.files.clone(), self.s.state.project.output_dir.clone());
+        for st in self.undo.iter_mut().chain(self.redo.iter_mut()).chain(std::iter::once(&mut self.committed)) {
+            st.project.files = files.clone();
+            st.project.output_dir = out.clone();
+        }
+        self.log.text += &format!("\nProject files moved into {files}:\n{}\n", log.join("\n"));
+        if log.is_empty() {
+            return;
+        }
+        if had_meta {
+            // the macro holds the images' absolute paths
+            self.act(Act::ExportRun(Export::Macro));
+        }
+        self.warn("Project files moved", format!(
+            "Renders, exports and converted panoramas of this project now live in the folder \"{files}\" next to {} \
+             (CAD, Renders, Panoramas, Screenshots, Web).\n\nThe FreeCAD macro was written again into {files}/CAD: run it once in \
+             FreeCAD so your drawing finds the images at their new place. Your .FCStd files were not moved.",
+            state::file_name(&toml)
+        ));
     }
 
     pub fn load_project(&mut self, path: &Path) {
@@ -1059,6 +1150,13 @@ impl App {
     fn add_clouds(&mut self, paths: Vec<PathBuf>) {
         let Some(first) = paths.first().cloned() else { return };
         self.remember_dir(&first);
+        // 360 jpgs are a project of their own, never mixed with clouds
+        if self.s.panorama_path().is_some_and(|p| !c2s::pano::source::is_e57(&p)) {
+            let text = "This project shows 360 jpg photos. Point clouds and 360 jpgs are not loaded together.\n\n\
+                        Adding the point cloud removes the 360 photos from this project (the files themselves are untouched).";
+            self.ask("Add point cloud", text, vec![("Add cloud", Some(Act::AddPathsNoPanos(paths))), ("Cancel", None)]);
+            return;
+        }
         if self.s.toml_path.is_none() {
             self.act(Act::Save(Some(Box::new(Act::AddPaths(paths)))));
             return;
@@ -1139,7 +1237,7 @@ impl App {
         } else {
             format!("Re-link cloud '{}'", c.name)
         };
-        self.pick(&title, dir, true, false, false, FileAct::Relink(which, then));
+        self.pick(&title, dir, Pick::Clouds, false, false, FileAct::Relink(which, then));
     }
 
     /// The first cloud gets `file`; the others the file of their own name in
@@ -1627,7 +1725,11 @@ impl App {
     fn target(&self, k: Export) -> Option<PathBuf> {
         let toml = self.s.toml_path.as_ref()?;
         let name = if self.s.state.project.name.is_empty() { stem(toml) } else { self.s.state.project.name.clone() };
-        Some(toml.with_file_name(format!("{}{}", name.replace(' ', "_"), k.suffix())))
+        let files = self.s.files_dir();
+        Some(match k {
+            Export::Images => c2s::folders::images_dir(toml, files.as_deref(), &name.replace(' ', "_")),
+            _ => c2s::folders::cad_dir(toml, files.as_deref()).join(format!("{}{}", name.replace(' ', "_"), k.suffix())),
+        })
     }
 
     fn export_checked(&mut self, k: Export) {
@@ -1730,10 +1832,10 @@ impl App {
 
     pub fn tick(&mut self) {
         let now = Instant::now();
-        if let Some((rx, _)) = &self.file_rx {
+        if let Some((rx, _, _)) = &self.file_rx {
             match rx.try_recv() {
                 Ok(got) => {
-                    let (_, then) = self.file_rx.take().unwrap();
+                    let (_, then, _) = self.file_rx.take().unwrap();
                     if let Some(g) = got {
                         self.file_chosen(then, g);
                     }

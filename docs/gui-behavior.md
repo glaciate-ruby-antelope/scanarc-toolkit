@@ -19,12 +19,15 @@ below has to survive the port. "Why" lines come from real bugs.
   the panel's width (a resizable panel grows to fit, frame after frame).
 - Empty areas stay empty: no hint text (the Add buttons are enough).
 - Right: **Parameters** panel (resizable, shown except on the Panorama
-  View, where the left panel holds the panorama tools) with foldable
+  tab, where the left panel holds the panorama tools) with foldable
   groups General / Geometry / Render. Width, folded groups and the clouds fold are kept in `gui.json`
   (egui memory is not persisted).
-- Middle, tabs on top: **Elevation View** (side/XZ), **Plan View** (top/XY),
-  **Panorama View** (docs/panoramas.md). No station list: stations are
-  reached by their blue circles, Space, or the dots on the Plan View.
+- Middle, tabs on top: **Plan** (top/XY), **Elevation** (side/XZ),
+  **Panorama** (docs/panoramas.md). No station list: stations are
+  reached by their blue circles, Space, or the dots on the Plan tab.
+- Every file chooser goes through `App::pick`. While one is open the window
+  is greyed out; after 2 s a "Waiting for the file chooser" note with Cancel
+  shows, so a chooser that never appears cannot lock the app.
 - Splitter styles are set on each QSplitter, never on QMainWindow: a style
   sheet on an ancestor breaks the grey placeholder palettes.
 - Window title: "Cloud Viewer - <name>.toml". Geometry kept in QSettings;

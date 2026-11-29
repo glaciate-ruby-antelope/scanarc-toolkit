@@ -363,7 +363,7 @@ impl App {
                             self.act(Act::Export(k));
                         }
                     }
-                    let web = !self.s.state.project.panoramas.is_empty() && self.web.is_none() && !self.pano.importing();
+                    let web = self.pano.opened.is_some() && self.web.is_none() && !self.pano.importing();
                     if ui.add_enabled(web, Button::new("Export Web...")).on_hover_text("The panoramas as a password-protected website.").clicked() {
                         self.ask_web_export();
                     }
@@ -787,7 +787,7 @@ impl App {
         clicked[1] = group(ui, "Geometry", h, |ui| {
             row(ui, "Floor Z", "Bottom height inside this rectangle, replacing the plan's own.", |ui| fill(ui, number(&mut reg.z_bottom, " m", 2)));
             row(ui, "Ceiling Z", "Top height inside this rectangle, replacing the plan's own.", |ui| fill(ui, number(&mut reg.z_top, " m", 2)));
-            let tip = "Height of this rectangle's cut line (bold marks). You can also drag the line in the Elevation View.";
+            let tip = "Height of this rectangle's cut line (bold marks). You can also drag the line in the Elevation tab.";
             let mid = (reg.z_bottom + reg.z_top) / 2.0;
             let inherited = plan_cut.filter(|z| (reg.z_bottom..=reg.z_top).contains(z));
             row(ui, "Cut height", tip, |ui| match inherited {
@@ -837,7 +837,7 @@ impl App {
                 if kind == Kind::Plan {
                     row(ui, "Floor Z", "Bottom height of the plan slice.", |ui| fill(ui, number(&mut e.z_bottom, " m", 2)));
                     row(ui, "Ceiling Z", "Top height of the plan slice.", |ui| fill(ui, number(&mut e.z_top, " m", 2)));
-                    let tip = "Height of the cut line: walls cut there are drawn with bold marks.\nYou can also drag the line in the Elevation View.";
+                    let tip = "Height of the cut line: walls cut there are drawn with bold marks.\nYou can also drag the line in the Elevation tab.";
                     let mut cut = e.cut_z;
                     row(ui, "Cut height", tip, |ui| cut_height(ui, &mut cut, |z| *z = Some(f64::NAN), tip));
                     if cut.is_some() && e.cut_z.is_none() {
@@ -942,13 +942,13 @@ impl App {
         let bar = Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(10, 8));
         Panel::top("tabs").frame(bar).show_separator_line(false).show(ui, |ui| {
             ui.horizontal(|ui| {
-                for (v, label) in [(View::Side, "Elevation View"), (View::Top, "Plan View")] {
+                for (v, label) in [(View::Top, "Plan"), (View::Side, "Elevation")] {
                     let on = self.tab == v && !self.pano_tab;
                     if ui.add(Button::selectable(on, label).min_size(egui::vec2(130.0, ROW))).clicked() {
                         self.show_tab(v);
                     }
                 }
-                if ui.add(Button::selectable(self.pano_tab, "Panorama View").min_size(egui::vec2(130.0, ROW))).clicked() {
+                if ui.add(Button::selectable(self.pano_tab, "Panorama").min_size(egui::vec2(130.0, ROW))).clicked() {
                     self.show_pano_tab();
                 }
                 if self.pano_tab {
@@ -1145,7 +1145,37 @@ impl App {
         }
     }
 
+    /// The file chooser runs in its own window. Should it never show up
+    /// (behind this window, or the desktop's file chooser service hangs),
+    /// the greyed-out app must not be stuck: say so, offer Cancel.
+    fn file_dialog_note(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.file_dialog_waiting() else { return };
+        let after = std::time::Duration::from_secs(2);
+        if t < after {
+            ctx.request_repaint_after(after - t);
+            return;
+        }
+        let mut cancel = false;
+        Modal::new(Id::unique("file-dialog-wait")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.heading("Waiting for the file chooser");
+            ui.add_space(6.0);
+            ui.label("A file chooser window was opened. If you cannot see it, it may be behind this window.");
+            ui.add_space(10.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                cancel = ui.add(Button::new("Cancel").min_size(egui::vec2(84.0, ROW))).clicked();
+            });
+        });
+        if cancel {
+            self.cancel_file_dialog();
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
     fn modal(&mut self, ctx: &egui::Context) {
+        if self.dialogs.is_empty() {
+            return self.file_dialog_note(ctx);
+        }
         let Some(d) = self.dialogs.front() else { return };
         let mut chosen = None;
         let r = Modal::new(Id::unique("question")).show(ctx, |ui| {

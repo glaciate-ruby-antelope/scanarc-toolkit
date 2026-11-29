@@ -146,6 +146,10 @@ pub struct ProjectFields {
     /// Panorama source (a folder of jpg/txt, a converted folder or an .e57),
     /// stored like a cloud path; empty = none.
     pub panoramas: String,
+    /// The project's own folder ("<toml stem> Cloud Viewer", relative to the
+    /// TOML); empty = the old layout (renders in `sections`, exports beside
+    /// the TOML). See `folders`.
+    pub files: String,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -171,6 +175,7 @@ impl State {
                 drawn_by: String::new(), drawn_date: today.into(), scale: SCALE_OPTIONS[0].into(),
                 origin_e: None, origin_n: None, origin_elevation: None, north_deg: 0.0,
                 panoramas: String::new(),
+                files: String::new(),
             },
             clouds: vec![], facades: vec![], sections: vec![], plans: vec![],
         }
@@ -349,6 +354,7 @@ pub fn load(path: &Path, today: &str) -> R<State> {
             origin_elevation: opt_num(p, "origin_elevation")?,
             north_deg: opt_num(p, "north_deg")?.unwrap_or(0.0),
             panoramas: text_or(p, "panoramas", ""),
+            files: text_or(p, "files", ""),
         },
         clouds,
         facades: all("facades", Kind::Facade)?,
@@ -477,6 +483,9 @@ pub fn to_toml(s: &State) -> String {
     }
     if !p.panoramas.is_empty() {
         l.push(format!("panoramas      = {}", quote(&p.panoramas)));
+    }
+    if !p.files.is_empty() {
+        l.push(format!("files          = {}", quote(&p.files)));
     }
     l.push(String::new());
     for c in &s.clouds {

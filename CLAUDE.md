@@ -98,7 +98,7 @@ cloud2section probe project.toml <name>      # why is this slab empty?
 cloud2section info  project.toml
 cloud2section export dxf|ifc|macro|images project.toml   # no rendering
 cloud2section export web project.toml --code 001 [-o DIR] # panorama website
-cloud2section pano import scan.e57                        # photos -> (converted)/
+cloud2section pano import scan.e57 [-o DIR]               # photos -> DIR/<stem> (converted)/
 ```
 
 `probe` prints the cloud's bounds, the plane and a histogram of distances,
@@ -120,7 +120,8 @@ n_voxel_layers = 64
 #   owner_address1/2, owner_label, plan_type, drawn_by, drawn_date
 # Georeference (docs/print-pages.md): origin_e, origin_n, origin_elevation;
 #   north_deg is set by the GUI's align tool, not by hand
-# panoramas = "cloud/scan.e57"   # or a folder of jpg/txt (docs/panoramas.md)
+# panoramas = "cloud/scan.e57"   # or a folder of jpg/txt, never with clouds (docs/panoramas.md)
+# files = "My House Cloud Viewer"  # the project's own folder (written by the app)
 
 [[clouds]]                  # every render uses ALL clouds unless it lists some
 name = "lidar"              # auto names are the filename incl. extension
@@ -162,9 +163,15 @@ render_mode = "surface"
 - A project mixing a georeferenced (LV95) cloud with a local one is refused,
   and so is a georeferenced cloud without `origin_e`/`origin_n`.
 
-**Project folder**: `MyProject.toml`, `.FCMacro`, `.FCStd` and `.dxf` at the
-root, clouds in `cloud/`, renders and `sections.json` in `sections/`. The
-macro embeds absolute image paths: regenerate it after moving the folder.
+**Project folder**: `MyProject.toml` beside one folder `MyProject Cloud Viewer/`
+holding everything the app makes: `Renders/` (PNGs, sections.json),
+`CAD/` (.FCMacro, .dxf, .ifc), `Images/`, `Panoramas/` (converted .e57
+photos), `Screenshots/`, `Web/` (rust-cli/src/folders.rs). The TOML key
+`files = "MyProject Cloud Viewer"` switches it on; the app writes it for new
+projects and moves an old project (renders in `sections/`, exports beside
+the TOML) into it on its next save, never the clouds or the .FCStd. Without
+the key the old layout stays (the recorded tests rely on it). The macro
+embeds absolute image paths: regenerate it after moving the folder.
 
 ## Element names
 
@@ -215,7 +222,7 @@ and credited. Explain in plain language.
   entry in `gen_licenses.py`'s `EMBEDDED`.
 - **Licence** is AGPL-3.0-or-later: never relicense to something permissive.
 - **Version**: `rust-gui/Cargo.toml` and `rust-cli/Cargo.toml`, currently
-  **0.73.0**, always equal (then build once without `--locked`).
+  **0.74.0**, always equal (then build once without `--locked`).
 
 ## Roadmap (decided, not built)
 

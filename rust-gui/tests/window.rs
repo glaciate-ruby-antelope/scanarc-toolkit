@@ -70,7 +70,7 @@ fn empty_window() {
     let mut h = harness();
     h.run_steps(5);
     h.get_by_label("Add point cloud");
-    h.get_by_label("Elevation View");
+    h.get_by_label("Elevation");
     shot(&mut h, "1_empty");
 }
 
@@ -156,7 +156,7 @@ fn draw_drag_undo_with_the_mouse() {
     h.state_mut().load_project(&toml);
     until(&mut h, 60, "preview", |a| a.loader.is_none() && a.top.has_image());
 
-    h.get_by_label("Plan View").click();
+    h.get_by_label("Plan").click();
     h.run_steps(3);
     h.get_by_label("Add facade").click();
     h.run_steps(3);
@@ -182,7 +182,7 @@ fn draw_drag_undo_with_the_mouse() {
     assert_eq!(h.state().s.state.facades.len(), 1);
 
     // a plan band in the elevation view
-    h.get_by_label("Elevation View").click();
+    h.get_by_label("Elevation").click();
     h.run_steps(3);
     h.get_by_label("Add plan").click();
     h.run_steps(3);
@@ -462,16 +462,18 @@ fn save_as_never_touches_the_original() {
     h.state_mut().act(Act::SaveAs);
     h.run_steps(3);
     assert_eq!(h.state().s.toml_path, Some(dir.path().join("Copy.toml")));
-    assert_eq!(h.state().s.state.project.output_dir, "sections_Copy");
+    assert_eq!(h.state().s.state.project.output_dir, "Copy Cloud Viewer/Renders");
+    assert_eq!(h.state().s.state.project.files, "Copy Cloud Viewer");
     assert_eq!(h.state().s.state.project.name, "Copy");
     until(&mut h, 60, "copy", idle);
     assert!(h.state().s.stale_names().is_empty());
     h.state_mut().export(c2s_gui::app::Export::Macro);
-    until(&mut h, 60, "macro", |a| idle(a) && dir.path().join("Copy.FCMacro").is_file());
+    until(&mut h, 60, "macro", |a| idle(a) && dir.path().join("Copy Cloud Viewer/CAD/Copy.FCMacro").is_file());
     // undo takes back the edit, not the new folder
     h.state_mut().undo();
     assert_eq!(h.state().s.state.plans[0].z_bottom, 5.0);
-    assert_eq!(h.state().s.state.project.output_dir, "sections_Copy");
+    assert_eq!(h.state().s.state.project.output_dir, "Copy Cloud Viewer/Renders");
+    assert_eq!(h.state().s.state.project.files, "Copy Cloud Viewer");
     h.state_mut().act(Act::Save(None));
     until(&mut h, 60, "undone", idle);
     let now = (files(&dir.path().join("sections")), std::fs::read(&toml).unwrap(), std::fs::read(dir.path().join("House.FCMacro")).unwrap());
@@ -481,7 +483,7 @@ fn save_as_never_touches_the_original() {
     choose(&mut h, &dir.path().join("Copy.toml"));
     h.state_mut().act(Act::SaveAs);
     h.run_steps(3);
-    assert_eq!(h.state().s.state.project.output_dir, "sections_Copy");
+    assert_eq!(h.state().s.state.project.output_dir, "Copy Cloud Viewer/Renders");
 
     // a copy in another folder finds its clouds
     let other = dir.path().join("other");
@@ -490,13 +492,13 @@ fn save_as_never_touches_the_original() {
     h.state_mut().act(Act::SaveAs);
     h.run_steps(3);
     assert!(h.state().s.missing_clouds().is_empty());
-    assert_eq!(h.state().s.output_dir(), Some(other.join("sections_Copy")));
+    assert_eq!(h.state().s.output_dir(), Some(other.join("Copy Cloud Viewer/Renders")));
 
     // a new project beside them
     choose(&mut h, &dir.path().join("New.toml"));
     h.state_mut().act(Act::New);
     h.run_steps(3);
-    assert_eq!(h.state().s.state.project.output_dir, "sections_New");
+    assert_eq!(h.state().s.state.project.output_dir, "New Cloud Viewer/Renders");
 }
 
 /// Two project files that already share a folder: the second is asked first.
@@ -519,11 +521,86 @@ fn a_shared_images_folder_is_noticed() {
     h.get_by_label("Own folder").click();
     h.run_steps(3);
     let p = &h.state().s.state.project;
-    assert_eq!((p.output_dir.as_str(), p.name.as_str()), ("sections_b", "b"));
-    assert!(std::fs::read_to_string(&b).unwrap().contains("sections_b"));
+    assert_eq!((p.output_dir.as_str(), p.name.as_str()), ("b Cloud Viewer/Renders", "b"));
+    assert!(std::fs::read_to_string(&b).unwrap().contains("b Cloud Viewer/Renders"));
     h.state_mut().load_project(&b);
     h.run_steps(3);
     assert!(h.state().dialogs.is_empty());
+}
+
+/// An old project (renders in `sections`, macro beside the TOML) moves into
+/// "<stem> Cloud Viewer" on its next save; the .FCStd stays.
+#[test]
+fn an_old_project_moves_into_its_folder_on_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let toml = dir.path().join("Haus.toml");
+    std::fs::write(&toml, "[project]\nname = 'Haus'\noutput_dir = 'sections'\n").unwrap();
+    std::fs::create_dir(dir.path().join("sections")).unwrap();
+    std::fs::write(dir.path().join("sections/200 Nord.png"), "png").unwrap();
+    std::fs::write(dir.path().join("Haus.FCMacro"), "m").unwrap();
+    std::fs::write(dir.path().join("Haus.FCStd"), "traced").unwrap();
+    let mut h = harness();
+    h.state_mut().load_project(&toml);
+    h.run_steps(3);
+    h.state_mut().act(Act::Save(None));
+    h.run_steps(3);
+    let root = dir.path().join("Haus Cloud Viewer");
+    assert!(root.join("Renders/200 Nord.png").is_file());
+    assert!(root.join("CAD/Haus.FCMacro").is_file());
+    assert!(dir.path().join("Haus.FCStd").is_file(), "the traced drawing stays");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(text.contains("Haus Cloud Viewer/Renders") && text.contains("files"), "{text}");
+    assert_eq!(h.state().dialogs.front().map(|d| d.title.as_str()), Some("Project files moved"));
+}
+
+/// 360 jpgs and point clouds are never loaded together: each way asks first.
+#[test]
+fn jpgs_and_clouds_do_not_mix() {
+    let dir = tempfile::tempdir().unwrap();
+    let toml = dir.path().join("Haus.toml");
+    std::fs::write(&toml, "[project]\nname = 'Haus'\n\n[[clouds]]\nname = 'scan'\npath = 'scan.laz'\n").unwrap();
+    std::fs::create_dir(dir.path().join("photos")).unwrap();
+    std::fs::write(dir.path().join("photos/Setup 001.jpg"), "jpg").unwrap();
+    let mut h = harness();
+    h.state_mut().load_project(&toml);
+    h.run_steps(2);
+    h.state_mut().dialogs.clear();
+    h.state_mut().panoramas_chosen(&dir.path().join("photos/Setup 001.jpg"));
+    assert_eq!(h.state().dialogs.front().map(|d| d.title.as_str()), Some("Open 360 photos"));
+    assert!(h.state().s.state.project.panoramas.is_empty(), "nothing changes before the answer");
+
+    // a jpg-only project: adding a cloud asks too
+    let pano = dir.path().join("Photos.toml");
+    std::fs::write(&pano, "[project]\nname = 'Photos'\npanoramas = 'photos'\n").unwrap();
+    h.state_mut().dialogs.clear();
+    h.state_mut().load_project(&pano);
+    h.run_steps(2);
+    h.state_mut().dialogs.clear();
+    h.state_mut().act(Act::AddPaths(vec![dir.path().join("scan.laz")]));
+    assert_eq!(h.state().dialogs.front().map(|d| d.title.as_str()), Some("Add point cloud"));
+    assert_eq!(h.state().s.state.project.panoramas, "photos");
+}
+
+/// A file chooser that never shows up must not leave the window greyed out.
+#[test]
+fn a_lost_file_chooser_can_be_cancelled() {
+    let mut h = harness();
+    h.run_steps(2);
+    let keep = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let k = keep.clone();
+    h.state_mut().file_dialog = Box::new(move |_| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        k.lock().unwrap().push(tx); // never answers
+        rx
+    });
+    h.state_mut().act(Act::Open);
+    h.run_steps(2);
+    assert!(h.state().dialog_open());
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert!(!h.state().dialog_open());
 }
 
 #[test]

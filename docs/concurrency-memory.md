@@ -125,6 +125,12 @@ open.
 
 ## Streaming render
 
+- Streamed elements sharing one read (`render::run_stream_jobs`) get their
+  pass-2 memory only while their batch is read (`plan_pass2` sizes the grid,
+  `alloc_pass2` allocates), and each image is saved as soon as its batch is
+  done. Before 0.74.0 every element's grid was allocated at once: PLO (398M
+  points, 14 elements at 2 mm) went past 23 GB and was OOM-killed; now 6.6 GB.
+
 `cli.run()` decides **per job**, before loading anything, whether that
 job's own clouds would exceed available RAM (same header-only point-count
 estimate and `MemAvailable` check the old preflight warning used, just

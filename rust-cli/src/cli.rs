@@ -35,7 +35,8 @@ Usage:
                                                export without rendering
   cloud2section export web project.toml --code 001 [-o FOLDER]
                                                panoramas as a password-protected website
-  cloud2section pano import scan.e57           convert an .e57's photos for the Panorama View
+  cloud2section pano import scan.e57 [-o FOLDER]
+                                               convert an .e57's photos for the Panorama tab
   cloud2section --version
 ";
 use std::path::PathBuf;
@@ -281,8 +282,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
         }
-        Some("pano") if args.len() == 3 && args[1] == "import" => {
-            finish(crate::pano::commands::import(&PathBuf::from(&args[2])).map(|o| (o, vec![])))
+        Some("pano") if (args.len() == 3 || (args.len() == 5 && matches!(args[3].as_str(), "-o" | "--output"))) && args[1] == "import" => {
+            let root = args.get(4).map(PathBuf::from);
+            finish(crate::pano::commands::import(&PathBuf::from(&args[2]), root.as_deref()).map(|o| (o, vec![])))
         }
         Some("derive-templates") if args.len() == 5 => {
             let nd: f64 = args[4].parse().expect("north_deg");

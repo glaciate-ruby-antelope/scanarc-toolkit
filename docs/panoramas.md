@@ -1,4 +1,4 @@
-# Panoramas (Panorama View, import, web export)
+# Panoramas (Panorama tab, import, web export)
 
 Taken over from panoViewer (separate repo, Tauri + three.js) in v0.73.0 and
 relicensed AGPL. Code: `rust-cli/src/pano/` (no GUI), `rust-gui/src/pano.rs`
@@ -7,9 +7,15 @@ panoViewer's own CLAUDE.md holds the long history behind the rules below.
 
 ## Source and coordinates
 
-- One source per project: `[project] panoramas = "..."`, stored like a cloud
-  path. A folder of BLK360 `.jpg` + `.txt` (+ `SetupInfo.csv`), a
-  `(converted)` folder, or an `.e57` with photos.
+- One source per project (`source::project_panoramas`): `[project]
+  panoramas = "..."`, stored like a cloud path, or else the first .e57 cloud
+  that holds photos (checked from the file's XML only). Without either the
+  Panorama tab is empty.
+- 360 jpgs (a folder of BLK360 `.jpg` + `.txt` + `SetupInfo.csv`) are a
+  project of their own, never loaded with point clouds (user's rule): the
+  app asks and opens them as a new project; adding a cloud to a jpg project
+  asks and drops the jpgs. An `.e57` may sit with clouds (RUE: CloudCompare
+  clouds + the Cyclone .e57).
 - `SetupInfo.csv` is the trusted pose; the `.txt` orientation order changed
   between Cyclone versions without a marker. Never "fix" the `.txt` order.
 - Station positions are in the scan's frame. `source::Frame` gives project
@@ -20,7 +26,8 @@ panoViewer's own CLAUDE.md holds the long history behind the rules below.
 
 ## E57 import (`cloud2section pano import`)
 
-- Writes `<stem> (converted)/` next to the .e57: one `.cubemap.json` per
+- Writes `<stem> (converted)/` into the project's `Panoramas/` folder (`-o`;
+  without it next to the .e57, the old place): one `.cubemap.json` per
   station, `_tiles/`, `_range/*.range.npy`, then `e57_source.json` last.
   The format, `IMPORTER_VERSION` and the mtime formula must stay identical
   to panoViewer's: existing converted folders are reused, not redone.
@@ -48,18 +55,25 @@ panoViewer's own CLAUDE.md holds the long history behind the rules below.
 - Measuring reads `_range` (5x5 median, `measure_pixel`, identical to
   viewer.js's `measurePixelLocal`). Results: Project and LV95 boxes.
 - View as JPG: an egui screenshot of the view without the station circles,
-  into `<folder> (screenshots)/YYYY-MM-DD NNN.jpg` beside the panoramas.
-- Plan View shows the stations as blue dots; a click opens that station.
-- Window self-test: `C2S_SELFTEST_PANO=out.png` (+ `C2S_SELFTEST_PANO_LOOK=
-  yaw,pitch,fov[,station]`) saves the window and quits. Run it inside
-  `mutter --headless --wayland --virtual-monitor 1600x1000` when the screen is
-  locked (a locked screen stops redraws). kittest tests use wgpu: the view
-  draws nothing there.
+  into the project's `Screenshots/YYYY-MM-DD NNN.jpg`.
+- The Plan tab shows the stations as blue dots; a click opens that station.
+- Measure results: the distance first, then Project and LV95 folded
+  (desktop: CollapsingHeader; web: `<details>`). The web page shows LV95
+  only when the export knew the georeference (local zero away from 0/0).
+- Window self-test: `bash tools/headless_selftest.sh project.toml out.png
+  [yaw,pitch,fov[,station]]` (hidden mutter; also works with a locked
+  screen). Never a plain `dbus-run-session`: its own document portal
+  unmounts `/run/user/<uid>/doc` on exit and every Flatpak app then fails
+  to start. Saves the window after ~10 s even if the panoramas never open.
+- The window always uses OpenGL (`renderer: Glow` in main.rs): a `cargo test`
+  build also compiles wgpu in (kittest), which eframe would prefer, and the
+  view would then draw nothing. kittest tests use wgpu: no view there.
 
 ## Web export (`cloud2section export web project.toml --code 001`)
 
-- Writes `<folder>/YYYY-MM-DD_<code>/` (uploaded as is) and the client's
-  login PDF beside it, never inside (it holds the password, chmod 600).
+- Writes `<files>/Web/YYYY-MM-DD_<code>/` (or `-o DIR`; old layout: beside
+  the TOML), uploaded as is, and the client's login PDF beside it, never
+  inside (it holds the password, chmod 600).
 - Always password-protected: `.htpasswd` (`{SHA}`) + `.htaccess` with the
   absolute `SERVER_BASE_PATH` of scan-arc.com. Hosting change: update
   `SERVER_BASE_PATH` and `SERVER_BASE_URL` in `web_export.rs`.

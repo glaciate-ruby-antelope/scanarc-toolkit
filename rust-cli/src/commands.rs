@@ -75,8 +75,11 @@ pub fn load_layout_persist(meta_path: &Path) -> R<J> {
     Ok(layout)
 }
 
-fn parent_join(toml: &Path, name: &str) -> PathBuf {
-    toml.parent().unwrap_or(Path::new("")).join(name)
+/// `name` in the folder for CAD exports (made if needed).
+fn cad_join(toml: &Path, proj: &Project, name: &str) -> PathBuf {
+    let dir = crate::folders::cad_dir(toml, proj.files_dir.as_deref());
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(name)
 }
 
 /// `freecad_macro.generate_macro(meta_path, macro_path, proj, persist_anchors=True)`:
@@ -103,7 +106,7 @@ pub fn generate_macro(proj: &Project, meta_path: &Path, macro_path: &Path, res: 
 /// `cloud2section export macro`. Returns stdout text.
 pub fn export_macro(toml: &Path, output: Option<&Path>, res: &Path) -> R<(String, Vec<String>)> {
     let (proj, meta_path, base) = export_paths(toml)?;
-    let macro_path = output.map(Path::to_path_buf).unwrap_or_else(|| parent_join(toml, &format!("{base}.FCMacro")));
+    let macro_path = output.map(Path::to_path_buf).unwrap_or_else(|| cad_join(toml, &proj, &format!("{base}.FCMacro")));
     let warnings = generate_macro(&proj, &meta_path, &macro_path, res)?;
     Ok((format!("Done: FreeCAD macro {}\n", macro_path.display()), warnings))
 }
@@ -111,7 +114,7 @@ pub fn export_macro(toml: &Path, output: Option<&Path>, res: &Path) -> R<(String
 /// `cloud2section export dxf [-o OUT] [--split/--no-split]`.
 pub fn export_dxf(toml: &Path, output: Option<&Path>, split: bool, res: &Path) -> R<(String, Vec<String>)> {
     let (proj, meta_path, base) = export_paths(toml)?;
-    let dxf_path = output.map(Path::to_path_buf).unwrap_or_else(|| parent_join(toml, &format!("{base}.dxf")));
+    let dxf_path = output.map(Path::to_path_buf).unwrap_or_else(|| cad_join(toml, &proj, &format!("{base}.dxf")));
     let layout = load_layout_persist(&meta_path)?;
     let mut warnings = crate::dxf::write_dxf(&layout, &dxf_path, Some(&proj), res).map_err(err)?;
     let mut out = format!("Done: DXF sheet {}\n", dxf_path.display());
@@ -131,7 +134,7 @@ pub fn export_dxf(toml: &Path, output: Option<&Path>, split: bool, res: &Path) -
 /// `cloud2section export ifc [-o OUT]`.
 pub fn export_ifc(toml: &Path, output: Option<&Path>) -> R<(String, Vec<String>)> {
     let (proj, meta_path, base) = export_paths(toml)?;
-    let ifc_path = output.map(Path::to_path_buf).unwrap_or_else(|| parent_join(toml, &format!("{base}.ifc")));
+    let ifc_path = output.map(Path::to_path_buf).unwrap_or_else(|| cad_join(toml, &proj, &format!("{base}.ifc")));
     let layout = load_layout_persist(&meta_path)?;
     let warnings = crate::ifc::write_ifc(&layout, &ifc_path, Some(&proj)).map_err(err)?;
     Ok((format!("Done: IFC {}\n", ifc_path.display()), warnings))
@@ -139,10 +142,10 @@ pub fn export_ifc(toml: &Path, output: Option<&Path>) -> R<(String, Vec<String>)
 
 /// `cloud2section export images`.
 pub fn export_images(toml: &Path, output: Option<&Path>) -> R<(String, Vec<String>)> {
-    let (_proj, meta_path, base) = export_paths(toml)?;
+    let (proj, meta_path, base) = export_paths(toml)?;
     let text = std::fs::read_to_string(&meta_path).map_err(|e| err(e.to_string()))?;
     let meta: J = serde_json::from_str(&text).map_err(|e| err(e.to_string()))?;
-    let out_dir = output.map(Path::to_path_buf).unwrap_or_else(|| parent_join(toml, &format!("{base}_images")));
+    let out_dir = output.map(Path::to_path_buf).unwrap_or_else(|| crate::folders::images_dir(toml, proj.files_dir.as_deref(), &base));
     std::fs::create_dir_all(&out_dir).map_err(|e| err(e.to_string()))?;
     let (mut written, mut warnings) = (0, Vec::new());
     for img in meta.get("images").and_then(J::as_array).into_iter().flatten() {

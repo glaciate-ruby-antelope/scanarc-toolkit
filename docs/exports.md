@@ -147,7 +147,7 @@ several IMAGE/IMAGEDEF pairs or quads per element instead of one.
 
 A fourth, deliberately dumb export: copies every rendered full-resolution
 PNG (sections.json's own `filepath`s, pre-tiling originals) as-is into a
-folder (default `<Project>_images/`) — **no DXF, no macro, no IFC, no
+folder (default `<files>/Images/`, old layout `<Project>_images/`) — **no DXF, no macro, no IFC, no
 tiling/placement**. For workflows that want the raw renders for external
 placement. Missing source PNG is skipped with `[WARNING]`.
 
@@ -164,5 +164,5 @@ images are one-shot snapshots — re-export after changes.
 
 **CLI**: `cloud2section export dxf|ifc|macro <toml> [-o out]`. All are pure
 transforms of `sections.json` (no cloud access), error helpfully if it
-doesn't exist yet. Defaults land at the project root as `<Project>.dxf` /
-`.FCMacro` (`proj.name.replace(" ", "_")`).
+doesn't exist yet. Defaults land in `<files>/CAD/` (old layout: beside the
+TOML) as `<Project>.dxf` / `.FCMacro` (`proj.name.replace(" ", "_")`).

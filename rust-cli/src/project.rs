@@ -230,6 +230,9 @@ pub struct Project {
     pub origin_n: Option<f64>,
     pub origin_elevation: Option<f64>,
     pub north_deg: f64,
+    /// The project's own folder ("<toml stem> Cloud Viewer"), when the TOML
+    /// names one (`files = ...`): exports and panoramas go there.
+    pub files_dir: Option<PathBuf>,
 }
 
 // ── Name rules ──────────────────────────────────────────────────────────
@@ -923,6 +926,7 @@ pub fn load_project(toml_path: &Path) -> R<Project> {
         origin_n: opt_f("origin_n")?,
         origin_elevation: opt_f("origin_elevation")?,
         north_deg: fl("north_deg", 0.0)?,
+        files_dir: proj.get("files").and_then(Value::as_str).filter(|f| !f.is_empty()).map(|f| py_resolve(&base.join(f))),
     })
 }
 

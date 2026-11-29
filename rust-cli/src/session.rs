@@ -122,7 +122,19 @@ impl Session {
         }
     }
 
-    /// The panorama source, resolved like a cloud path.
+    /// The project's own folder ("<stem> Cloud Viewer"), when it has one.
+    pub fn files_dir(&self) -> Option<PathBuf> {
+        let f = &self.state.project.files;
+        (!f.is_empty()).then(|| self.resolve_cloud(f)).filter(|_| self.base().is_some())
+    }
+
+    /// One of its subfolders (`folders::RENDERS`, ...).
+    pub fn files_sub(&self, sub: &str) -> Option<PathBuf> {
+        self.files_dir().map(|f| f.join(sub))
+    }
+
+    /// The `panoramas` key, resolved like a cloud path (see
+    /// `pano::source::project_panoramas` for what the project shows).
     pub fn panorama_path(&self) -> Option<PathBuf> {
         let p = &self.state.project.panoramas;
         (!p.is_empty()).then(|| self.resolve_cloud(p))
@@ -148,8 +160,9 @@ impl Session {
         neighbours(self.toml_path.as_deref()?).into_iter().find(|n| n.out.contains(&out)).map(|n| n.file)
     }
 
-    /// Give the project an images folder and a name (macro, DXF, IFC and image
-    /// exports are named after it) that no other project in its folder uses.
+    /// Give the project its own folder (renders and exports) and a name
+    /// (macro, DXF, IFC and image exports are named after it) that no other
+    /// project in its folder uses.
     /// `avoid`: an images folder that must not be used either.
     pub fn claim_own_files(&mut self, avoid: Option<&Path>) {
         let Some(toml) = self.toml_path.clone() else { return };
@@ -162,12 +175,11 @@ impl Session {
         };
         let free_name = |n: &str| !n.is_empty() && !others.iter().any(|o| o.base == n.replace(' ', "_"));
         let stem = stem(&toml);
+        // its own folder "<stem> Cloud Viewer" next to the TOML (`folders`)
+        crate::folders::adopt(&mut self.state, &toml);
         let p = &mut self.state.project;
-        if p.output_dir.is_empty() {
-            p.output_dir = "sections".into();
-        }
         if !free_dir(&p.output_dir) {
-            p.output_dir = first_free(&format!("sections_{stem}"), free_dir);
+            p.output_dir = first_free(&p.output_dir.clone(), free_dir);
         }
         if !free_name(&p.name) {
             p.name = first_free(&stem, free_name);

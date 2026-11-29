@@ -33,8 +33,8 @@ pub enum Tool {
 /// What the window must do for the view.
 pub enum PanoEv {
     Warn(String, String),
-    /// The user chose a new panorama source (absolute path).
-    Chosen(PathBuf),
+    /// "Open panoramas ..." was clicked: the app shows its file chooser.
+    Pick,
     Status(String),
 }
 
@@ -355,12 +355,15 @@ pub struct PanoView {
     namer: c2s::pano::project::ScreenshotNamer,
     pub trackpad: Option<bool>,
     view_rect: Rect,
-    picking: Option<Receiver<Option<PathBuf>>>,
     /// the source needs importing; waiting until the tab is shown
     deferred: bool,
     /// the stations' frame was compared with the clouds'
     pub frame_checked: bool,
     shot_rx: Option<(Receiver<Arc<egui::ColorImage>>, f32)>,
+    /// the project's Panoramas and Screenshots folders (`set_source`)
+    dirs: Option<(PathBuf, PathBuf)>,
+    /// which .e57 clouds hold photos (read once per file)
+    pub photos: std::collections::HashMap<PathBuf, bool>,
 }
 
 impl Default for PanoView {
@@ -369,7 +372,7 @@ impl Default for PanoView {
             source: None, opened: None, error: None, current: None, wanted: None, cam: Camera::default(), visibility: 10.0, tool: None,
             points: vec![], message: String::new(), tools_waiting: false, frame: Frame::new([None; 3], 0.0, None), hover: None,
             gpu: Arc::new(Mutex::new(Gpu::default())), loader: None, requested: HashSet::new(), failed: HashSet::new(), pending: vec![], range: RangeStore::new(None),
-            import: None, shot: None, namer: Default::default(), trackpad: None, view_rect: Rect::NOTHING, picking: None, deferred: false, frame_checked: false, shot_rx: None,
+            import: None, shot: None, namer: Default::default(), trackpad: None, view_rect: Rect::NOTHING, deferred: false, frame_checked: false, shot_rx: None, dirs: None, photos: Default::default(),
         }
     }
 }
@@ -394,7 +397,16 @@ impl PanoView {
     /// Open (or re-open) the project's source. `origin`/`north`: the
     /// project's georeference. An .e57 that still needs importing is only
     /// imported when `may_import` (the tab is shown).
-    pub fn set_source(&mut self, src: Option<PathBuf>, origin: [Option<f64>; 3], north: f64, cli: &crate::proc::Cli, ctx: &egui::Context, may_import: bool) {
+    /// `dirs`: the project's Panoramas folder (where an .e57 is converted) and
+    /// Screenshots folder, or None (next to the panoramas, the old layout).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_source(&mut self, src: Option<PathBuf>, dirs: Option<(PathBuf, PathBuf)>, origin: [Option<f64>; 3], north: f64, cli: &crate::proc::Cli, ctx: &egui::Context, may_import: bool) {
+        if dirs != self.dirs {
+            // moved into the project's folder: open again from there
+            self.close();
+            self.source = None;
+            self.dirs = dirs;
+        }
         self.frame = Frame::new(origin, north, self.opened.as_ref().and_then(|o| source::station_bounds(&o.panos)));
         let same = src == self.source;
         if same && (self.opened.is_some() || self.import.is_some() || self.error.is_some() || (self.deferred && !may_import)) {
@@ -406,12 +418,16 @@ impl PanoView {
         }
         self.deferred = false;
         let Some(src) = src else { return };
-        if source::needs_import(&src) {
+        let root = self.dirs.as_ref().map(|d| d.0.clone());
+        if source::needs_import(&src, root.as_deref()) {
             if !may_import {
                 self.deferred = true;
                 return;
             }
-            let args = vec!["pano".to_string(), "import".to_string(), src.display().to_string()];
+            let mut args = vec!["pano".to_string(), "import".to_string(), src.display().to_string()];
+            if let Some(r) = &root {
+                args.extend(["-o".to_string(), r.display().to_string()]);
+            }
             let wake = { let c = ctx.clone(); move || c.request_repaint() };
             match crate::proc::Proc::spawn(cli, &args, wake) {
                 Ok(proc) => self.import = Some(Import { proc, source: src, text: String::new(), progress: None }),
@@ -433,7 +449,7 @@ impl PanoView {
     }
 
     fn open_now(&mut self, src: &Path, waiting: bool, origin: [Option<f64>; 3], north: f64) {
-        match source::open(src) {
+        match source::open(src, self.dirs.as_ref().map(|d| d.0.as_path())) {
             Ok(o) => {
                 self.frame = Frame::new(origin, north, source::station_bounds(&o.panos));
                 self.range = RangeStore::new(o.range_dir.clone());
@@ -452,7 +468,7 @@ impl PanoView {
         if let Some(mut i) = self.import.take() {
             i.proc.kill();
         }
-        *self = PanoView { gpu: self.gpu.clone(), loader: self.loader.take(), visibility: self.visibility, trackpad: self.trackpad, ..Default::default() };
+        *self = PanoView { gpu: self.gpu.clone(), loader: self.loader.take(), visibility: self.visibility, trackpad: self.trackpad, dirs: self.dirs.take(), photos: std::mem::take(&mut self.photos), ..Default::default() };
         // textures of the old source are useless now
         let mut gpu = self.gpu.lock().unwrap();
         let old: Vec<glow::Texture> = gpu.panos.drain().flat_map(|(_, p)| p.textures).collect();
@@ -501,16 +517,6 @@ impl PanoView {
                 let ppp = *ppp;
                 self.shot_rx = None;
                 out.extend(self.screenshot(&img, ppp));
-            }
-        }
-        if let Some(rx) = &self.picking {
-            match rx.try_recv() {
-                Ok(got) => {
-                    self.picking = None;
-                    out.extend(got.map(PanoEv::Chosen));
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.picking = None,
-                Err(_) => {}
             }
         }
         if let Some(imp) = &mut self.import {
@@ -883,8 +889,8 @@ impl PanoView {
         (self.frame.to_project(p), self.frame.to_lv95(p))
     }
 
-    /// The left panel. `e57_clouds`: (name, absolute path) of the project's .e57 clouds.
-    pub fn panel(&mut self, ui: &mut egui::Ui, e57_clouds: &[(String, PathBuf)], can_export: bool) -> (Vec<PanoEv>, bool) {
+    /// The left panel.
+    pub fn panel(&mut self, ui: &mut egui::Ui, can_export: bool) -> (Vec<PanoEv>, bool) {
         let mut out = vec![];
         let mut export = false;
         let row = crate::style::ROW;
@@ -893,22 +899,16 @@ impl PanoView {
         ui.add_space(4.0);
         if let Some(src) = &self.source {
             ui.add(egui::Label::new(c2s::state::file_name(src)).truncate()).on_hover_text(src.display().to_string());
+        } else {
+            ui.weak("This project has no panoramas.");
         }
         ui.horizontal(|ui| {
             let label = if self.source.is_some() { "Change ..." } else { "Open panoramas ..." };
-            if ui.add(egui::Button::new(label).min_size(vec2(0.0, row))).on_hover_text("A folder of .jpg + .txt files, or an .e57 with photos").clicked() {
-                if self.picking.is_none() {
-                    self.picking = Some(pick_source(self.source.clone(), ui.ctx().clone()));
-                }
+            let tip = "An .e57 with photos, or one 360 .jpg of a folder of them (.jpg + .txt).\n360 jpgs are a project of their own: point clouds are not loaded with them.";
+            if ui.add(egui::Button::new(label).min_size(vec2(0.0, row))).on_hover_text(tip).clicked() {
+                out.push(PanoEv::Pick);
             }
         });
-        if self.source.is_none() {
-            for (name, path) in e57_clouds {
-                if ui.add(egui::Button::new(format!("Use {name}")).min_size(vec2(0.0, row))).on_hover_text("Use the photos inside this .e57").clicked() {
-                    out.push(PanoEv::Chosen(path.clone()));
-                }
-            }
-        }
         if let Some(imp) = &self.import {
             ui.add_space(6.0);
             let (label, f) = imp.progress.clone().unwrap_or(("Importing".into(), 0.0));
@@ -994,9 +994,21 @@ impl PanoView {
         (out, export)
     }
 
+    /// The measured distance first, then the coordinates folded away
+    /// (Project, LV95) so the panel stays quiet.
     fn results(&self, ui: &mut egui::Ui) {
         if self.points.is_empty() {
             return;
+        }
+        if let [a, b] = self.points[..] {
+            ui.add_space(6.0);
+            let (what, d) = if self.tool == Some(Tool::Horizontal) {
+                ("Horizontal distance", (b[0] - a[0]).hypot(b[1] - a[1]))
+            } else {
+                ("Height difference", (b[2] - a[2]).abs())
+            };
+            ui.weak(what);
+            ui.label(egui::RichText::new(format!("{d:.2} m")).heading().strong());
         }
         let both = self.points.len() == 2;
         let names = ["Point A", "Point B"];
@@ -1006,9 +1018,7 @@ impl PanoView {
                 return;
             }
             ui.add_space(4.0);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.strong(title);
+            egui::CollapsingHeader::new(egui::RichText::new(title).strong()).id_salt(("pano-coords", title)).default_open(false).show(ui, |ui| {
                 for (k, p) in pts.into_iter().flatten().enumerate() {
                     if both {
                         ui.weak(names[k]);
@@ -1021,20 +1031,15 @@ impl PanoView {
         };
         show(ui, "Project", &|p| Some(self.coords(p).0));
         show(ui, "LV95", &|p| self.coords(p).1);
-        if let [a, b] = self.points[..] {
-            ui.add_space(4.0);
-            if self.tool == Some(Tool::Horizontal) {
-                ui.strong(format!("Horizontal distance: {:.2} m", (b[0] - a[0]).hypot(b[1] - a[1])));
-            } else {
-                ui.strong(format!("Height difference: {:.2} m", (b[2] - a[2]).abs()));
-            }
-        }
     }
 
     /// A screenshot arrived: crop the view and save it as JPG next to the panoramas.
     pub fn screenshot(&mut self, img: &egui::ColorImage, ppp: f32) -> Option<PanoEv> {
         let rect = self.shot.take()?;
-        let dir = self.opened.as_ref().map(|o| c2s::pano::project::screenshot_dir(&o.dir))?;
+        let dir = match &self.dirs {
+            Some(d) => d.1.clone(),
+            None => self.opened.as_ref().map(|o| c2s::pano::project::screenshot_dir(&o.dir))?,
+        };
         let (x0, y0) = ((rect.min.x * ppp).round().max(0.0) as usize, (rect.min.y * ppp).round().max(0.0) as usize);
         let (x1, y1) = (((rect.max.x * ppp).round() as usize).min(img.size[0]), ((rect.max.y * ppp).round() as usize).min(img.size[1]));
         if x1 <= x0 || y1 <= y0 {
@@ -1078,22 +1083,6 @@ fn fmt3(v: f64) -> String {
         g.push(ch);
     }
     format!("{sign}{g}.{frac}")
-}
-
-/// Ask for a panorama source, on a thread: an .e57, or any image in a
-/// folder of panoramas (the folder is used).
-fn pick_source(current: Option<PathBuf>, ctx: egui::Context) -> Receiver<Option<PathBuf>> {
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let mut d = rfd::FileDialog::new().set_title("Open panoramas").add_filter("Panoramas", &["e57", "E57", "jpg", "JPG", "jpeg", "json"]);
-        if let Some(dir) = current.as_deref().and_then(|c| if c.is_dir() { Some(c) } else { c.parent() }) {
-            d = d.set_directory(dir);
-        }
-        let got = d.pick_file().and_then(|f| if source::is_e57(&f) { Some(f) } else { f.parent().map(Path::to_path_buf) });
-        let _ = tx.send(got);
-        ctx.request_repaint();
-    });
-    rx
 }
 
 #[cfg(test)]
