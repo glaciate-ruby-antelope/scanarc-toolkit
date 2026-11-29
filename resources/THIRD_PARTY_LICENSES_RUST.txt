@@ -322,7 +322,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 ============================================================================
-Used by: accesskit 0.25.2 (Apache-2.0.txt), accesskit_atspi_common 0.21.1 (Apache-2.0.txt), accesskit_consumer 0.39.2 (Apache-2.0.txt), accesskit_unix 0.24.1 (Apache-2.0.txt), accesskit_winit 0.34.2 (Apache-2.0.txt), as-raw-xcb-connection 1.0.1 (LICENSE-APACHE), atspi 0.29.0 (LICENSE-APACHE2.txt), atspi-common 0.13.0 (LICENSE-APACHE2.txt), atspi-proxies 0.13.0 (LICENSE-APACHE2.txt), codespan-reporting 0.13.1 (LICENSE), crc32c 0.6.9 (LICENSE-APACHE), ecolor 0.37.0 (Apache-2.0.txt), eframe 0.37.0 (Apache-2.0.txt), egui 0.37.0 (Apache-2.0.txt), egui-wgpu 0.37.0 (Apache-2.0.txt), egui-winit 0.37.0 (Apache-2.0.txt), egui_glow 0.37.0 (Apache-2.0.txt), egui_system_font_provider 0.37.0 (Apache-2.0.txt), emath 0.37.0 (Apache-2.0.txt), epaint 0.37.0 (Apache-2.0.txt), kurbo 0.13.1 (LICENSE-APACHE), nohash-hasher 0.2.0 (LICENSE-APACHE), peniko 0.6.1 (LICENSE-APACHE), polycool 0.4.0 (LICENSE-APACHE), profiling 1.0.18 (Apache-2.0.txt), self_cell 1.3.0 (LICENSE-APACHE), siphasher 1.0.4 (LICENSE-APACHE), spirv 0.4.0+sdk-1.4.341.0 (Apache-2.0.txt), static_assertions 1.1.0 (LICENSE-APACHE), sys-locale 0.3.2 (LICENSE-APACHE), tinyvec 1.13.3 (LICENSE-APACHE.md), utf8_iter 1.1.0 (LICENSE-APACHE), utf_types 1.0.0 (LICENSE-APACHE), x11rb 0.13.2 (LICENSE-APACHE), x11rb-protocol 0.13.2 (LICENSE-APACHE), zune-core 0.5.3 (LICENSE-APACHE), zune-core 0.5.4 (LICENSE-APACHE), zune-jpeg 0.5.15 (LICENSE-APACHE)
+Used by: accesskit 0.25.2 (Apache-2.0.txt), accesskit_atspi_common 0.21.1 (Apache-2.0.txt), accesskit_consumer 0.39.2 (Apache-2.0.txt), accesskit_unix 0.24.1 (Apache-2.0.txt), accesskit_winit 0.34.2 (Apache-2.0.txt), as-raw-xcb-connection 1.0.1 (LICENSE-APACHE), atspi 0.29.0 (LICENSE-APACHE2.txt), atspi-common 0.13.0 (LICENSE-APACHE2.txt), atspi-proxies 0.13.0 (LICENSE-APACHE2.txt), codespan-reporting 0.13.1 (LICENSE), crc32c 0.6.9 (LICENSE-APACHE), ecolor 0.37.0 (Apache-2.0.txt), eframe 0.37.0 (Apache-2.0.txt), egui 0.37.0 (Apache-2.0.txt), egui-wgpu 0.37.0 (Apache-2.0.txt), egui-winit 0.37.0 (Apache-2.0.txt), egui_glow 0.37.0 (Apache-2.0.txt), egui_system_font_provider 0.37.0 (Apache-2.0.txt), emath 0.37.0 (Apache-2.0.txt), epaint 0.37.0 (Apache-2.0.txt), kurbo 0.13.1 (LICENSE-APACHE), nohash-hasher 0.2.0 (LICENSE-APACHE), peniko 0.6.1 (LICENSE-APACHE), polycool 0.4.0 (LICENSE-APACHE), profiling 1.0.18 (Apache-2.0.txt), self_cell 1.3.0 (LICENSE-APACHE), siphasher 1.0.4 (LICENSE-APACHE), spirv 0.4.0+sdk-1.4.341.0 (Apache-2.0.txt), static_assertions 1.1.0 (LICENSE-APACHE), sys-locale 0.3.2 (LICENSE-APACHE), tinyvec 1.13.3 (LICENSE-APACHE.md), utf8_iter 1.1.0 (LICENSE-APACHE), utf_types 1.0.0 (LICENSE-APACHE), x11rb 0.13.2 (LICENSE-APACHE), x11rb-protocol 0.13.2 (LICENSE-APACHE), zune-core 0.5.4 (LICENSE-APACHE), zune-jpeg 0.5.15 (LICENSE-APACHE)
 ============================================================================
 
 Apache License
@@ -779,7 +779,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ============================================================================
-Used by: ahash 0.8.15 (LICENSE-APACHE), arrayvec 0.7.8 (LICENSE-APACHE), async-channel 2.5.0 (LICENSE-APACHE), async-executor 1.14.1 (LICENSE-APACHE), async-io 2.6.0 (LICENSE-APACHE), async-lock 3.5.0 (LICENSE-APACHE), async-process 2.5.0 (LICENSE-APACHE), async-recursion 1.2.0 (LICENSE-APACHE), async-signal 0.2.14 (LICENSE-APACHE), async-task 4.7.1 (LICENSE-APACHE), atomic-waker 1.1.2 (LICENSE-APACHE), base64 0.23.1 (LICENSE-APACHE), bitflags 2.13.2 (LICENSE-APACHE), blocking 1.7.0 (LICENSE-APACHE), cfg-if 1.0.5 (LICENSE-APACHE), concurrent-queue 2.5.0 (LICENSE-APACHE), crossbeam-deque 0.8.8 (LICENSE-APACHE), crossbeam-epoch 0.9.21 (LICENSE-APACHE), crossbeam-utils 0.8.23 (LICENSE-APACHE), displaydoc 0.2.7 (LICENSE-APACHE), either 1.19.0 (LICENSE-APACHE), equivalent 1.0.3 (LICENSE-APACHE), errno 0.3.15 (LICENSE-APACHE), euclid 0.22.14 (LICENSE-APACHE), event-listener 5.4.2 (LICENSE-APACHE), event-listener-strategy 0.5.4 (LICENSE-APACHE), fastrand 2.5.0 (LICENSE-APACHE), fixedbitset 0.5.9 (LICENSE-APACHE), flate2 1.1.11 (LICENSE-APACHE), fontique 0.11.1 (LICENSE-APACHE), form_urlencoded 1.2.3 (LICENSE-APACHE), futures-lite 2.6.1 (LICENSE-APACHE), gethostname 1.1.0 (LICENSE), glow 0.17.0 (LICENSE-APACHE), hashbrown 0.15.5 (LICENSE-APACHE), hashbrown 0.16.1 (LICENSE-APACHE), hashbrown 0.17.2 (LICENSE-APACHE), idna 1.1.0 (LICENSE-APACHE), idna_adapter 1.2.2 (LICENSE-APACHE), indexmap 2.14.2 (LICENSE-APACHE), itertools 0.15.0 (LICENSE-APACHE), khronos-egl 6.0.0 (LICENSE-APACHE), linux-raw-sys 0.12.1 (LICENSE-APACHE), linux-raw-sys 0.4.15 (LICENSE-APACHE), lock_api 0.4.14 (LICENSE-APACHE), log 0.4.35 (LICENSE-APACHE), num-traits 0.2.19 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), ordered-stream 0.2.0 (LICENSE-APACHE), parking 2.2.1 (LICENSE-APACHE), parking_lot 0.12.5 (LICENSE-APACHE), parking_lot_core 0.9.12 (LICENSE-APACHE), parlance 0.1.1 (LICENSE-APACHE), percent-encoding 2.3.2 (LICENSE-APACHE), petgraph 0.8.3 (LICENSE-APACHE), piper 0.2.5 (LICENSE-APACHE), png 0.18.1 (LICENSE-APACHE), polling 3.11.0 (LICENSE-APACHE), pollster 1.0.3 (LICENSE-APACHE), rayon 1.12.0 (LICENSE-APACHE), rayon-core 1.13.0 (LICENSE-APACHE), regex 1.13.2 (LICENSE-APACHE), regex-automata 0.4.19 (LICENSE-APACHE), regex-syntax 0.8.12 (LICENSE-APACHE), renderdoc-sys 1.1.0 (LICENSE-APACHE), roxmltree 0.21.2 (LICENSE-APACHE), rustc-hash 1.1.0 (LICENSE-APACHE), rustix 0.38.44 (LICENSE-APACHE), rustix 1.1.6 (LICENSE-APACHE), scoped-tls 1.0.1 (LICENSE-APACHE), scopeguard 1.2.0 (LICENSE-APACHE), signal-hook-registry 1.4.8 (LICENSE-APACHE), smallvec 1.16.6 (LICENSE-APACHE), smol_str 0.2.2 (LICENSE-APACHE), stable_deref_trait 1.2.1 (LICENSE-APACHE), ttf-parser 0.25.1 (LICENSE-APACHE), unicode-normalization 0.1.26 (LICENSE-APACHE), unicode-properties 0.1.5 (LICENSE-APACHE), unicode-segmentation 1.13.3 (LICENSE-APACHE), unicode-width 0.2.3 (LICENSE-APACHE), url 2.5.9 (LICENSE-APACHE), uuid 1.29.3 (LICENSE-APACHE), weezl 0.1.12 (LICENSE-APACHE), wl-clipboard-rs 0.9.5 (LICENSE-APACHE)
+Used by: ahash 0.8.15 (LICENSE-APACHE), arrayvec 0.7.9 (LICENSE-APACHE), async-channel 2.5.0 (LICENSE-APACHE), async-executor 1.14.1 (LICENSE-APACHE), async-io 2.6.0 (LICENSE-APACHE), async-lock 3.5.0 (LICENSE-APACHE), async-process 2.5.0 (LICENSE-APACHE), async-recursion 1.2.0 (LICENSE-APACHE), async-signal 0.2.14 (LICENSE-APACHE), async-task 4.7.1 (LICENSE-APACHE), atomic-waker 1.1.2 (LICENSE-APACHE), base64 0.23.1 (LICENSE-APACHE), bitflags 2.13.2 (LICENSE-APACHE), blocking 1.7.0 (LICENSE-APACHE), cfg-if 1.0.5 (LICENSE-APACHE), concurrent-queue 2.5.0 (LICENSE-APACHE), crossbeam-deque 0.8.8 (LICENSE-APACHE), crossbeam-epoch 0.9.21 (LICENSE-APACHE), crossbeam-utils 0.8.23 (LICENSE-APACHE), displaydoc 0.2.7 (LICENSE-APACHE), either 1.19.0 (LICENSE-APACHE), equivalent 1.0.3 (LICENSE-APACHE), errno 0.3.15 (LICENSE-APACHE), euclid 0.22.14 (LICENSE-APACHE), event-listener 5.4.2 (LICENSE-APACHE), event-listener-strategy 0.5.4 (LICENSE-APACHE), fastrand 2.5.0 (LICENSE-APACHE), fixedbitset 0.5.9 (LICENSE-APACHE), flate2 1.1.11 (LICENSE-APACHE), fontique 0.11.1 (LICENSE-APACHE), form_urlencoded 1.2.3 (LICENSE-APACHE), futures-lite 2.6.1 (LICENSE-APACHE), gethostname 1.1.0 (LICENSE), glow 0.17.0 (LICENSE-APACHE), hashbrown 0.15.5 (LICENSE-APACHE), hashbrown 0.16.1 (LICENSE-APACHE), hashbrown 0.17.2 (LICENSE-APACHE), idna 1.1.0 (LICENSE-APACHE), idna_adapter 1.2.2 (LICENSE-APACHE), indexmap 2.14.2 (LICENSE-APACHE), itertools 0.15.0 (LICENSE-APACHE), khronos-egl 6.0.0 (LICENSE-APACHE), linux-raw-sys 0.12.1 (LICENSE-APACHE), linux-raw-sys 0.4.15 (LICENSE-APACHE), lock_api 0.4.14 (LICENSE-APACHE), log 0.4.35 (LICENSE-APACHE), num-traits 0.2.19 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), ordered-stream 0.2.0 (LICENSE-APACHE), parking 2.2.1 (LICENSE-APACHE), parking_lot 0.12.5 (LICENSE-APACHE), parking_lot_core 0.9.12 (LICENSE-APACHE), parlance 0.1.1 (LICENSE-APACHE), percent-encoding 2.3.2 (LICENSE-APACHE), petgraph 0.8.3 (LICENSE-APACHE), piper 0.2.5 (LICENSE-APACHE), png 0.18.1 (LICENSE-APACHE), polling 3.11.0 (LICENSE-APACHE), pollster 1.0.3 (LICENSE-APACHE), rayon 1.12.0 (LICENSE-APACHE), rayon-core 1.13.0 (LICENSE-APACHE), regex 1.13.2 (LICENSE-APACHE), regex-automata 0.4.19 (LICENSE-APACHE), regex-syntax 0.8.12 (LICENSE-APACHE), renderdoc-sys 1.1.0 (LICENSE-APACHE), roxmltree 0.21.2 (LICENSE-APACHE), rustc-hash 1.1.0 (LICENSE-APACHE), rustix 0.38.44 (LICENSE-APACHE), rustix 1.1.6 (LICENSE-APACHE), scoped-tls 1.0.1 (LICENSE-APACHE), scopeguard 1.2.0 (LICENSE-APACHE), signal-hook-registry 1.4.8 (LICENSE-APACHE), smallvec 1.16.6 (LICENSE-APACHE), smol_str 0.2.2 (LICENSE-APACHE), stable_deref_trait 1.2.1 (LICENSE-APACHE), ttf-parser 0.25.1 (LICENSE-APACHE), unicode-normalization 0.1.26 (LICENSE-APACHE), unicode-properties 0.1.5 (LICENSE-APACHE), unicode-segmentation 1.13.3 (LICENSE-APACHE), unicode-width 0.2.3 (LICENSE-APACHE), url 2.5.9 (LICENSE-APACHE), uuid 1.29.3 (LICENSE-APACHE), weezl 0.1.12 (LICENSE-APACHE), wl-clipboard-rs 0.9.5 (LICENSE-APACHE)
 ============================================================================
 
 Apache License
@@ -1316,7 +1316,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ============================================================================
-Used by: arrayvec 0.7.8 (LICENSE-MIT)
+Used by: arrayvec 0.7.9 (LICENSE-MIT)
 ============================================================================
 
 Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
@@ -11268,7 +11268,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ============================================================================
-Used by: webbrowser 1.2.7 (LICENSE-APACHE)
+Used by: webbrowser 1.2.8 (LICENSE-APACHE)
 ============================================================================
 
 Apache License
@@ -11463,7 +11463,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ============================================================================
-Used by: webbrowser 1.2.7 (LICENSE-MIT)
+Used by: webbrowser 1.2.8 (LICENSE-MIT)
 ============================================================================
 
 The MIT License (MIT)
@@ -12280,7 +12280,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ============================================================================
-Used by: zune-core 0.5.3 (LICENSE-MIT), zune-core 0.5.4 (LICENSE-MIT), zune-jpeg 0.5.15 (LICENSE-MIT)
+Used by: zune-core 0.5.4 (LICENSE-MIT), zune-jpeg 0.5.15 (LICENSE-MIT)
 ============================================================================
 
 MIT License
@@ -12306,7 +12306,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ============================================================================
-Used by: zune-core 0.5.3 (LICENSE-ZLIB), zune-core 0.5.4 (LICENSE-ZLIB), zune-jpeg 0.5.15 (LICENSE-ZLIB)
+Used by: zune-core 0.5.4 (LICENSE-ZLIB), zune-jpeg 0.5.15 (LICENSE-ZLIB)
 ============================================================================
 
 zlib License

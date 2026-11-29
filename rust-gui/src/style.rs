@@ -8,6 +8,9 @@ use std::sync::Arc;
 
 pub const ACCENT: Color32 = Color32::from_rgb(53, 132, 228);
 pub const RED: Color32 = Color32::from_rgb(224, 60, 60);
+/// Measurements only (points, lines, the distance), in the app and the web
+/// page: nothing else is yellow, so a measurement is what stands out.
+pub const SURVEY: Color32 = Color32::from_rgb(242, 194, 48);
 pub const ROW: f32 = 32.0;
 /// MIT and Bitstream Vera licences: assets/Hack-Regular.txt.
 const HACK: &[u8] = include_bytes!("../assets/Hack-Regular.ttf");

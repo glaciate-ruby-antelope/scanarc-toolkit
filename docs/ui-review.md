@@ -1,8 +1,8 @@
 # Interface review (2026-11-29)
 
 A design review of the desktop app and the exported web page, made with the
-front-end design guidelines. Items marked **done** are already in the app;
-the others are proposals to decide on.
+front-end design guidelines. Items marked **done** are in the app (5 to 9 chosen by the user on
+2026-11-30); the last one is a rule for new parts.
 
 ## What the interface is for
 
@@ -65,22 +65,22 @@ tools.
 4. **Done.** The web page matches the app: one simple panel (Station,
    Measure, Export), no list of scans, the station name at the top left of
    the view, the same blue for the active tool, a visible keyboard focus.
-5. **Proposal: one meaning per colour.** The station dots on the Plan tab
+5. **Done: one meaning per colour.** The station dots on the Plan tab
    use the same blue as a selected element, so they compete. Draw stations
    as small white discs with a thin blue ring, and keep solid blue for the
    selection.
-6. **Proposal: measurements in survey yellow everywhere.** The web page
+6. **Done: measurements in survey yellow everywhere.** The web page
    already draws measured points in yellow; use the same yellow for the
    desktop crosshairs and lines, and a small yellow mark next to the
    distance in the panel.
-7. **Proposal: the Parameters panel folds away when nothing is selected.**
+7. **Done: the Parameters panel folds away when nothing is selected.**
    Today it shows an empty card. Folding it gives the drawing more room
    without adding any text.
-8. **Proposal: the web page follows the visitor's light or dark setting**
+8. **Done: the web page follows the visitor's light or dark setting**
    (the app already follows the system). Today it is always dark.
-9. **Proposal: the web page's title** shows the project code
+9. **Done: the web page's title** shows the project code
    ("RUE - Pano Viewer") so a client with several projects open can tell
    the browser tabs apart.
-10. **Proposal: one radius per level.** Cards 8 px, buttons 5 px, bars fully
+10. **Rule: one radius per level.** Cards 8 px, buttons 5 px, bars fully
     round. The app and web page are close to this already; keep new parts
     to it.

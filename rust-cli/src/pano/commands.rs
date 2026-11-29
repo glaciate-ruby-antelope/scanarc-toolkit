@@ -111,6 +111,9 @@ pub fn export_web(toml: &Path, code: &str, location: Option<&Path>) -> R<(String
     let read = |f: &str| std::fs::read(web.join(f)).map_err(|e| err(format!("{}: {e}", web.join(f).display())));
     let (index, viewer, three) = (read("index.html")?, read("viewer.js")?, read("three.js")?);
     let index = String::from_utf8(index).map_err(|_| err("index.html is not UTF-8"))?;
+    // the browser tab tells the client's projects apart ("RUE - Pano Viewer");
+    // the code is letters, digits, - and _ only (checked above)
+    let index = index.replacen("<title>Pano Viewer</title>", &format!("<title>{code} - Pano Viewer</title>"), 1);
     let assets = web_export::WebAssets { index_html: &index, viewer_js: &viewer, three_js: &three };
     let password = login_pdf::generate_password();
     let auth_user_file = format!("{}/{folder_name}/.htpasswd", web_export::SERVER_BASE_PATH);

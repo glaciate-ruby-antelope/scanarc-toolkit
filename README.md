@@ -57,7 +57,7 @@ flatpak install --user cloud2section-<version>.flatpak
    - For a floor plan, drag a band on the Elevation tab: its bottom and top
      heights.
    - Adjust with the handles, or type exact values in the Parameters panel
-     on the right.
+     that opens on the right when an element is selected.
 5. **Let it render.** Images render by themselves in the background after
    each change. Process > Render All Images Again re-renders everything.
 6. **Export.** File > Export > FreeCAD Macro (or DXF, IFC, Images).
@@ -86,7 +86,8 @@ More details: [docs/reference.md](docs/reference.md).
 +---------------------------------------------------------------+
 ```
 
-- **Plan** shows the scan from above, **Elevation** from the side, and
+- **Plan** shows the scan from above (scan positions as small white
+  circles: click one to see its photo), **Elevation** from the side, and
   **Panorama** the 360 photos. On the Panorama tab, the left panel holds the
   photo tools and the Parameters panel folds away.
 - **Background work** (preview, photo conversion, renders, exports) shows at
@@ -108,10 +109,12 @@ More details: [docs/reference.md](docs/reference.md).
   together with point clouds. The app asks before mixing them.
 - **Measure**: Point (coordinates), Height (difference between two points),
   Horizontal (distance between two points). The distance shows first; the
-  coordinates, in project and LV95 values, are folded below.
+  coordinates, in project and LV95 values, are folded below. Measurements
+  are always yellow; nothing else is.
 - **Export > Web** makes a private website of the photos. You only type a
   short project code; the website and the client's login PDF are written
-  into the project's `Web` folder. Upload the whole folder, including its
+  into the project's `Web` folder. The page looks like the app's Panorama
+  tab and follows the visitor's light or dark setting. Upload the whole folder, including its
   hidden `.htaccess` and `.htpasswd` files.
 
 ## Where files go

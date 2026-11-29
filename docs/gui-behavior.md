@@ -18,13 +18,18 @@ below has to survive the port. "Why" lines come from real bugs.
   The filter row is laid out right to left so it never asks for more than
   the panel's width (a resizable panel grows to fit, frame after frame).
 - Empty areas stay empty: no hint text (the Add buttons are enough).
-- Right: **Parameters** panel (resizable, shown except on the Panorama
+- Right: **Parameters** panel (resizable, shown only while an element is selected, never on the Panorama
   tab, where the left panel holds the panorama tools) with foldable
   groups General / Geometry / Render. Width, folded groups and the clouds fold are kept in `gui.json`
   (egui memory is not persisted).
 - Middle, tabs on top: **Plan** (top/XY), **Elevation** (side/XZ),
   **Panorama** (docs/panoramas.md). No station list: stations are
   reached by their blue circles, Space, or the dots on the Plan tab.
+- A canvas that changes size (Parameters panel opening on select, window
+  resize) keeps its drawing in place, anchored top left; only Fit re-centres.
+- Colours (docs/ui-review.md): selection and progress blue (`style::ACCENT`),
+  measurements only in survey yellow (`style::SURVEY`, web `--survey`),
+  stations as white discs with a blue ring, red only for failures.
 - Background work (activity.rs, activity_ui.rs): ONE status-bar indicator at
   the right: the task's name ("Preview", "Rendering 3 of 14", "Export DXF",
   "Paused: ...", "2 tasks waiting") and a long thin bar, no percentage (the

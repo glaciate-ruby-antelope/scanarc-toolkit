@@ -39,7 +39,7 @@ const MARKER_BASE_RADIUS = 2.6;
 const MARKER_MIN_RADIUS = 0.8;
 const MARKER_MAX_RADIUS = 6.0;
 const MARKER_COLOR = 0x33aaff;
-const MARKER_HOVER_COLOR = 0xffcc33;
+const MARKER_HOVER_COLOR = 0xe1ebf5;  // near-white: yellow is for measurements only
 const MARKER_OPACITY = 0.5;
 const MARKER_HOVER_OPACITY = 0.9;
 // ---------------------------------------------------------------------------
@@ -918,7 +918,7 @@ function applyDistanceFilter() {
 // screen position is only valid for the camera orientation at the moment it
 // was placed) and can be correctly re-projected after navigating to a
 // different pano, since it's a real absolute point, not a screen position.
-const MEASURE_MARKER_COLOR = 0xffcc33;
+const MEASURE_MARKER_COLOR = 0xf2c230;  // survey yellow, the same as the app (style::SURVEY)
 // Smaller than the nav-marker circles by design, and a dedicated reticle
 // texture rather than the solid filled disc those use (see
 // measureMarkerTexture below) -- a big solid dot reads as an area, not a

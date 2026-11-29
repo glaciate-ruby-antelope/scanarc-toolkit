@@ -68,8 +68,9 @@ impl eframe::App for App {
             });
         });
         self.cfg.side_width = side.response.rect.width();
-        // the Panorama View folds the Parameters panel away
-        if !self.pano_tab {
+        // the Panorama tab folds the Parameters panel away, and so does an
+        // empty selection (more room for the drawing; it returns on select)
+        if !self.pano_tab && self.primary().is_some() {
             let pad = Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(4, 6));
             let r = Panel::right("inspector").frame(pad).resizable(true).default_size(self.cfg.inspector_width).min_size(280.0).show(ui, |ui| {
                 ui.add_enabled_ui(!locked, |ui| self.inspector(ui));

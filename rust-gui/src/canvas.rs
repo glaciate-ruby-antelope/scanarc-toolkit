@@ -544,6 +544,15 @@ impl Canvas {
     pub fn ui(&mut self, ui: &mut egui::Ui, sc: &Scene) -> Vec<Ev> {
         let mut out = Vec::new();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        // A size change (the Parameters panel opening on select, a window
+        // resize) keeps the drawing where it is on screen, anchored top left:
+        // the canvas grows or shrinks at its right and bottom edges instead of
+        // the view jumping under the mouse.
+        let old = self.size;
+        if !self.fit && old != Vec2::ZERO && old != rect.size() && self.zoom > 0.0 {
+            let d = rect.size() - old;
+            self.cam = [self.cam[0] + (d.x / (2.0 * self.zoom)) as f64, self.cam[1] + (d.y / (2.0 * self.zoom)) as f64];
+        }
         self.size = rect.size();
         let painter = ui.painter_at(rect);
         let paper = if sc.dark { Color32::from_gray(30) } else { Color32::WHITE };
@@ -701,7 +710,9 @@ impl Canvas {
         if self.view == View::Top && self.align.is_none() {
             for p in sc.stations {
                 let c = self.screen(rect, xf.to_scene(*p));
-                painter.circle(c, STATION_R, Color32::from_rgb(51, 170, 255), egui::Stroke::new(1.5, Color32::WHITE));
+                // a white disc with a blue ring: a place to go, never mistaken
+                // for the selection (solid blue) - docs/ui-review.md
+                painter.circle(c, STATION_R, Color32::WHITE, egui::Stroke::new(2.0, crate::style::ACCENT));
             }
         }
         if let Some(a) = self.align {

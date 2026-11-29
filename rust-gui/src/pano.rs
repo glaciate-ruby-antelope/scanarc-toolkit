@@ -16,8 +16,8 @@ use eframe::egui::{self, vec2, Color32, Event, MouseWheelUnit, Pos2, Rect, Sense
 use eframe::glow::{self, HasContext};
 
 const MARKER: Color32 = Color32::from_rgba_premultiplied(25, 85, 128, 128); // #33aaff at 50%
-const MARKER_HOVER: Color32 = Color32::from_rgba_premultiplied(230, 184, 46, 230);
-const MARK: Color32 = Color32::from_rgb(255, 80, 60);
+const MARKER_HOVER: Color32 = Color32::from_rgba_premultiplied(225, 235, 245, 230); // near-white: yellow is for measurements
+const MARK: Color32 = crate::style::SURVEY;
 /// Station visibility slider: this value means "no limit".
 pub const VISIBILITY_MAX: f64 = 100.0;
 /// Decoded stations kept on the graphics card (current + both neighbours + one).
@@ -1061,7 +1061,12 @@ impl PanoView {
                 ("Height difference", (b[2] - a[2]).abs())
             };
             ui.weak(what);
-            ui.label(egui::RichText::new(format!("{d:.2} m")).heading().strong());
+            ui.horizontal(|ui| {
+                // the measurement's colour next to its value
+                let (r, _) = ui.allocate_exact_size(vec2(6.0, 22.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 2.0, crate::style::SURVEY);
+                ui.label(egui::RichText::new(format!("{d:.2} m")).heading().strong());
+            });
         }
         let both = self.points.len() == 2;
         let names = ["Point A", "Point B"];
