@@ -1,0 +1,176 @@
+//! A project's panorama source (`[project] panoramas = "..."`): opening it,
+//! importing an .e57, and the coordinate frames (scan, project, LV95).
+
+use std::path::{Path, PathBuf};
+
+use crate::pano::e57_import;
+use crate::pano::panorama::{self, Panorama, Vec3, CUBEMAP_SUFFIX};
+use crate::pano::project::{e57_cache_dir, e57_cache_is_fresh};
+
+/// An opened source: the panoramas and where their elevation data lives.
+#[derive(Debug, Clone)]
+pub struct Opened {
+    pub panos: Vec<Panorama>,
+    /// The project folder (a jpg/txt folder or the `(converted)` folder).
+    pub dir: PathBuf,
+    /// `_range` folder, if there is one (measuring needs it).
+    pub range_dir: Option<PathBuf>,
+}
+
+pub fn is_e57(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("e57"))
+}
+
+/// The folder holding the panoramas: an .e57's `(converted)` folder, or the
+/// folder itself.
+pub fn folder_of(source: &Path) -> PathBuf {
+    if is_e57(source) { e57_cache_dir(source) } else { source.to_path_buf() }
+}
+
+/// Does an .e57 still need importing (no complete, current conversion)?
+pub fn needs_import(source: &Path) -> bool {
+    is_e57(source) && !e57_cache_is_fresh(source, &e57_cache_dir(source))
+}
+
+/// Does the folder already hold viewable panoramas (true after import phase 1)?
+pub fn has_panoramas(dir: &Path) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let f = e.file_name().to_string_lossy().to_lowercase();
+        f.ends_with(CUBEMAP_SUFFIX) || f.ends_with(".jpg") || f.ends_with(".jpeg")
+    })
+}
+
+/// Open a folder (jpg/txt, or a converted .e57) or an already imported .e57.
+pub fn open(source: &Path) -> Result<Opened, String> {
+    if !source.exists() {
+        return Err(format!("{}: not found", source.display()));
+    }
+    let dir = folder_of(source);
+    if is_e57(source) && !has_panoramas(&dir) {
+        return Err(format!("{}: not imported yet (cloud2section pano import)", source.display()));
+    }
+    let panos = panorama::load_folder(&dir)?;
+    if panos.is_empty() {
+        return Err(format!("{}: no panoramas found", dir.display()));
+    }
+    let range_dir = Some(dir.join("_range")).filter(|d| d.is_dir());
+    Ok(Opened { panos, dir, range_dir })
+}
+
+/// Import an .e57 in two phases: tiles (`on_tiles` is called once they can
+/// be viewed), then elevation data. Plain-text progress goes to `progress`.
+pub fn import(
+    source: &Path,
+    progress: e57_import::Progress,
+    on_tiles: &dyn Fn(&Path),
+) -> Result<PathBuf, String> {
+    let dest = e57_cache_dir(source);
+    let never = || false;
+    let tiles = e57_import::import_tiles(source, &dest, progress, &never)?.ok_or("cancelled")?;
+    if !has_panoramas(&dest) {
+        return Err("The import produced no panoramas (the .e57 holds no photos).".into());
+    }
+    on_tiles(&dest);
+    e57_import::import_range(source, &dest, &tiles, progress, &never)?;
+    Ok(dest)
+}
+
+/// Raw bounds (min x, min y, max x, max y) of the station positions.
+pub fn station_bounds(panos: &[Panorama]) -> Option<[f64; 4]> {
+    let mut it = panos.iter().filter_map(|p| p.position);
+    let first = it.next()?;
+    Some(it.fold([first[0], first[1], first[0], first[1]], |b, p| {
+        [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]
+    }))
+}
+
+/// The coordinate frames, from the project's georeference.
+///
+/// - scan: the panoramas' own coordinates (the same frame as the clouds);
+/// - project: what the drawings use, `R(-north) * (scan - t)` with `t` the
+///   origin for a georeferenced scan, else 0 (`project::world_transform`);
+/// - LV95: scan for a georeferenced scan, else scan + origin (only when an
+///   origin is set).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    pub georeferenced: bool,
+    pub origin: [Option<f64>; 3],
+    pub north_deg: f64,
+}
+
+impl Frame {
+    pub fn new(origin: [Option<f64>; 3], north_deg: f64, station_bounds: Option<[f64; 4]>) -> Frame {
+        let georeferenced = crate::project::is_georeferenced(station_bounds, crate::project::GEO_TOL_M);
+        Frame { georeferenced, origin, north_deg }
+    }
+
+    fn has_origin(&self) -> bool {
+        self.origin[0].is_some() && self.origin[1].is_some()
+    }
+
+    /// Scan -> project coordinates (same operations as `run::apply_transform`).
+    pub fn to_project(&self, p: Vec3) -> Vec3 {
+        let t = crate::project::world_transform(self.origin, self.north_deg, self.georeferenced);
+        let mut v = [p[0] + t.translate[0], p[1] + t.translate[1], p[2] + t.translate[2]];
+        if t.rotate_ccw_deg != 0.0 {
+            let rad = t.rotate_ccw_deg * (std::f64::consts::PI / 180.0);
+            let (c, s) = (rad.cos(), rad.sin());
+            v = [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]];
+        }
+        v
+    }
+
+    /// Project -> scan coordinates (inverse of `to_project`).
+    pub fn from_project(&self, p: Vec3) -> Vec3 {
+        let t = crate::project::world_transform(self.origin, self.north_deg, self.georeferenced);
+        let mut v = p;
+        if t.rotate_ccw_deg != 0.0 {
+            let rad = -t.rotate_ccw_deg * (std::f64::consts::PI / 180.0);
+            let (c, s) = (rad.cos(), rad.sin());
+            v = [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]];
+        }
+        [v[0] - t.translate[0], v[1] - t.translate[1], v[2] - t.translate[2]]
+    }
+
+    /// What to add to scan coordinates to get LV95, or None when unknown.
+    pub fn to_lv95_shift(&self) -> Option<Vec3> {
+        if self.georeferenced {
+            Some([0.0; 3])
+        } else if self.has_origin() {
+            Some([self.origin[0].unwrap(), self.origin[1].unwrap(), self.origin[2].unwrap_or(0.0)])
+        } else {
+            None
+        }
+    }
+
+    /// Scan -> LV95, or None when the project has no georeference.
+    pub fn to_lv95(&self, p: Vec3) -> Option<Vec3> {
+        self.to_lv95_shift().map(|s| [p[0] + s[0], p[1] + s[1], p[2] + s[2]])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_round_trip() {
+        let local = Frame::new([Some(2_600_000.0), Some(1_200_000.0), Some(500.0)], 12.5, Some([-5.0, -5.0, 5.0, 5.0]));
+        assert!(!local.georeferenced);
+        let p = [1.0, 2.0, 3.0];
+        let back = local.from_project(local.to_project(p));
+        assert!((0..3).all(|i| (back[i] - p[i]).abs() < 1e-9));
+        assert_eq!(local.to_lv95(p), Some([2_600_001.0, 1_200_002.0, 503.0]));
+
+        let geo = Frame::new([Some(2_600_000.0), Some(1_200_000.0), Some(500.0)], 0.0,
+                             Some([2_600_001.0, 1_200_001.0, 2_600_010.0, 1_200_010.0]));
+        assert!(geo.georeferenced);
+        let q = [2_600_003.0, 1_200_004.0, 505.0];
+        assert_eq!(geo.to_project(q), [3.0, 4.0, 5.0]);
+        assert_eq!(geo.to_lv95(q), Some(q));
+
+        let none = Frame::new([None; 3], 0.0, Some([-1.0, -1.0, 1.0, 1.0]));
+        assert_eq!(none.to_lv95(p), None);
+        assert_eq!(none.to_project(p), p);
+    }
+}

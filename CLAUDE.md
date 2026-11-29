@@ -1,8 +1,9 @@
-# cloud2section
+# Cloud Viewer (formerly cloud2section)
 
 Turns aligned point clouds (LAS, LAZ, E57) into orthographic X-ray or
 surface PNGs of facades, cut sections and floor plans, for architectural
-survey on Fedora Linux. A generated FreeCAD macro (`.FCMacro`) places every
+survey on Fedora Linux. Its Panorama View shows the scanner's 360 degree
+photos (taken over from panoViewer) and exports them as a website. A generated FreeCAD macro (`.FCMacro`) places every
 image at its correct coordinates, ready for tracing. The same layout also
 exports as DXF or IFC4.
 
@@ -10,6 +11,11 @@ exports as DXF or IFC4.
 v0.71.0; the git tag `last-python` is the last state with it. Only the FreeCAD
 macros stay Python, because they run inside FreeCAD. All output is plain
 text, no symbols (user's wish).
+
+The name shown is "Cloud Viewer"; the command (`cloud2section`), crate
+names, the Flatpak ID `com.scanarc.Cloud2Section`, `C2SKey` and the macro's
+"cloud2section" names stay: renaming them would lose settings or break
+re-running the macro on existing FreeCAD documents.
 
 ## Read the matching note before changing something
 
@@ -26,6 +32,7 @@ touching that area: they hold rules that came from real bugs.
 | Print pages, title block, drawing numbers, georeference | docs/print-pages.md |
 | DXF / IFC / images export, CAD tiling, sticky layout | docs/exports.md |
 | Flatpak, pinned libraries, licences | docs/packaging.md |
+| Panorama View, E57 photo import, web export | docs/panoramas.md |
 | Known gaps and future work | docs/known-issues.md |
 
 When adding to these notes, keep it short and plain: the rule, and one line
@@ -58,11 +65,11 @@ on why. No change history (git has it).
 ```
 rust/                   c2s_core: the render engine (X-ray, surface, dilation)
 rust-cli/               c2s: commands, cloud readers, project, layout, macro,
-                        DXF, IFC, and the desktop app's UI-free core
-                        (state.rs, session.rs, preview.rs)
+                        DXF, IFC, panoramas (src/pano/), and the desktop
+                        app's UI-free core (state.rs, session.rs, preview.rs)
 rust-gui/               the desktop app (egui): window, canvases, dialogs
 resources/              templates, macro header/footer, ScanArc*.FCMacro,
-                        licence lists (shipped in the Flatpak)
+                        web/ (the web export page), licence lists
 tools/                  check_updates.py, update.sh, gen_licenses.py, licences/
 tests/data/             layout fixtures and golden macros (used by the tests)
 packaging/              Flatpak manifest, build script, desktop files
@@ -90,6 +97,8 @@ cloud2section run   project.toml --no-macro  # skip the .FCMacro
 cloud2section probe project.toml <name>      # why is this slab empty?
 cloud2section info  project.toml
 cloud2section export dxf|ifc|macro|images project.toml   # no rendering
+cloud2section export web project.toml --code 001 [-o DIR] # panorama website
+cloud2section pano import scan.e57                        # photos -> (converted)/
 ```
 
 `probe` prints the cloud's bounds, the plane and a histogram of distances,
@@ -111,6 +120,7 @@ n_voxel_layers = 64
 #   owner_address1/2, owner_label, plan_type, drawn_by, drawn_date
 # Georeference (docs/print-pages.md): origin_e, origin_n, origin_elevation;
 #   north_deg is set by the GUI's align tool, not by hand
+# panoramas = "cloud/scan.e57"   # or a folder of jpg/txt (docs/panoramas.md)
 
 [[clouds]]                  # every render uses ALL clouds unless it lists some
 name = "lidar"              # auto names are the filename incl. extension
@@ -205,7 +215,7 @@ and credited. Explain in plain language.
   entry in `gen_licenses.py`'s `EMBEDDED`.
 - **Licence** is AGPL-3.0-or-later: never relicense to something permissive.
 - **Version**: `rust-gui/Cargo.toml` and `rust-cli/Cargo.toml`, currently
-  **0.72.1**, always equal (then build once without `--locked`).
+  **0.73.0**, always equal (then build once without `--locked`).
 
 ## Roadmap (decided, not built)
 
@@ -215,4 +225,5 @@ and credited. Explain in plain language.
 
 No FreeCAD workbench: the `.FCMacro` bridge stays.
 
-panoViewer (separate repo) follows 1 and 2; a Rust rewrite is not decided there.
+panoViewer (separate repo) is replaced by the Panorama View; keep it until
+the user confirms the replacement works, then archive it.

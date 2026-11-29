@@ -143,6 +143,9 @@ pub struct ProjectFields {
     pub origin_n: Option<f64>,
     pub origin_elevation: Option<f64>,
     pub north_deg: f64,
+    /// Panorama source (a folder of jpg/txt, a converted folder or an .e57),
+    /// stored like a cloud path; empty = none.
+    pub panoramas: String,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -167,6 +170,7 @@ impl State {
                 owner_address2: String::new(), owner_label: OWNER_LABEL_OPTIONS[0].into(), plan_type: PLAN_TYPES[0].into(),
                 drawn_by: String::new(), drawn_date: today.into(), scale: SCALE_OPTIONS[0].into(),
                 origin_e: None, origin_n: None, origin_elevation: None, north_deg: 0.0,
+                panoramas: String::new(),
             },
             clouds: vec![], facades: vec![], sections: vec![], plans: vec![],
         }
@@ -344,6 +348,7 @@ pub fn load(path: &Path, today: &str) -> R<State> {
             origin_n: opt_num(p, "origin_n")?,
             origin_elevation: opt_num(p, "origin_elevation")?,
             north_deg: opt_num(p, "north_deg")?.unwrap_or(0.0),
+            panoramas: text_or(p, "panoramas", ""),
         },
         clouds,
         facades: all("facades", Kind::Facade)?,
@@ -469,6 +474,9 @@ pub fn to_toml(s: &State) -> String {
     }
     if p.north_deg != 0.0 {
         l.push(format!("north_deg      = {:.2}", p.north_deg));
+    }
+    if !p.panoramas.is_empty() {
+        l.push(format!("panoramas      = {}", quote(&p.panoramas)));
     }
     l.push(String::new());
     for c in &s.clouds {

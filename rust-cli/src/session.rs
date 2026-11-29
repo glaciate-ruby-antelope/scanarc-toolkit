@@ -122,6 +122,12 @@ impl Session {
         }
     }
 
+    /// The panorama source, resolved like a cloud path.
+    pub fn panorama_path(&self) -> Option<PathBuf> {
+        let p = &self.state.project.panoramas;
+        (!p.is_empty()).then(|| self.resolve_cloud(p))
+    }
+
     pub fn cloud_paths(&self) -> Vec<PathBuf> {
         self.state.clouds.iter().map(|c| self.resolve_cloud(&c.path)).collect()
     }
@@ -172,10 +178,14 @@ impl Session {
     /// links keep pointing at the same files.
     pub fn move_to(&mut self, toml: &Path) {
         let (clouds, old_out) = (self.cloud_paths(), self.output_dir());
+        let panos = self.panorama_path();
         let old_stem = self.toml_path.as_deref().map(stem);
         self.toml_path = Some(toml.to_path_buf());
         for (i, p) in clouds.iter().enumerate() {
             self.state.clouds[i].path = self.store_cloud_path(p);
+        }
+        if let Some(p) = panos {
+            self.state.project.panoramas = self.store_cloud_path(&p);
         }
         if old_stem.as_ref() == Some(&self.state.project.name) {
             self.state.project.name = stem(toml);

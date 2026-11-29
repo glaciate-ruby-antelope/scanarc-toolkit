@@ -1,6 +1,6 @@
 [package]
 name = "c2s"
-version = "0.72.1"
+version = "0.73.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "cloud2section command line and project core"
@@ -25,6 +25,22 @@ png = "0.18"
 # the render engine shared with the Python extension (rust/src/engine.rs)
 c2s_core = { path = "../rust" }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+# panoramas (src/pano/, from panoViewer): loading, E57 import, web export
+csv = "1"
+rayon = "1"
+pdf-writer = "0.15"
+unicode-normalization = "0.1"
+sha1 = "0.11"
+base64 = "0.23"
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+zune-jpeg = "0.5"
+zune-core = "0.5"
+jpeg-encoder = "0.7.1"
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.release]
 lto = "thin"

@@ -16,6 +16,8 @@ const HANDLE: f32 = 10.0;
 const GRAB: f32 = 9.0;
 const PAN_START: f32 = 8.0;
 const ALIGN_R: f64 = 280.0;
+/// Radius of a panorama station dot on the Plan View.
+const STATION_R: f32 = 5.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub enum Key {
@@ -51,6 +53,8 @@ pub enum Ev {
     Drawn { what: Draw, p1: P, p2: P },
     DrawnPlan { z_bottom: f64, z_top: f64 },
     Align(f64),
+    /// a panorama station was clicked (its number among `Scene::stations`)
+    Station(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -109,6 +113,8 @@ pub struct Scene<'a> {
     /// plan whose regions are shown
     pub regions_of: Option<usize>,
     pub dark: bool,
+    /// panorama stations (project XY), shown on the Plan View
+    pub stations: &'a [[f64; 2]],
 }
 
 fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
@@ -609,10 +615,23 @@ impl Canvas {
                 self.begin_drag(sc, rect, at, key, part.unwrap_or(Part::Body));
             }
             None => {
+                if let Some(i) = self.station_at(sc, rect, at) {
+                    out.push(Ev::Station(i));
+                    return;
+                }
                 self.left_from = Some(at);
                 self.panning = shift;
             }
         }
+    }
+
+    fn station_at(&self, sc: &Scene, rect: Rect, at: Pos2) -> Option<usize> {
+        let xf = self.xf.filter(|_| self.view == View::Top)?;
+        sc.stations.iter().enumerate()
+            .map(|(i, p)| (i, (self.screen(rect, xf.to_scene(*p)) - at).length()))
+            .filter(|(_, d)| *d <= STATION_R + 3.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|t| t.0)
     }
 
     fn moving(&mut self, sc: &Scene, rect: Rect, at: Pos2, shift: bool, delta: Vec2, out: &mut Vec<Ev>) {
@@ -647,7 +666,9 @@ impl Canvas {
         } else {
             match self.hit(sc, rect, at) {
                 Some((_, None)) | Some((_, Some(Part::Rotate))) => CursorIcon::PointingHand,
-                Some((_, Some(Part::Body))) | None => CursorIcon::Default,
+                Some((_, Some(Part::Body))) => CursorIcon::Default,
+                None if self.station_at(sc, rect, at).is_some() => CursorIcon::PointingHand,
+                None => CursorIcon::Default,
                 Some((_, Some(Part::Cut))) => CursorIcon::ResizeVertical,
                 Some(_) => CursorIcon::AllScroll,
             }
@@ -673,6 +694,12 @@ impl Canvas {
         }
         for key in self.keys(sc) {
             self.paint_item(painter, rect, sc, xf, key);
+        }
+        if self.view == View::Top && self.align.is_none() {
+            for p in sc.stations {
+                let c = self.screen(rect, xf.to_scene(*p));
+                painter.circle(c, STATION_R, Color32::from_rgb(51, 170, 255), egui::Stroke::new(1.5, Color32::WHITE));
+            }
         }
         if let Some(a) = self.align {
             self.paint_align(painter, rect, xf, a);

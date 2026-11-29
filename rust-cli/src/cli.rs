@@ -20,7 +20,8 @@
 use std::io::Read;
 
 const HELP: &str = "\
-cloud2section: orthographic images of facades, sections and plans from point clouds
+Cloud Viewer (command cloud2section): orthographic images of facades, sections
+and plans from point clouds, and their 360 degree panoramas
 
 Usage:
   cloud2section init  \"Name\" scan.e57          new project file from a template
@@ -32,6 +33,9 @@ Usage:
   cloud2section info  project.toml             what the project contains
   cloud2section export macro|dxf|ifc|images project.toml [-o OUT] [--no-split]
                                                export without rendering
+  cloud2section export web project.toml --code 001 [-o FOLDER]
+                                               panoramas as a password-protected website
+  cloud2section pano import scan.e57           convert an .e57's photos for the Panorama View
   cloud2section --version
 ";
 use std::path::PathBuf;
@@ -264,6 +268,21 @@ pub fn run(args: &[String]) -> ExitCode {
             } else {
                 finish(crate::commands::export_images(&toml, out.as_deref()))
             }
+        }
+        Some("export") if args.len() >= 3 && args[1] == "web" => {
+            let toml = PathBuf::from(&args[2]);
+            let opt = |names: &[&str]| args.iter().position(|a| names.contains(&a.as_str())).and_then(|i| args.get(i + 1));
+            let out = opt(&["-o", "--output"]).map(PathBuf::from);
+            match opt(&["--code"]) {
+                Some(code) => finish(crate::pano::commands::export_web(&toml, code, out.as_deref())),
+                None => {
+                    eprintln!("Error: --code is required (the export folder is named YYYY-MM-DD_<code>)");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Some("pano") if args.len() == 3 && args[1] == "import" => {
+            finish(crate::pano::commands::import(&PathBuf::from(&args[2])).map(|o| (o, vec![])))
         }
         Some("derive-templates") if args.len() == 5 => {
             let nd: f64 = args[4].parse().expect("north_deg");

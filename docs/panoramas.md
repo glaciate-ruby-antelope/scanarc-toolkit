@@ -1,0 +1,75 @@
+# Panoramas (Panorama View, import, web export)
+
+Taken over from panoViewer (separate repo, Tauri + three.js) in v0.73.0 and
+relicensed AGPL. Code: `rust-cli/src/pano/` (no GUI), `rust-gui/src/pano.rs`
+and `pano_app.rs` (the tab), `resources/web/` (the exported web page).
+panoViewer's own CLAUDE.md holds the long history behind the rules below.
+
+## Source and coordinates
+
+- One source per project: `[project] panoramas = "..."`, stored like a cloud
+  path. A folder of BLK360 `.jpg` + `.txt` (+ `SetupInfo.csv`), a
+  `(converted)` folder, or an `.e57` with photos.
+- `SetupInfo.csv` is the trusted pose; the `.txt` orientation order changed
+  between Cyclone versions without a marker. Never "fix" the `.txt` order.
+- Station positions are in the scan's frame. `source::Frame` gives project
+  coordinates (`R(-north) * (scan - origin if georeferenced)`, same as the
+  renders) and LV95 (scan if georeferenced, else scan + origin). The
+  georeference is decided from the stations' bounds (1 km rule).
+- North (compass) is scan +Y, not the drawings' rotated +Y.
+
+## E57 import (`cloud2section pano import`)
+
+- Writes `<stem> (converted)/` next to the .e57: one `.cubemap.json` per
+  station, `_tiles/`, `_range/*.range.npy`, then `e57_source.json` last.
+  The format, `IMPORTER_VERSION` and the mtime formula must stay identical
+  to panoViewer's: existing converted folders are reused, not redone.
+- Bump `IMPORTER_VERSION` only when a fix makes old caches wrong.
+- Tile rotation fixes (`correct_tile_rotation`: global 180 deg yaw, top and
+  bottom tiles turned) came from real bugs; re-verify against real files,
+  never by reasoning alone. A rotation must stay proper (det +1).
+- Prints `Tiles ready: <folder>` after phase 1 (the window opens the
+  panoramas, measuring waits), `Done: <folder>` at the end.
+
+## Drawing (desktop)
+
+- The camera is in the scan frame (yaw 0 = +Y, level), so stepping between
+  stations keeps the real view direction. `pano::view` maps a world
+  direction to the image: cube tiles by the pinhole formula, equirect by the
+  locked viewer.js calibration. The test `matches_viewer_js` rebuilds
+  three.js's chain step by step: change neither side without the other.
+- One shader draws the whole view (`pano.rs`); markers, measurements and
+  compass are egui shapes. A straight 3D segment is straight on screen.
+- Images are decoded off the UI thread, halved if over `GL_MAX_TEXTURE_SIZE`;
+  at most 4 stations stay on the graphics card.
+- Wheel zooms, trackpad two-finger drag looks around, pinch zooms (same
+  wheel/trackpad rule as the canvases). Drag down looks up. Space / Ctrl+Space
+  step stations.
+- Measuring reads `_range` (5x5 median, `measure_pixel`, identical to
+  viewer.js's `measurePixelLocal`). Results: Project and LV95 boxes.
+- View as JPG: an egui screenshot of the view without the station circles,
+  into `<folder> (screenshots)/YYYY-MM-DD NNN.jpg` beside the panoramas.
+- Plan View shows the stations as blue dots; a click opens that station.
+- Window self-test: `C2S_SELFTEST_PANO=out.png` (+ `C2S_SELFTEST_PANO_LOOK=
+  yaw,pitch,fov[,station]`) saves the window and quits. Run it inside
+  `mutter --headless --wayland --virtual-monitor 1600x1000` when the screen is
+  locked (a locked screen stops redraws). kittest tests use wgpu: the view
+  draws nothing there.
+
+## Web export (`cloud2section export web project.toml --code 001`)
+
+- Writes `<folder>/YYYY-MM-DD_<code>/` (uploaded as is) and the client's
+  login PDF beside it, never inside (it holds the password, chmod 600).
+- Always password-protected: `.htpasswd` (`{SHA}`) + `.htaccess` with the
+  absolute `SERVER_BASE_PATH` of scan-arc.com. Hosting change: update
+  `SERVER_BASE_PATH` and `SERVER_BASE_URL` in `web_export.rs`.
+- The code may only hold letters, digits, - and _ (it ends up in paths and
+  a URL).
+- Positions are shifted to LV95 when known, and `window.__LOCAL_ZERO__`
+  gets the project origin plus `north`, so the page's "Local" box shows
+  project coordinates.
+- The page (`resources/web`) is plain scripts, no ES modules: browsers block
+  modules over `file://`. three.js r160 is the last version with a classic
+  build. The bundle must be served over HTTP(S).
+- Range data travels as 8-bit RGBA PNGs (R high byte, G low byte): a browser
+  canvas only reads 8 bits per channel.

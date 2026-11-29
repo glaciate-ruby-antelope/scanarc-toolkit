@@ -2,10 +2,10 @@
 <component type="desktop-application">
   <id>com.scanarc.Cloud2Section</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>AGPL-3.0-or-later</project_license>
 
-  <name>cloud2section</name>
-  <summary>X-ray orthographic sections from LiDAR point clouds, for FreeCAD</summary>
+  <name>Cloud Viewer</name>
+  <summary>Sections, plans and 360 degree panoramas from LiDAR scans, for FreeCAD</summary>
 
   <developer id="com.scanarc">
     <name>scan-arc</name>
@@ -15,7 +15,7 @@
 
   <description>
     <p>
-      cloud2section reads a LiDAR point cloud (LAS, LAZ, or E57) and produces PNG
+      Cloud Viewer reads a LiDAR point cloud (LAS, LAZ, or E57) and produces PNG
       X-ray images of facades, cut sections, and floor plans, positioned in 3D
       space for architectural survey workflows.
     </p>
@@ -24,6 +24,11 @@
       at the correct coordinates inside organised group folders, ready for tracing
       in the Draft workbench. The X-ray algorithm uses voxel accumulation plus sqrt
       tone mapping; a surface mode renders the outermost RGB surface instead.
+    </p>
+    <p>
+      The Panorama View shows the scanner's 360 degree photos (BLK360 jpg/txt
+      exports or E57 files with photos), with measuring tools, and exports them
+      as a password-protected website.
     </p>
   </description>
 
@@ -43,6 +48,7 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.73.0" date="2026-11-29" />
     <release version="0.72.1" date="2026-11-29" />
     <release version="0.72.0" date="2026-11-28" />
     <release version="0.71.2" date="2026-11-27" />

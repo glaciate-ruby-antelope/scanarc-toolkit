@@ -1,6 +1,6 @@
 [Desktop Entry]
-Name=cloud2section
-Comment=X-ray sections from LiDAR point clouds, for FreeCAD
+Name=Cloud Viewer
+Comment=Sections, plans and panoramas from LiDAR scans, for FreeCAD
 Exec=cloud2section-ui %f
 Icon=com.scanarc.Cloud2Section
 Type=Application

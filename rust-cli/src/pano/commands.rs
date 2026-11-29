@@ -1,0 +1,140 @@
+//! `cloud2section pano import <file.e57>` and `cloud2section export web`.
+//! Plain-text output: progress lines, then "Done: ..." (the desktop app runs
+//! these as subprocesses and reads the lines).
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use crate::commands::CmdError;
+use crate::pano::{login_pdf, project::ScreenshotNamer, source, web_export};
+
+type R<T> = Result<T, CmdError>;
+
+fn err(msg: impl Into<String>) -> CmdError {
+    CmdError(msg.into(), 1)
+}
+
+/// Prints "<label> NN%" at most 5 times a second (and always the last step).
+fn printer() -> impl Fn(usize, usize, &str) + Sync {
+    let last = Mutex::new(Instant::now() - Duration::from_secs(1));
+    move |done, total, label| {
+        let mut l = last.lock().unwrap();
+        if l.elapsed() < Duration::from_millis(200) && done < total {
+            return;
+        }
+        *l = Instant::now();
+        println!("{label} {}%", done * 100 / total.max(1));
+    }
+}
+
+/// `pano import`: prints "Tiles ready: <folder>" once the panoramas can be
+/// viewed, then "Done: <folder>" once the elevation data is written too.
+pub fn import(e57: &Path) -> R<String> {
+    if !source::is_e57(e57) {
+        return Err(err(format!("{}: not an .e57 file", e57.display())));
+    }
+    if !source::needs_import(e57) {
+        return Ok(format!("Done: {}\n", source::folder_of(e57).display()));
+    }
+    let dest = source::import(e57, &printer(), &|d| println!("Tiles ready: {}", d.display())).map_err(err)?;
+    Ok(format!("Done: {}\n", dest.display()))
+}
+
+/// The project's panorama source (`[project] panoramas`), resolved against the TOML.
+pub fn project_source(toml: &Path) -> R<(PathBuf, crate::state::State)> {
+    let st = crate::state::load(toml, "").map_err(err)?;
+    if st.project.panoramas.is_empty() {
+        return Err(err("The project has no panoramas (add them in the Panorama View, or set panoramas = \"...\" under [project])."));
+    }
+    let base = toml.parent().unwrap_or(Path::new(""));
+    Ok((base.join(&st.project.panoramas), st))
+}
+
+/// `export web <toml> --code CODE [-o LOCATION]`: the password-protected web
+/// bundle `<location>/YYYY-MM-DD_<code>/` and the client's login PDF next to
+/// it (never inside: the folder is what gets uploaded).
+pub fn export_web(toml: &Path, code: &str, location: Option<&Path>) -> R<(String, Vec<String>)> {
+    let code = code.trim();
+    // The code ends up in a path, an Apache AuthUserFile path and a URL.
+    if code.is_empty() || !code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(err("The project code may only use letters, digits, - and _."));
+    }
+    let (src, st) = project_source(toml)?;
+    if source::needs_import(&src) {
+        source::import(&src, &printer(), &|_| {}).map_err(err)?;
+    }
+    let opened = source::open(&src).map_err(err)?;
+    let p = &st.project;
+    let frame = source::Frame::new([p.origin_e, p.origin_n, p.origin_elevation], p.north_deg, source::station_bounds(&opened.panos));
+
+    // The page shows LV95 ("Global") and project coordinates ("Local", from
+    // the fixed local zero). Station positions are shifted to LV95 when the
+    // georeference is known; the measured points follow them.
+    let mut panos = opened.panos.clone();
+    let local_zero = match frame.to_lv95_shift() {
+        Some(shift) => {
+            for pano in &mut panos {
+                if let Some(pos) = &mut pano.position {
+                    *pos = [pos[0] + shift[0], pos[1] + shift[1], pos[2] + shift[2]];
+                }
+            }
+            let zero = frame.to_lv95(frame.from_project([0.0; 3])).unwrap();
+            Some(serde_json::json!({ "e": zero[0], "n": zero[1], "alt": zero[2], "north": p.north_deg }))
+        }
+        None if p.north_deg != 0.0 => Some(serde_json::json!({ "e": 0.0, "n": 0.0, "alt": 0.0, "north": p.north_deg })),
+        None => None,
+    };
+
+    let location = match location {
+        Some(l) => l.to_path_buf(),
+        None => toml.parent().unwrap_or(Path::new("")).to_path_buf(),
+    };
+    let location = std::path::absolute(&location).unwrap_or(location);
+    let today = ScreenshotNamer::today(); // YYYY-MM-DD
+    let folder_name = format!("{today}_{code}");
+    let dest = location.join(&folder_name);
+    if dest.exists() {
+        return Err(err(format!("{} already exists: remove it or use another code.", dest.display())));
+    }
+    let web = crate::commands::resources_dir().join("web");
+    let read = |f: &str| std::fs::read(web.join(f)).map_err(|e| err(format!("{}: {e}", web.join(f).display())));
+    let (index, viewer, three) = (read("index.html")?, read("viewer.js")?, read("three.js")?);
+    let index = String::from_utf8(index).map_err(|_| err("index.html is not UTF-8"))?;
+    let assets = web_export::WebAssets { index_html: &index, viewer_js: &viewer, three_js: &three };
+    let password = login_pdf::generate_password();
+    let auth_user_file = format!("{}/{folder_name}/.htpasswd", web_export::SERVER_BASE_PATH);
+    let url = format!("{}/{folder_name}/", web_export::SERVER_BASE_URL);
+    let opts = web_export::ExportOptions {
+        range_dir: opened.range_dir.as_deref(),
+        local_zero,
+        password: Some(&password),
+        auth_user_file: Some(&auth_user_file),
+    };
+    web_export::export_web(&panos, &dest, &assets, &opts, &printer(), &|| false).map_err(err)?;
+
+    let size = web_export::dir_size(&dest) as f64 / (1024.0 * 1024.0);
+    let size_text = if size >= 1024.0 { format!("{:.2} GB", size / 1024.0) } else { format!("{size:.0} MB") };
+    let mut out = format!("Done: {}\nSize: {size_text}\n", dest.display());
+    let mut warnings = vec![
+        "The folder is password-protected by its hidden .htaccess and .htpasswd files: upload those too.".to_string(),
+    ];
+    // .htpasswd already holds this password: never lose the only record of it.
+    let pdf_path = location.join(format!("{folder_name} Pano Viewer.pdf"));
+    let dmy = { let t: Vec<&str> = today.split('-').collect(); format!("{}.{}.{}", t[2], t[1], t[0]) };
+    let pdf = login_pdf::login_pdf(&dmy, code, &url, web_export::HTPASSWD_USER, &password);
+    match std::fs::write(&pdf_path, pdf) {
+        Ok(()) => {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&pdf_path, std::fs::Permissions::from_mode(0o600));
+            out += &format!("Login PDF: {}\n", pdf_path.display());
+        }
+        Err(e) => {
+            warnings.push(format!(
+                "Could not write the login PDF ({e}). Write these down, they are saved nowhere else: URL {url}, user {}, password {password}",
+                web_export::HTPASSWD_USER
+            ));
+        }
+    }
+    Ok((out, warnings))
+}

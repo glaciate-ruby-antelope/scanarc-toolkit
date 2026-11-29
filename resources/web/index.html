@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Harmless for the desktop app (never crawled); asks well-behaved search
+       engine crawlers not to index an exported bundle if it's ever hosted. -->
+  <meta name="robots" content="noindex, nofollow">
+  <title>PanoViewer</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #111; }
+    body { display: flex; font: 13px/1.4 system-ui, sans-serif; color: #eee; }
+
+    #sidebar {
+      width: 260px; flex: 0 0 260px; height: 100vh;
+      background: #1b1b1d; display: flex; flex-direction: column;
+      border-right: 1px solid #2c2c30;
+    }
+    #tabs {
+      display: flex; border-bottom: 1px solid #2c2c30; flex: 0 0 auto;
+    }
+    .tab {
+      flex: 1 1 0; padding: 10px 12px; font-size: 12px; font-weight: 600;
+      letter-spacing: .04em; text-transform: uppercase; color: #9aa0a6;
+      background: none; border: none; cursor: pointer; font-family: inherit;
+      border-bottom: 2px solid transparent;
+    }
+    .tab:hover { background: #26262b; }
+    .tab.active { color: #fff; border-bottom-color: #2f6fb0; }
+
+    .tabpanel { display: none; }
+    .tabpanel.active { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+
+    #list { flex: 1 1 auto; overflow-y: auto; }
+    .item {
+      padding: 6px 12px; cursor: pointer;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      border-bottom: 1px solid #232327;
+    }
+    .item:hover { background: #26262b; }
+    .item.active { background: #2f6fb0; color: #fff; }
+
+    #sliderbox { padding: 10px 12px; border-top: 1px solid #2c2c30; }
+    #sliderbox label { display: block; margin-bottom: 6px; color: #9aa0a6; }
+    #distSlider { width: 100%; }
+
+    /* #toolsTab is a flex column (see .tabpanel.active): #toolsMain takes
+       whatever space it needs (scrolling if it doesn't fit) and #zeroBox,
+       having no flex-grow, is pushed to sit flush at the bottom of the panel. */
+    #toolsTab { padding: 0; gap: 0; overflow: hidden; }
+    #toolsMain { flex: 1 1 auto; overflow-y: auto; padding: 10px; }
+    .toolBtn {
+      display: block; width: 100%; padding: 5px 8px; margin-bottom: 5px;
+      font: inherit; font-size: 12px; color: #eee; text-align: left;
+      background: #26262b; border: 1px solid #2c2c30; border-radius: 4px;
+      cursor: pointer;
+    }
+    .toolBtn:hover { background: #2c2c31; }
+    .toolBtn.active { background: #2f6fb0; border-color: #2f6fb0; color: #fff; }
+    .toolBtn.secondary { color: #9aa0a6; }
+    .toolBtn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .toolBtn:disabled:hover { background: #26262b; }
+
+    /* Icon-based measurement tools (Measure Point / Height / Horizontal /
+       Clear) -- a row of square icon buttons instead of full-width text
+       buttons, tooltipped via title= for the label a sighted mouse user
+       would otherwise lose. */
+    #toolIcons { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .iconBtn {
+      display: flex; align-items: center; justify-content: center;
+      width: 40px; height: 40px; padding: 0; flex: 0 0 auto;
+      color: #eee; background: #26262b; border: 1px solid #2c2c30; border-radius: 6px;
+      cursor: pointer;
+    }
+    .iconBtn:hover { background: #2c2c31; }
+    .iconBtn.active { background: #2f6fb0; border-color: #2f6fb0; color: #fff; }
+    .iconBtn.secondary { color: #9aa0a6; }
+    .iconBtn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .iconBtn:disabled:hover { background: #26262b; }
+    .iconBtn svg { width: 20px; height: 20px; display: block; }
+    #toolsProcessingMsg {
+      margin-bottom: 8px; padding: 6px 8px; background: #17171a; border-radius: 4px;
+      color: #9aa0a6; font-size: 11px; line-height: 1.4;
+    }
+    #measureReadout {
+      margin-top: 4px; padding: 6px 8px; background: #17171a; border-radius: 4px;
+      color: #cfd3d8; font-size: 11px; line-height: 1.5; white-space: pre-line;
+    }
+    #c.measuring { cursor: crosshair; }
+
+    /* Local/Global result boxes: two separate, visually distinct sections
+       (same look as the Local Zero box below) so the two coordinate
+       systems are never read as one mixed list -- each coordinate gets
+       its own line rather than being comma-joined. */
+    .resultBox {
+      margin-top: 6px; padding: 6px 8px; background: #17171a; border-radius: 4px;
+      border: 1px solid #2c2c30;
+    }
+    .resultBox h4 {
+      margin: 0 0 4px; font-size: 10px; font-weight: 600; letter-spacing: .04em;
+      text-transform: uppercase; color: #9aa0a6;
+    }
+    .resultRows { color: #cfd3d8; font-size: 11px; line-height: 1.6; }
+    .resultRows .pointLabel {
+      margin-top: 6px; color: #9aa0a6; font-weight: 600;
+    }
+    .resultRows .pointLabel:first-child { margin-top: 0; }
+    .resultRows div.coordRow { padding-left: 4px; }
+    #measureExtra {
+      margin-top: 6px; color: #cfd3d8; font-size: 11px; line-height: 1.6;
+    }
+
+    #zeroBox {
+      flex: 0 0 auto; padding: 10px; border-top: 1px solid #2c2c30;
+    }
+    #zeroBox h3 {
+      margin: 0 0 6px; font-size: 10px; font-weight: 600; letter-spacing: .04em;
+      text-transform: uppercase; color: #9aa0a6;
+    }
+    .zeroRow { display: flex; gap: 5px; margin-bottom: 4px; }
+    .zeroRow label {
+      flex: 0 0 28px; color: #9aa0a6; font-size: 11px; line-height: 22px;
+    }
+    .zeroRow input {
+      flex: 1 1 auto; min-width: 0; background: #26262b; border: 1px solid #2c2c30;
+      border-radius: 4px; color: #eee; font: inherit; font-size: 11px; padding: 3px 5px;
+    }
+    #zeroStatus { color: #9aa0a6; font-size: 10px; margin-top: 4px; line-height: 1.4; }
+
+    #resizer {
+      flex: 0 0 6px; height: 100vh; cursor: col-resize; background: #2c2c30;
+      touch-action: none;
+    }
+    #resizer:hover { background: #3a6ea5; }
+
+    #stage { position: relative; flex: 1 1 auto; height: 100vh; min-width: 0; }
+    #c { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+    #c.grabbing { cursor: grabbing; }
+    #c.pointer { cursor: pointer; }
+    #hud {
+      position: absolute; left: 12px; bottom: 12px;
+      color: #fff; background: rgba(0,0,0,0.45); padding: 6px 10px;
+      border-radius: 6px; pointer-events: none; max-width: 80%;
+      white-space: pre-line;
+    }
+    #hint {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
+      font-size: 16px; color: #aaa; text-align: center; pointer-events: none;
+    }
+
+    /* North-arrow compass: a static ring with a rotating two-tone needle
+       (red tip = north, grey tail = south) -- rotation is applied to
+       #compassNeedle via an SVG rotate(deg,cx,cy) transform attribute set
+       in JS (viewer.js's updateCompass), not a CSS transform, which
+       sidesteps SVG transform-origin/transform-box inconsistencies across
+       browsers entirely. */
+    #compass {
+      position: absolute; top: 12px; right: 12px;
+      pointer-events: none; user-select: none;
+    }
+    #compass .ring { fill: rgba(0,0,0,0.45); stroke: rgba(255,255,255,0.25); stroke-width: 1; }
+    #compass .north { fill: #e5484d; }
+    #compass .south { fill: #cfd3d8; }
+    #compass .pivot { fill: #fff; }
+    #compass .label { fill: #fff; font: 700 7px system-ui, sans-serif; text-anchor: middle; }
+
+    /* Static web-export branding only -- shown by viewer.js (IS_STATIC_EXPORT)
+       since the desktop app has no reason to advertise scan-arc.com to
+       whoever's using it. */
+    #brand {
+      position: absolute; right: 12px; bottom: 12px;
+      font-size: 11px; background: rgba(0,0,0,0.45); border-radius: 6px;
+      padding: 4px 9px;
+    }
+    #brand a { color: rgba(255,255,255,0.6); text-decoration: none; }
+    #brand a:hover { color: #fff; text-decoration: underline; }
+
+    #menuToggle {
+      display: none; position: absolute; top: 10px; left: 10px; z-index: 20;
+      width: 40px; height: 40px; border: none; border-radius: 6px;
+      background: rgba(0,0,0,0.5); color: #fff; font-size: 20px; line-height: 1;
+      cursor: pointer;
+    }
+    #backdrop {
+      display: none; position: fixed; inset: 0; z-index: 14;
+      background: rgba(0,0,0,0.4);
+    }
+
+    /* Phones/small tablets: sidebar collapses to a hamburger-triggered overlay
+       instead of permanently taking space next to the canvas. */
+    @media (max-width: 700px) {
+      #menuToggle { display: block; }
+      #resizer { display: none; }
+      #sidebar {
+        position: fixed; top: 0; left: 0; z-index: 15;
+        width: 78vw; max-width: 320px; height: 100%;
+        transform: translateX(-100%);
+        transition: transform .2s ease;
+        box-shadow: 2px 0 16px rgba(0,0,0,0.5);
+      }
+      #sidebar.open { transform: translateX(0); }
+      #backdrop.show { display: block; }
+    }
+  </style>
+  <script src="three.js"></script>
+</head>
+<body>
+  <aside id="sidebar">
+    <div id="tabs">
+      <button class="tab active" id="tabPanoramas" data-tab="panoramas">Panoramas</button>
+      <button class="tab" id="tabTools" data-tab="tools">Tools</button>
+    </div>
+    <div id="panoramasTab" class="tabpanel active">
+      <div id="list"></div>
+      <div id="sliderbox">
+        <label id="distLabel" for="distSlider">Station visibility</label>
+        <input type="range" id="distSlider" min="0" max="100" value="10">
+      </div>
+    </div>
+    <div id="toolsTab" class="tabpanel">
+      <div id="toolsMain">
+        <div id="toolsProcessingMsg" hidden>Elevation data is still being processed for this project…</div>
+        <div id="toolIcons">
+          <button id="measurePointBtn" class="iconBtn" type="button" title="Measure Point" aria-label="Measure Point">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <circle cx="12" cy="12" r="5"/>
+              <line x1="12" y1="1" x2="12" y2="6"/>
+              <line x1="12" y1="18" x2="12" y2="23"/>
+              <line x1="1" y1="12" x2="6" y2="12"/>
+              <line x1="18" y1="12" x2="23" y2="12"/>
+            </svg>
+          </button>
+          <button id="measureHeightBtn" class="iconBtn" type="button" title="Measure Height (&Delta;Z)" aria-label="Measure Height">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="1" width="6" height="22" rx="1"/>
+              <line x1="9" y1="8.3" x2="15" y2="8.3" stroke-width="2"/>
+              <line x1="9" y1="15.7" x2="15" y2="15.7" stroke-width="2"/>
+              <line x1="9" y1="4" x2="11.5" y2="4"/>
+              <line x1="9" y1="11.5" x2="11.5" y2="11.5"/>
+              <line x1="9" y1="19" x2="11.5" y2="19"/>
+            </svg>
+          </button>
+          <button id="measureHorizontalBtn" class="iconBtn" type="button" title="Measure Horizontal Distance" aria-label="Measure Horizontal Distance">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="1" y="9" width="22" height="6" rx="1"/>
+              <line x1="8.3" y1="9" x2="8.3" y2="15" stroke-width="2"/>
+              <line x1="15.7" y1="9" x2="15.7" y2="15" stroke-width="2"/>
+              <line x1="4" y1="9" x2="4" y2="11.5"/>
+              <line x1="11.5" y1="9" x2="11.5" y2="11.5"/>
+              <line x1="19" y1="9" x2="19" y2="11.5"/>
+            </svg>
+          </button>
+          <button id="measureClearBtn" class="iconBtn secondary" type="button" title="Clear" aria-label="Clear">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 7h16"/>
+              <path d="M9 7V4h6v3"/>
+              <path d="M6 7l1 13h10l1-13"/>
+            </svg>
+          </button>
+          <button id="exportViewBtn" class="iconBtn" type="button" title="Export View Image (JPG)" aria-label="Export View Image">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/>
+              <circle cx="12" cy="14" r="3.3"/>
+            </svg>
+          </button>
+        </div>
+        <div id="measureReadout">Pick a tool, then click the panorama.</div>
+        <div id="localResultBox" class="resultBox" hidden>
+          <h4>Local</h4>
+          <div id="localRows" class="resultRows"></div>
+        </div>
+        <div id="globalResultBox" class="resultBox" hidden>
+          <h4>Global</h4>
+          <div id="globalRows" class="resultRows"></div>
+        </div>
+        <div id="measureExtra"></div>
+      </div>
+
+      <div id="zeroBox">
+        <h3>Local Zero (LV95 / CH1903+)</h3>
+        <div id="zeroEditControls">
+          <div class="zeroRow"><label for="zeroE">E</label><input type="text" id="zeroE" placeholder="2'801'682.16"></div>
+          <div class="zeroRow"><label for="zeroN">N</label><input type="text" id="zeroN" placeholder="1'134'132.38"></div>
+          <div class="zeroRow"><label for="zeroAlt">Alt</label><input type="text" id="zeroAlt" placeholder="1021.30"></div>
+          <button id="zeroSetBtn" class="toolBtn">Set</button>
+          <button id="zeroClearBtn" class="toolBtn secondary">Clear</button>
+        </div>
+        <div id="zeroStatus"></div>
+      </div>
+    </div>
+  </aside>
+  <div id="resizer"></div>
+  <div id="backdrop"></div>
+  <div id="stage">
+    <button id="menuToggle" aria-label="Toggle panorama list" aria-expanded="false">&#9776;</button>
+    <canvas id="c"></canvas>
+    <div id="hud"></div>
+    <div id="compass" hidden title="North">
+      <svg viewBox="0 0 40 40" width="40" height="40">
+        <circle class="ring" cx="20" cy="20" r="18"/>
+        <g id="compassNeedle">
+          <path class="north" d="M20 13 L23 20 L17 20 Z"/>
+          <path class="south" d="M20 32 L23 20 L17 20 Z"/>
+          <circle class="pivot" cx="20" cy="20" r="1.6"/>
+          <text class="label" x="20" y="9">N</text>
+        </g>
+      </svg>
+    </div>
+    <div id="hint">Drag a folder of BLK360 .jpg + .txt files, or a .e57 with photos, here<br>(or use File &rarr; Open)</div>
+    <div id="brand" hidden><a href="https://scan-arc.com" target="_blank" rel="noopener">ScanArc</a></div>
+  </div>
+  <script>
+    // Classic (non-module) scripts throughout: real browsers block ES module
+    // loading over file://, which would break opening an exported bundle by
+    // double-clicking index.html (confirmed: Firefox throws "error loading
+    // dynamically imported module" for a file:// import()). three.js loads
+    // above as a plain global (see three.js's UMD wrapper); viewer.js loads
+    // here the same way.
+    //
+    // If viewer.js throws during its top-level execution (e.g. WebGL context
+    // creation failing on some mobile devices/browsers), window.setPanos below
+    // is never assigned and the page would otherwise sit there forever with
+    // no visible sign of what went wrong -- there's no console on a phone.
+    // Surface it in the #hint element instead.
+    // First message wins: window.onerror, viewer.js's own WebGL-init catch,
+    // and the setPanos-missing check below can all fire for the same root
+    // cause -- whichever is most specific should survive, not whichever
+    // happens to run last.
+    function showFatalError(msg) {
+      if (window.__fatalShown) return;
+      window.__fatalShown = true;
+      var el = document.getElementById("hint");
+      if (el) {
+        el.textContent = msg;
+        el.style.display = "";
+      }
+    }
+    window.addEventListener("error", function (e) {
+      showFatalError(
+        "Error: " + ((e.error && e.error.message) || e.message || "unknown error") +
+        "\nTry reloading, or a different browser."
+      );
+    });
+
+    // Cache-bust viewer.js (an optional ?v= on index.html, else the time), so
+    // a re-uploaded web export never runs a stale copy from the browser cache.
+    var v = new URLSearchParams(location.search).get("v") || Date.now();
+    var s = document.createElement("script");
+    s.src = "viewer.js?v=" + v;
+    s.onload = function () {
+      // Static web export: the export embeds the pano list directly as
+      // window.__PANOS__ (a plain script value, not a fetch). In the desktop
+      // app __PANOS__ is never set, so this is a no-op and the host's own
+      // eval push (setPanos + loadPano) remains the sole initializer.
+      if (window.__PANOS__) {
+        if (typeof window.setPanos !== "function" || typeof window.loadPano !== "function") {
+          showFatalError("Viewer failed to start (this browser/device may not support WebGL).");
+          return;
+        }
+        window.setPanos(window.__PANOS__);
+        window.loadPano(0);
+      }
+    };
+    s.onerror = function () {
+      showFatalError("Failed to load viewer.js (network error or wrong credentials for this file).");
+    };
+    document.head.appendChild(s);
+  </script>
+</body>
+</html>

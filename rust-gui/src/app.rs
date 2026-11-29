@@ -275,6 +275,10 @@ pub struct App {
     /// pinch + file drop on Wayland
     pub extras: Option<crate::wayland::Extras>,
     title: String,
+    /// the Panorama View tab is shown (instead of `tab`)
+    pub pano_tab: bool,
+    pub pano: crate::pano::PanoView,
+    pub web: Option<crate::pano_app::WebExport>,
 }
 
 impl App {
@@ -288,6 +292,7 @@ impl App {
             file_dialog: system_file_dialog(ctx), cli: Cli::this_program(), cfg, system_theme, show_log: false, show_info: false,
             show_about: false, show_licences: false, settings: None, align_start: 0.0, scan_centre: None, font_applied: None, frame_theme: None, renaming: None, dup_warned: None, tree_drag: None, filter: String::new(),
             bad_zero: false, quitting: false, extras: None, title: String::new(),
+            pano_tab: false, pano: Default::default(), web: None,
         }
     }
 
@@ -423,6 +428,7 @@ impl App {
     }
 
     pub fn show_tab(&mut self, v: View) {
+        self.pano_tab = false;
         if self.tab != v {
             self.tab = v;
             match v {
@@ -592,6 +598,12 @@ impl App {
                     (e.w_front, e.w_back) = (Some(front), Some(back));
                 }
             }),
+            Ev::Station(n) => {
+                if let Some(i) = self.pano.positioned(n) {
+                    self.pano.go(i);
+                    self.pano_tab = true;
+                }
+            }
             Ev::PlanZ { index, z_bottom, z_top } => self.edit(Kind::Plan, index, |e| (e.z_bottom, e.z_top) = (z_bottom, z_top)),
             Ev::Region { plan, index, p1, p2, angle } => {
                 self.edit_region(plan, index, |r| (r.p1, r.p2, r.angle_deg) = (p1, p2, angle))
@@ -1755,8 +1767,8 @@ impl App {
             self.ctx.request_repaint_after(t.saturating_duration_since(now));
         }
         let title = match &self.s.toml_path {
-            Some(p) => format!("cloud2section - {}", state::file_name(p)),
-            None => "cloud2section".into(),
+            Some(p) => format!("Cloud Viewer - {}", state::file_name(p)),
+            None => "Cloud Viewer".into(),
         };
         if title != self.title {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

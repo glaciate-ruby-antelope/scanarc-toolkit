@@ -15,7 +15,7 @@ const CTRL_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const LABEL_W: f32 = 128.0;
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let theme = if self.dark() { Theme::Dark } else { Theme::Light };
         if ctx.theme() != theme {
@@ -35,6 +35,7 @@ impl eframe::App for App {
             self.font_applied = Some(font);
         }
         self.tick();
+        self.pano_frame(frame.gl());
         if ctx.input(|i| i.viewport().close_requested()) {
             self.close_requested();
         }
@@ -57,16 +58,27 @@ impl eframe::App for App {
         });
         Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         let side = Panel::left("side").resizable(true).default_size(self.cfg.side_width).min_size(340.0).show(ui, |ui| {
-            ui.add_enabled_ui(!locked, |ui| self.side_panel(ui));
+            ui.add_enabled_ui(!locked, |ui| {
+                if self.pano_tab {
+                    let pad = Frame::NONE.inner_margin(egui::Margin::symmetric(4, 6));
+                    pad.show(ui, |ui| self.pano_panel(ui));
+                } else {
+                    self.side_panel(ui);
+                }
+            });
         });
         self.cfg.side_width = side.response.rect.width();
-        let pad = Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(4, 6));
-        let r = Panel::right("inspector").frame(pad).resizable(true).default_size(self.cfg.inspector_width).min_size(280.0).show(ui, |ui| {
-            ui.add_enabled_ui(!locked, |ui| self.inspector(ui));
-        });
-        self.cfg.inspector_width = r.response.rect.width();
+        // the Panorama View folds the Parameters panel away
+        if !self.pano_tab {
+            let pad = Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(4, 6));
+            let r = Panel::right("inspector").frame(pad).resizable(true).default_size(self.cfg.inspector_width).min_size(280.0).show(ui, |ui| {
+                ui.add_enabled_ui(!locked, |ui| self.inspector(ui));
+            });
+            self.cfg.inspector_width = r.response.rect.width();
+        }
         egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.canvases(ui, locked));
         self.windows(&ctx);
+        self.web_dialog(&ctx);
         self.modal(&ctx);
     }
 
@@ -291,7 +303,7 @@ impl App {
             if hit(CTRL, K::Z) {
                 self.undo();
             }
-            if hit(Modifiers::NONE, K::Delete) {
+            if !self.pano_tab && hit(Modifiers::NONE, K::Delete) {
                 self.ask_delete();
             }
             if hit(Modifiers::NONE, K::Escape) {
@@ -350,6 +362,10 @@ impl App {
                         if ui.add_enabled(!fg, Button::new(text).shortcut_text(key)).on_hover_text(tip).clicked() {
                             self.act(Act::Export(k));
                         }
+                    }
+                    let web = !self.s.state.project.panoramas.is_empty() && self.web.is_none() && !self.pano.importing();
+                    if ui.add_enabled(web, Button::new("Export Web...")).on_hover_text("The panoramas as a password-protected website.").clicked() {
+                        self.ask_web_export();
                     }
                 });
                 ui.separator();
@@ -415,7 +431,7 @@ impl App {
                     }
                 });
                 ui.separator();
-                if item(ui, true, "About cloud2section", "") {
+                if item(ui, true, "About Cloud Viewer", "") {
                     self.show_about = true;
                 }
             });
@@ -927,10 +943,16 @@ impl App {
         Panel::top("tabs").frame(bar).show_separator_line(false).show(ui, |ui| {
             ui.horizontal(|ui| {
                 for (v, label) in [(View::Side, "Elevation View"), (View::Top, "Plan View")] {
-                    let on = self.tab == v;
+                    let on = self.tab == v && !self.pano_tab;
                     if ui.add(Button::selectable(on, label).min_size(egui::vec2(130.0, ROW))).clicked() {
                         self.show_tab(v);
                     }
+                }
+                if ui.add(Button::selectable(self.pano_tab, "Panorama View").min_size(egui::vec2(130.0, ROW))).clicked() {
+                    self.show_pano_tab();
+                }
+                if self.pano_tab {
+                    return;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Fit").on_hover_text("Show the whole scan.").clicked() {
@@ -939,8 +961,18 @@ impl App {
                 });
             });
         });
+        if self.pano_tab {
+            egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
+                if locked {
+                    ui.disable();
+                }
+                self.pano_view(ui);
+            });
+            return;
+        }
         egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
-            let scene = Scene { state: &self.s.state, selected: self.primary(), regions_of: self.selected_plan(), dark: self.dark() };
+            let stations = self.pano.stations_xy();
+            let scene = Scene { state: &self.s.state, selected: self.primary(), regions_of: self.selected_plan(), dark: self.dark(), stations: &stations };
             if locked {
                 ui.disable();
             }
@@ -995,12 +1027,12 @@ impl App {
         self.show_info = open;
 
         let mut open = self.show_about;
-        Window::new("About cloud2section").open(&mut open).default_pos(centre(340.0, 260.0)).resizable(false).collapsible(false).show(ctx, |ui| {
+        Window::new("About Cloud Viewer").open(&mut open).default_pos(centre(340.0, 260.0)).resizable(false).collapsible(false).show(ctx, |ui| {
             ui.vertical_centered(|ui| {
-                ui.heading("cloud2section");
+                ui.heading("Cloud Viewer");
                 ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                 ui.add_space(8.0);
-                ui.label("X-ray orthographic section generator\nfrom LiDAR point clouds, for FreeCAD.\n\nCoordinate system: metres, Z-up.");
+                ui.label("Orthographic sections, plans and\n360 degree panoramas from LiDAR scans, for FreeCAD.\n\nCoordinate system: metres, Z-up.");
                 ui.add_space(8.0);
                 ui.label("Free software, licensed under the\nGNU Affero General Public License v3.0 or later.\nBuilt on open-source libraries.");
                 ui.add_space(8.0);

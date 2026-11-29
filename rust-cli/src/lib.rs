@@ -19,5 +19,6 @@ pub mod render;
 pub mod run;
 pub mod session;
 pub mod state;
+pub mod pano;
 pub mod pyval;
 pub mod template_svg;

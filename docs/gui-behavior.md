@@ -18,20 +18,23 @@ below has to survive the port. "Why" lines come from real bugs.
   The filter row is laid out right to left so it never asks for more than
   the panel's width (a resizable panel grows to fit, frame after frame).
 - Empty areas stay empty: no hint text (the Add buttons are enough).
-- Right: **Parameters** panel (resizable, always shown) with foldable
+- Right: **Parameters** panel (resizable, shown except on the Panorama
+  View, where the left panel holds the panorama tools) with foldable
   groups General / Geometry / Render. Width, folded groups and the clouds fold are kept in `gui.json`
   (egui memory is not persisted).
-- Middle, tabs on top: **Elevation View** (side/XZ), **Plan View** (top/XY).
+- Middle, tabs on top: **Elevation View** (side/XZ), **Plan View** (top/XY),
+  **Panorama View** (docs/panoramas.md). No station list: stations are
+  reached by their blue circles, Space, or the dots on the Plan View.
 - Splitter styles are set on each QSplitter, never on QMainWindow: a style
   sheet on an ancestor breaks the grey placeholder palettes.
-- Window title: "cloud2section — <name>.toml". Geometry kept in QSettings;
+- Window title: "Cloud Viewer - <name>.toml". Geometry kept in QSettings;
   1400×860 on first run.
 
 ## Menus
 
 - **File**: New / Open / Save / Save As / Close Project / Add Cloud…
   (Ctrl+Shift+O) / Project settings… (Ctrl+I) / **Export ▸** (DXF… / IFC… /
-  FreeCAD Macro Ctrl+E / Images…) / Quit
+  FreeCAD Macro Ctrl+E / Images… / Web…) / Quit
 - **Edit**: Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z)
 - **Process**: Process all (Ctrl+R, `--jobs 0`) / Process selected
   (Ctrl+Shift+R, sequential) / Regenerate Preview / Align to Building Axes…

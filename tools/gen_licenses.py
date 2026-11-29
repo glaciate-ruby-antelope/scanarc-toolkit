@@ -31,20 +31,26 @@ CARGO_MANIFESTS = [CARGO_MANIFEST, ROOT / "rust-cli" / "Cargo.toml",
 # Some crates (egui, accesskit, ...) publish no licence file. Where Apache-2.0
 # is one of their licences its standard text is all that is needed.
 APACHE = ROOT / "tools" / "licences" / "Apache-2.0.txt"
-# Fonts of other people's work inside our source or inside a crate whose own
+# Other people's work inside our source (fonts, the web viewer's three.js) or inside a crate whose own
 # licence file doesn't cover them: (name, licence, text, url).
 EMBEDDED = [("Hack font", "MIT AND Bitstream-Vera",
              ROOT / "rust-gui" / "assets" / "Hack-Regular.txt",
              "https://github.com/source-foundry/Hack"),
             ("Cantarell font (inside sctk-adwaita, the Wayland title bar)", "OFL-1.1",
              ROOT / "tools" / "licences" / "Cantarell-Regular.txt",
-             "https://gitlab.gnome.org/GNOME/cantarell-fonts")]
+             "https://gitlab.gnome.org/GNOME/cantarell-fonts"),
+            ("three.js r160 (resources/web, the exported web viewer)", "MIT",
+             ROOT / "tools" / "licences" / "three.js-LICENSE.txt",
+             "https://github.com/mrdoob/three.js")]
 
 # Open-source licence families we accept without a human look. Anything
 # else makes this script fail, so tools/update.sh rolls the update back.
 OPEN_SOURCE = re.compile(
     r"MIT|BSD|Apache|LGPL|GPL|PSF|MPL|ISC|Zlib|CC0|Boost|BSL-1\.0|Unlicense"
-    r"|Unicode-3\.0|OFL-1\.1", re.I)
+    r"|Unicode-3\.0|OFL-1\.1"
+    # IJG: the Independent JPEG Group's free licence (FSF: free, GPL-compatible),
+    # in jpeg-encoder (the panoramas' JPG export)
+    r"|IJG", re.I)
 
 
 def all_open(expr: str) -> bool:

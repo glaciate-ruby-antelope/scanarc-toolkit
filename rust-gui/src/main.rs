@@ -15,7 +15,7 @@ fn main() -> ExitCode {
     let cfg = Config::load();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("cloud2section")
+            .with_title("Cloud Viewer")
             .with_app_id("com.scanarc.Cloud2Section")
             .with_inner_size(cfg.window)
             .with_min_inner_size([800.0, 500.0])
@@ -38,7 +38,7 @@ fn main() -> ExitCode {
     match run {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("cloud2section could not start: {e}");
+            eprintln!("Cloud Viewer could not start: {e}");
             ExitCode::FAILURE
         }
     }
