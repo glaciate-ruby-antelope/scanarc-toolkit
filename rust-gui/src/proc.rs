@@ -35,6 +35,8 @@ impl Proc {
         let mut child = Command::new(&cli.0)
             .args(&cli.1)
             .args(args)
+            // renders print a "finished NAME" line per element (run.rs)
+            .env("C2S_PROGRESS", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -88,6 +90,16 @@ impl Proc {
         }
     }
 
+    /// Pause (freeze) or resume the whole process group. A paused process
+    /// keeps its memory and goes on exactly where it was.
+    pub fn pause(&self, on: bool) {
+        if let Ok(pid) = i32::try_from(self.child.id()) {
+            if pid > 1 {
+                unsafe { kill(-pid, if on { 19 } else { 18 }) }; // SIGSTOP / SIGCONT
+            }
+        }
+    }
+
     pub fn kill(&mut self) {
         if let Ok(pid) = i32::try_from(self.child.id()) {
             if pid > 1 && matches!(self.child.try_wait(), Ok(None)) {
@@ -114,6 +126,14 @@ pub fn last_percent(text: &str) -> Option<u32> {
     }).last()
 }
 
+/// Names from "finished NAME" / "failed NAME" lines (`C2S_PROGRESS`): (name, ok).
+pub fn finished_names(text: &str) -> Vec<(&str, bool)> {
+    text.lines().filter_map(|l| {
+        let l = l.strip_prefix("  ")?;
+        l.strip_prefix("finished ").map(|n| (n, true)).or_else(|| l.strip_prefix("failed ").map(|n| (n, false)))
+    }).collect()
+}
+
 /// Names from "rendering NAME ..." lines.
 pub fn rendering_names(text: &str) -> Vec<&str> {
     text.split("  rendering ").skip(1).filter_map(|t| t.split_once(" ...").map(|s| s.0)).filter(|s| !s.contains('\n')).collect()
@@ -128,6 +148,7 @@ mod tests {
         assert_eq!(last_percent("  N: streaming 10%\n  N: streaming 55%\n"), Some(55));
         assert_eq!(last_percent("nothing: streaming x%"), None);
         assert_eq!(rendering_names("  rendering A - A ...\n  rendering EG ..."), ["A - A", "EG"]);
+        assert_eq!(finished_names("  finished A - A\n    A - A: 10 x 10 px\n  failed EG\n"), [("A - A", true), ("EG", false)]);
     }
 
     #[test]

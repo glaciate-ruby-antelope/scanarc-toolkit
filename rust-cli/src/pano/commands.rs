@@ -132,7 +132,8 @@ pub fn export_web(toml: &Path, code: &str, location: Option<&Path>) -> R<(String
     // .htpasswd already holds this password: never lose the only record of it.
     let pdf_path = location.join(format!("{folder_name} Pano Viewer.pdf"));
     let dmy = { let t: Vec<&str> = today.split('-').collect(); format!("{}.{}.{}", t[2], t[1], t[0]) };
-    let pdf = login_pdf::login_pdf(&dmy, code, &url, web_export::HTPASSWD_USER, &password);
+    let client = [p.owner_name.as_str(), p.owner_address1.as_str(), p.owner_address2.as_str()];
+    let pdf = login_pdf::login_pdf(&client, &dmy, code, &url, web_export::HTPASSWD_USER, &password);
     match std::fs::write(&pdf_path, pdf) {
         Ok(()) => {
             use std::os::unix::fs::PermissionsExt;

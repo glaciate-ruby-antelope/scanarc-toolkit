@@ -6,7 +6,7 @@ use crate::config::Appearance;
 use crate::style::{self, card, primary, title, RED, ROW};
 use c2s::state::{self, Kind};
 use eframe::egui::{
-    self, Align, Button, ComboBox, DragValue, Frame, Id, Key as K, KeyboardShortcut, Layout, MenuBar, Modal, Modifiers, Panel, ProgressBar,
+    self, Align, Button, ComboBox, DragValue, Frame, Id, Key as K, KeyboardShortcut, Layout, MenuBar, Modal, Modifiers, Panel,
     RichText, ScrollArea, Sense, TextEdit, Theme, Ui, Window,
 };
 
@@ -384,19 +384,42 @@ impl App {
             });
             ui.menu_button("Process", |ui| {
                 ui.set_min_width(240.0);
-                if item(ui, !fg, "Process all", "Ctrl+R") {
+                // one verb per kind of work: Render (images), Rebuild (preview),
+                // Convert (panoramas); Pause/Resume and Cancel act on all of them
+                if ui.add_enabled(!fg, Button::new("Render All Images Again").shortcut_text("Ctrl+R"))
+                    .on_hover_text("Render every facade, section and plan again, also those that are up to date.").clicked()
+                {
                     self.act(Act::Generate(vec![]));
                 }
                 let sel = self.selected_id();
-                let text = sel.as_ref().map(|s| format!("Process {}", s.1)).unwrap_or_else(|| "Process selected".into());
+                let text = sel.as_ref().map(|s| format!("Render {} Again", s.1)).unwrap_or_else(|| "Render Selected Again".into());
                 if item(ui, !fg && sel.is_some(), &text, "Ctrl+Shift+R") {
                     self.process_selected();
                 }
-                ui.separator();
-                if ui.add_enabled(!fg && clouds, Button::new("Regenerate Preview"))
-                    .on_hover_text("Re-read the point clouds and rebuild both previews.").clicked()
+                if ui.add_enabled(!fg && clouds, Button::new("Rebuild Preview"))
+                    .on_hover_text("Read the point clouds again and rebuild both previews.").clicked()
                 {
                     self.act(Act::Regenerate);
+                }
+                let e57 = self.pano.source.as_deref().is_some_and(c2s::pano::source::is_e57) && !self.pano.importing();
+                if ui.add_enabled(e57, Button::new("Convert Panoramas Again"))
+                    .on_hover_text("Convert the .e57's 360 photos again from the start.").clicked()
+                {
+                    self.act(Act::ConvertAgain);
+                }
+                ui.separator();
+                let busy = self.loader.is_some() || self.job.is_some() || self.pano.importing() || self.web.as_ref().is_some_and(|w| w.proc.is_some());
+                let pause = if self.paused { "Resume Background Work" } else { "Pause Background Work" };
+                if ui.add(Button::new(pause)).on_hover_text("Pause: what runs waits where it is and nothing new starts. Resume goes on.").clicked() {
+                    self.act(Act::TogglePause);
+                }
+                if ui.add_enabled(busy, Button::new("Cancel Running Task"))
+                    .on_hover_text("Stop what runs now. Out-of-date images wait for the next change or Render.").clicked()
+                {
+                    self.act(Act::CancelRunning);
+                }
+                if item(ui, true, "Show Activity", "") {
+                    self.show_activity = true;
                 }
                 let text = if self.top.align.is_some() { "Cancel Alignment" } else { "Align to Building Axes..." };
                 if ui.add_enabled(!fg && clouds, Button::new(text))
@@ -456,21 +479,9 @@ impl App {
                     if r.changed() && self.top.align.is_some() {
                         self.align_to(v);
                     }
-                } else if let Some(l) = &self.loader {
-                    let p = l.progress;
-                    if ui.button("Cancel").clicked() {
-                        self.ask("Cancel", "Cancel the current load?", vec![("Yes", Some(Act::CancelLoad)), ("No", None)]);
-                    }
-                    ui.add(ProgressBar::new(p).desired_width(140.0).show_percentage());
-                } else if let Some(j) = &self.job {
-                    let p = j.progress;
-                    if ui.button("Cancel").clicked() {
-                        self.ask_cancel_job();
-                    }
-                    match p {
-                        Some(p) => ui.add(ProgressBar::new(p).desired_width(140.0).show_percentage()),
-                        None => ui.spinner(),
-                    };
+                } else {
+                    // all background work, one indicator (activity_ui.rs)
+                    self.activity_indicator(ui);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(text).truncate()));
             });
@@ -972,7 +983,7 @@ impl App {
         }
         egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
             let stations = self.pano.stations_xy();
-            let scene = Scene { state: &self.s.state, selected: self.primary(), regions_of: self.selected_plan(), dark: self.dark(), stations: &stations };
+            let scene = Scene { state: &self.s.state, selected: self.primary(), regions_of: self.selected_plan(), dark: self.dark(), stations: &stations, loading: self.loader.is_some() };
             if locked {
                 ui.disable();
             }
@@ -990,6 +1001,7 @@ impl App {
     fn windows(&mut self, ctx: &egui::Context) {
         let mut open = self.show_log;
         let centre = |w: f32, h: f32| ctx.content_rect().center() - egui::vec2(w, h) / 2.0;
+        self.activity_window(ctx);
         Window::new("Log").open(&mut open).default_size([640.0, 320.0]).default_pos(centre(640.0, 320.0)).show(ctx, |ui| {
             ScrollArea::both().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 ui.add(egui::Label::new(RichText::new(&self.log.text).monospace()).extend());

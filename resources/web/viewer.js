@@ -47,7 +47,6 @@ const MARKER_HOVER_OPACITY = 0.9;
 const canvas = document.getElementById("c");
 const hud = document.getElementById("hud");
 const hint = document.getElementById("hint");
-const listEl = document.getElementById("list");
 const slider = document.getElementById("distSlider");
 const distLabel = document.getElementById("distLabel");
 const sidebar = document.getElementById("sidebar");
@@ -55,21 +54,10 @@ const resizer = document.getElementById("resizer");
 const menuToggle = document.getElementById("menuToggle");
 const backdrop = document.getElementById("backdrop");
 
-// --- List / Tools tabs -------------------------------------------------------
-const tabPanoramas = document.getElementById("tabPanoramas");
-const tabTools = document.getElementById("tabTools");
-const panoramasTab = document.getElementById("panoramasTab");
-const toolsTab = document.getElementById("toolsTab");
-
-function switchTab(name) {
-  const toTools = name === "tools";
-  tabTools.classList.toggle("active", toTools);
-  tabPanoramas.classList.toggle("active", !toTools);
-  toolsTab.classList.toggle("active", toTools);
-  panoramasTab.classList.toggle("active", !toTools);
-}
-tabPanoramas.addEventListener("click", () => switchTab("panoramas"));
-tabTools.addEventListener("click", () => switchTab("tools"));
+// --- Station: previous / next (no list of scans, like the desktop app) ------
+const stationName = document.getElementById("stationName");
+document.getElementById("prevBtn").addEventListener("click", () => nav(-1));
+document.getElementById("nextBtn").addEventListener("click", () => nav(1));
 
 // --- Measurement (point-and-click elevation lookup) --------------------------
 // Two possible data sources, tried in order by queryMeasurement below:
@@ -270,11 +258,10 @@ const zeroBox = document.getElementById("zeroBox");
 const zeroEditControls = document.getElementById("zeroEditControls");
 
 if (IS_STATIC_EXPORT) {
-  if (window.__LOCAL_ZERO__) {
-    localZero = window.__LOCAL_ZERO__;
-  } else {
-    zeroBox.hidden = true;
-  }
+  // fixed by the export; the results show it as Project / LV95 (no box,
+  // like the desktop app)
+  if (window.__LOCAL_ZERO__) localZero = window.__LOCAL_ZERO__;
+  zeroBox.hidden = true;
   zeroEditControls.hidden = true;
 } else {
   try {
@@ -734,7 +721,6 @@ let panoMesh = null;         // current texture sphere (equirect jpg panos only)
 let panoTileMeshes = [];     // current station's 6 plane meshes (native cubemap panos only)
 const markers = [];      // marker sprites for other setups
 let maxMarkerDist = 1;   // farthest marker in the current view (for the slider)
-const listItems = [];    // sidebar <div> per panorama
 const loader = new THREE.TextureLoader();
 let renderScheduled = false;  // on-demand render flag (see requestRender)
 
@@ -917,10 +903,10 @@ function applyDistanceFilter() {
   }
   distLabel.textContent =
     val <= 0
-      ? "Stations hidden"
+      ? "Station visibility: none"
       : unlimited
-        ? `All stations shown (${shown}/${markers.length})`
-        : `Stations ≤ ${threshold.toFixed(0)} m  (${shown}/${markers.length})`;
+        ? "Station visibility: all"
+        : `Station visibility: ${threshold.toFixed(0)} m`;
   requestRender();
 }
 
@@ -1371,26 +1357,15 @@ function setPanos(data) {
   }
 }
 
-// --- sidebar list -----------------------------------------------------------
+// --- station name -----------------------------------------------------------
 function buildList() {
-  listEl.replaceChildren();
-  listItems.length = 0;
-  panos.forEach((p, i) => {
-    const div = document.createElement("div");
-    div.className = "item";
-    div.textContent = p.name;
-    div.title = p.name;
-    div.addEventListener("click", () => { loadPano(i); closeSidebar(); });
-    listEl.appendChild(div);
-    listItems.push(div);
-  });
+  highlightList();
 }
 
 function highlightList(idx = current) {
-  listItems.forEach((el, i) => el.classList.toggle("active", i === idx));
-  if (listItems[idx]) {
-    listItems[idx].scrollIntoView({ block: "nearest" });
-  }
+  const p = panos[idx];
+  stationName.textContent = p ? `${p.name}  (${idx + 1}/${panos.length})` : "";
+  stationName.title = p ? p.name : "";
 }
 
 // Expose for the desktop host.

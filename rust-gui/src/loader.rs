@@ -20,6 +20,7 @@ pub struct Loader {
     pub label: String,
     pub progress: f32,
     cancel: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
 }
 
 impl Loader {
@@ -27,12 +28,21 @@ impl Loader {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
+        let paused = Arc::new(AtomicBool::new(false));
+        let hold = paused.clone();
         std::thread::spawn(move || {
             let mut progress = |done: usize, total: usize| {
                 let _ = tx.send(Msg::Progress(done as f32 / total.max(1) as f32));
                 wake();
             };
-            let run = std::panic::AssertUnwindSafe(|| preview::render(&paths, &t, &mut progress, &|| stop.load(Ordering::Relaxed)));
+            // the "stop?" question, asked often, also waits while paused
+            let check = || {
+                while hold.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                stop.load(Ordering::Relaxed)
+            };
+            let run = std::panic::AssertUnwindSafe(|| preview::render(&paths, &t, &mut progress, &check));
             let msg = match std::panic::catch_unwind(run) {
                 Ok(Ok(Outcome::Ready(p))) => Msg::Ready(Box::new(p)),
                 Ok(Ok(Outcome::Cancelled)) => return,
@@ -42,7 +52,14 @@ impl Loader {
             let _ = tx.send(msg);
             wake();
         });
-        Loader { rx, label, progress: 0.0, cancel }
+        Loader { rx, label, progress: 0.0, cancel, paused }
+    }
+}
+
+impl Loader {
+    /// Pause or resume reading (it waits where it is).
+    pub fn pause(&self, on: bool) {
+        self.paused.store(on, Ordering::Relaxed);
     }
 }
 

@@ -362,6 +362,8 @@ pub struct PanoView {
     shot_rx: Option<(Receiver<Arc<egui::ColorImage>>, f32)>,
     /// the project's Panoramas and Screenshots folders (`set_source`)
     dirs: Option<(PathBuf, PathBuf)>,
+    /// the conversion was cancelled: no automatic restart
+    held: bool,
     /// which .e57 clouds hold photos (read once per file)
     pub photos: std::collections::HashMap<PathBuf, bool>,
 }
@@ -372,7 +374,7 @@ impl Default for PanoView {
             source: None, opened: None, error: None, current: None, wanted: None, cam: Camera::default(), visibility: 10.0, tool: None,
             points: vec![], message: String::new(), tools_waiting: false, frame: Frame::new([None; 3], 0.0, None), hover: None,
             gpu: Arc::new(Mutex::new(Gpu::default())), loader: None, requested: HashSet::new(), failed: HashSet::new(), pending: vec![], range: RangeStore::new(None),
-            import: None, shot: None, namer: Default::default(), trackpad: None, view_rect: Rect::NOTHING, deferred: false, frame_checked: false, shot_rx: None, dirs: None, photos: Default::default(),
+            import: None, shot: None, namer: Default::default(), trackpad: None, view_rect: Rect::NOTHING, deferred: false, frame_checked: false, shot_rx: None, dirs: None, photos: Default::default(), held: false,
         }
     }
 }
@@ -394,9 +396,60 @@ impl PanoView {
         self.import.is_some()
     }
 
+    /// An .e57 waits to be converted (until the preview is done: `set_source`).
+    /// Not after Cancel: then it waits for Convert Panoramas Again.
+    pub fn waiting_import(&self) -> bool {
+        self.deferred && !self.held
+    }
+
+    /// The conversion was cancelled: it does not start again by itself.
+    pub fn import_held(&self) -> bool {
+        self.held
+    }
+
+    pub fn pause_import(&self, on: bool) {
+        if let Some(i) = &self.import {
+            i.proc.pause(on);
+        }
+    }
+
+    /// Cancel: stop the conversion (the next one starts over).
+    pub fn cancel_import(&mut self) {
+        if let Some(mut i) = self.import.take() {
+            i.proc.kill();
+            self.held = true;
+            self.deferred = true;
+            self.opened = None;
+            self.current = None;
+            self.wanted = None;
+        }
+    }
+
+    /// Convert Panoramas Again: remove the converted folder of an .e57 and
+    /// convert anew (also after a Cancel).
+    pub fn convert_again(&mut self) -> Result<(), String> {
+        let Some(src) = self.source.clone().filter(|s| source::is_e57(s)) else {
+            return Err("Only panoramas from an .e57 are converted.".into());
+        };
+        let root = self.dirs.as_ref().map(|d| d.0.clone());
+        self.close();
+        let dir = source::folder_of(&src, root.as_deref());
+        if dir.is_dir() {
+            std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        // source None: the next set_source opens it anew and converts
+        Ok(())
+    }
+
+    /// The running conversion: what it does now, and how far (0..1).
+    pub fn import_progress(&self) -> Option<(String, f32)> {
+        self.import.as_ref().map(|i| i.progress.clone().unwrap_or(("Starting".into(), 0.0)))
+    }
+
     /// Open (or re-open) the project's source. `origin`/`north`: the
     /// project's georeference. An .e57 that still needs importing is only
-    /// imported when `may_import` (the tab is shown).
+    /// imported when `may_import` (after the preview, before renders:
+    /// `activity::may_start`); until then it waits (`waiting_import`).
     /// `dirs`: the project's Panoramas folder (where an .e57 is converted) and
     /// Screenshots folder, or None (next to the panoramas, the old layout).
     #[allow(clippy::too_many_arguments)]
@@ -420,7 +473,7 @@ impl PanoView {
         let Some(src) = src else { return };
         let root = self.dirs.as_ref().map(|d| d.0.clone());
         if source::needs_import(&src, root.as_deref()) {
-            if !may_import {
+            if !may_import || self.held {
                 self.deferred = true;
                 return;
             }

@@ -6,6 +6,8 @@ pub mod canvas;
 pub mod config;
 pub mod geometry;
 pub mod loader;
+pub mod activity;
+pub mod activity_ui;
 pub mod pano;
 pub mod pano_app;
 pub mod proc;

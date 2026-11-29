@@ -25,6 +25,26 @@ below has to survive the port. "Why" lines come from real bugs.
 - Middle, tabs on top: **Plan** (top/XY), **Elevation** (side/XZ),
   **Panorama** (docs/panoramas.md). No station list: stations are
   reached by their blue circles, Space, or the dots on the Plan tab.
+- Background work (activity.rs, activity_ui.rs): ONE status-bar indicator at
+  the right: the task's name ("Preview", "Rendering 3 of 14", "Export DXF",
+  "Paused: ...", "2 tasks waiting") and a long thin bar, no percentage (the
+  bar says it). When idle it keeps the last result ("Export DXF done", red
+  "... failed") until the next task. Click (or Process > Show Activity):
+  the Activity panel with Now (bar, Cancel, a render's elements), Waiting,
+  Finished (duration), and Pause/Resume. Same words however the work
+  started. Pattern: JetBrains background tasks / GNOME HIG.
+- Process menu, one verb per kind: Render All Images Again, Render <name>
+  Again, Rebuild Preview, Convert Panoramas Again; then Pause/Resume
+  Background Work (SIGSTOP/SIGCONT of the subprocess group; the preview
+  thread waits in its cancel check; nothing new starts) and Cancel Running
+  Task (what runs stops; out-of-date images wait for the next change or
+  Render; a cancelled conversion waits for Convert Panoramas Again).
+- Order of work (`activity::may_start`): preview, then panorama
+  conversion, then renders, then exports; one heavy task at a time (memory).
+  Render asked while the preview or panoramas work is queued, not refused.
+  A render counts elements by the CLI's "finished NAME" lines
+  (`C2S_PROGRESS`, set by `Proc::spawn`): a streaming group announces all
+  its members first.
 - Every file chooser goes through `App::pick`. While one is open the window
   is greyed out; after 2 s a "Waiting for the file chooser" note with Cancel
   shows, so a chooser that never appears cannot lock the app.

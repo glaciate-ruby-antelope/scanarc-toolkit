@@ -1,388 +1,172 @@
-# cloud2section
+# Cloud Viewer
 
-Generate X-ray orthographic sections from LiDAR point clouds, with automatic
-FreeCAD import at correct 3D positions.
+Cloud Viewer turns 3D laser scans of a building into clean 2D drawings:
+facades, cut sections and floor plans. It also shows the scanner's 360
+photos, lets you measure in them, and can publish them as a private website
+for your client.
 
-Replaces the PointCab X-ray workflow with open-source tools: Cyclone Register 360
-for scanning and registration, CloudCompare for point picking, cloud2section for
-image generation, FreeCAD Draft workbench for tracing.
+It is made for architectural survey work on Linux (Fedora). It is free and
+open source (AGPL).
 
----
+## What it does
 
-## Algorithm
+- **Drawings from point clouds.** Open a point cloud (`.e57`, `.las` or
+  `.laz`), draw where a facade, section or plan should be, and Cloud Viewer
+  renders an image of it: an "X-ray" look in grey, or the real surface in
+  colour.
+- **Straight into FreeCAD.** A FreeCAD macro places every image at its true
+  position and size, ready to trace over. Running it again updates the
+  images and never touches what you have drawn.
+- **Other exports.** DXF for other CAD programs, IFC for BIM programs, or
+  the plain images.
+- **360 photos.** The Panorama tab shows the scanner's photos. Move between
+  scan positions with the blue circles, measure points, heights and
+  distances, and save a view as a JPG.
+- **Client website.** Export the photos as a password-protected website,
+  with a one-page PDF that gives the client the address and password.
 
-Each section is an orthographic projection of all point cloud points within a
-thin slab. Instead of counting raw points per pixel (which gives noisy results
-due to scanner distance variation), the slab is divided into N voxel layers.
-Each pixel counts how many distinct layers contain at least one point. This
-evens out density variation and gives a smooth, PointCab-like X-ray look.
+## Install
 
-Tone mapping: square-root scale, inverted (dense = dark, empty = white).
-
----
-
-## Installation (Fedora / Linux)
-
-### As a Flatpak (recommended)
-
-Build a single self-contained bundle that runs on any Linux distro (Fedora,
-Ubuntu/Debian, Arch, ...) with nothing else to install:
+Cloud Viewer comes as a Flatpak, which runs on any Linux system.
 
 ```bash
-sudo dnf install -y flatpak-builder        # once, on the build machine
-bash packaging/flatpak/build-flatpak.sh
+sudo dnf install -y flatpak-builder       # once
+bash packaging/flatpak/build-flatpak.sh   # builds and installs it
 ```
 
-This produces `cloud2section-<version>.flatpak` in the repo root. Copy that one
-file to any machine and install it:
+The app then appears in your desktop's menu as **Cloud Viewer**. The build
+also leaves a file `cloud2section-<version>.flatpak`; copy it to another
+computer and install it there with:
 
 ```bash
 flatpak install --user cloud2section-<version>.flatpak
 ```
 
-The app appears in the GNOME menu. The terminal CLI is available through Flatpak:
+## Getting started
 
-```bash
-flatpak run --command=cloud2section com.scanarc.Cloud2Section run project.toml
-# optional convenience alias:
-alias cloud2section='flatpak run --command=cloud2section com.scanarc.Cloud2Section'
+1. **New project.** File > New, and choose where to save the project file
+   (for example `House.toml`).
+2. **Add a point cloud.** Click *Add point cloud*. A preview of the cloud
+   appears from above (Plan tab) and from the side (Elevation tab).
+3. **Set the local zero** (only for georeferenced scans, LV95). The app asks
+   for it: usually the main door threshold. It becomes 0 / 0 in your
+   drawings.
+4. **Draw the elements.**
+   - *Add facade* or *Add section*, then drag a line on the Plan tab.
+     Facades are drawn from left to right as you face them from outside.
+   - For a floor plan, drag a band on the Elevation tab: its bottom and top
+     heights.
+   - Adjust with the handles, or type exact values in the Parameters panel
+     on the right.
+5. **Let it render.** Images render by themselves in the background after
+   each change. Process > Render All Images Again re-renders everything.
+6. **Export.** File > Export > FreeCAD Macro (or DXF, IFC, Images).
+
+### In FreeCAD
+
+1. Open FreeCAD and run the macro: Macro > Macros..., pick
+   `House.FCMacro`, Execute.
+2. Work in the Top view (numpad 2). Plans, facades and sections lie flat,
+   each in its own group.
+3. Double-click a group to draw into it with the Draft tools; double-click
+   the document name when you are done.
+4. After new renders, run the macro again. It updates the images in place.
+
+More details: [docs/reference.md](docs/reference.md).
+
+## The window
+
+```
++-------------+--------------------------------+---------------+
+| Clouds      | Plan | Elevation | Panorama     | Parameters    |
+| Elements    |                                |               |
+|             |          the drawing           |               |
++-------------+--------------------------------+---------------+
+| short notes                      task name   ================ |
++---------------------------------------------------------------+
 ```
 
-### For development
+- **Plan** shows the scan from above, **Elevation** from the side, and
+  **Panorama** the 360 photos. On the Panorama tab, the left panel holds the
+  photo tools and the Parameters panel folds away.
+- **Background work** (preview, photo conversion, renders, exports) shows at
+  the bottom right: the task's name and a thin progress bar. When it ends,
+  the same place says "Rendering done" or "Export DXF done". Click it to see
+  what runs, what waits and what has finished.
+- Work always runs in this order: the preview first, then the 360 photos,
+  then the images. **Process > Pause Background Work** freezes everything
+  where it is; **Cancel Running Task** stops it.
 
-Needs the Rust toolchain ([rustup](https://rustup.rs)):
+## 360 photos
+
+- A project shows photos from an `.e57` file that contains them (often the
+  scanner's own export) or from a folder of 360 `.jpg` files (BLK360, with
+  their `.txt` files).
+- An `.e57` with photos is converted once, by itself, after the preview.
+  That takes a few minutes for a large scan.
+- 360 `.jpg` photos are a project of their own: they are never shown
+  together with point clouds. The app asks before mixing them.
+- **Measure**: Point (coordinates), Height (difference between two points),
+  Horizontal (distance between two points). The distance shows first; the
+  coordinates, in project and LV95 values, are folded below.
+- **Export > Web** makes a private website of the photos. You only type a
+  short project code; the website and the client's login PDF are written
+  into the project's `Web` folder. Upload the whole folder, including its
+  hidden `.htaccess` and `.htpasswd` files.
+
+## Where files go
+
+Everything Cloud Viewer makes goes into one folder next to the project file:
+
+```
+House.toml                  your project file
+House Cloud Viewer/
+    Renders/                the rendered images
+    CAD/                    FreeCAD macro, DXF, IFC
+    Images/                 exported copies of the images
+    Panoramas/              converted 360 photos
+    Screenshots/            views saved as JPG
+    Web/                    client websites and their login PDFs
+```
+
+Your point clouds, your 360 photo folders and your FreeCAD file (`.FCStd`)
+stay where you keep them. Projects made with older versions move into this
+layout the next time you save them; run the FreeCAD macro once afterwards so
+FreeCAD finds the images in their new place.
+
+## Command line
+
+The same work can run without the window, for example on a server:
+
+```
+cloud2section init  "My House" scan.e57        new project file
+cloud2section run   project.toml               render everything
+cloud2section run   project.toml --only nord   render one element
+cloud2section probe project.toml nord          why is this element empty?
+cloud2section info  project.toml               what the project contains
+cloud2section export dxf|ifc|macro|images project.toml
+cloud2section export web project.toml --code 001
+cloud2section pano import scan.e57             convert an .e57's 360 photos
+```
+
+In the Flatpak, start it with
+`flatpak run --command=cloud2section com.scanarc.Cloud2Section ...`.
+
+## Building from source
+
+You need Rust ([rustup.rs](https://rustup.rs)).
 
 ```bash
 cargo run --release --manifest-path rust-gui/Cargo.toml -- [project.toml]   # the app
 cargo build --release --manifest-path rust-cli/Cargo.toml                   # the command line
-rust-cli/target/release/c2s run project.toml
 ```
 
----
-
-## Point cloud formats
-
-| Format | Support | Notes |
-|--------|---------|-------|
-| `.laz` | Full | Recommended — smaller, faster to load |
-| `.las` | Full | Uncompressed, large files |
-| `.e57` | Full | Native Leica format; all scans merged with pose applied |
-
-Export from Cyclone Register 360 as **LAZ** for best performance.
-E57 is also supported if that is more convenient.
-
----
-
-## Recommended project layout
-
-```
-MyProject/
-├── MyProject.toml          ← project definition (edit this)
-├── MyProject.FCMacro       ← generated — run in FreeCAD
-├── MyProject.FCStd         ← your FreeCAD file (save here)
-├── cloud/
-│   └── scan.e57            ← point cloud (reference as cloud/scan.e57 in TOML)
-└── sections/               ← generated images + sections.json
-    ├── EG.png
-    ├── sud.png
-    └── sections.json
-```
-
-The macro embeds **absolute image paths** resolved at generation time.
-Moving the project folder requires re-running `cloud2section run` to
-regenerate the macro with updated paths.
-
----
-
-## Quick start
-
-### 1. Create a project
-
-```bash
-mkdir MyProject && cd MyProject
-cloud2section init "My House" cloud/scan.e57
-```
-
-This creates `My_House.toml`. Edit it to add your picks.
-
-### 2. Pick points in CloudCompare
-
-For each **facade or section**:
-
-1. Open the point cloud in CloudCompare.
-2. Press **Shift+P** to activate the Point Picking tool.
-3. Click a point on the **left edge** of the facade (when standing outside).
-4. Read X, Y from the CloudCompare console — copy into the TOML.
-5. Repeat for the right edge.
-
-For **plans**:
-
-- Pick a point near the floor → `z_bottom` (minus ~5 cm).
-- Pick a point at window-sill height → `z_top`.
-
-### 3. Generate sections
-
-```bash
-cloud2section run My_House.toml
-```
-
-Output:
-- `sections/EG.png`, `sections/sud.png`, ... — X-ray images
-- `sections/sections.json` — geometry metadata
-- `My_House.FCMacro` — FreeCAD macro (at project root)
-
-### 4. Import into FreeCAD
-
-1. Open FreeCAD (any document, or let the macro create one).
-2. **Macro > Macros... > My_House.FCMacro > Execute**.
-3. All images appear **flat on the XY plane at Z=−10 cm** in a 2D drafting layout
-   of three bands (bottom → top, viewed from Top):
-   - **Floor plans** at their real-world XY centre (cloud origin = FreeCAD origin;
-     stacked — toggle visibility), each with its corner datums.
-   - **Section datums + section lines** — one column per facade/section: its two
-     datum crosses and its section line (the picked cut line), spaced so the
-     crosses never overlap.
-   - **Facades and sections** images, directly above their datum column, floor
-     (Z=0) at the bottom (width along X, height = real-world Z along Y).
-4. A **black horizontal "Z0 Level" line** marks Z=0 (world floor level) across the
-   image row.
-5. Use the **Draft workbench** to trace over the images.
-
-### 5. Draw over a facade or section in FreeCAD
-
-1. **Switch to Top view** — View > Standard Views > Top (or Numpad 2).
-2. **Double-click the group folder** in the model tree — activates it (shown bold).
-3. **Draw** with Draft tools — lines land inside the group at Z=0.
-4. **Double-click the document root** when done to deactivate the group.
-
-The image plane is click-through (`Selectable = False`).
-Toggle visibility with Space after selecting it in the model tree.
-
-Heights align across all facades and sections: the Y coordinate in the flat
-layout equals real-world Z (plus a constant offset). A horizontal line at any
-window or slab height crosses all elements at the correct elevation.
-
-### 6. Aligning a plan to a facade or section
-
-Every group carries a matching **Datum A** / **Datum B** pair — black circles
-with a snappable centre vertex. The plan's pair and each facade's pair span the
-**same distance**, so a copy of the plan can be snapped onto any facade:
-
-1. Select the plan group → **Duplicate** (Ctrl+D).
-2. **Draft Move** — snap the copy's *Datum A* onto the facade's *Datum A*.
-3. **Draft Rotate** around Datum A — bring the copy's *Datum B* onto the facade's
-   *Datum B*.
-4. The plan copy lands correctly oriented next to that facade.
-
-### 7. Adding a section later
-
-1. Add an entry to the TOML.
-2. Re-run `cloud2section run My_House.toml`.
-3. Re-execute the macro in FreeCAD — existing planes update, new ones are added,
-   no duplicates, traced geometry is not affected.
-
-To regenerate only one section (faster — cloud stays loaded once):
-
-```bash
-cloud2section run My_House.toml --only nord
-```
-
----
-
-## Project TOML reference
-
-```toml
-[project]
-name           = "My House"
-las_file       = "cloud/scan.e57"  # relative to this TOML; .laz also works
-output_dir     = "sections"
-cell_size      = 0.005             # metres per pixel (5 mm = 1:50 detail)
-slab_depth     = 0.30              # legacy default slab thickness (sections only; facades ignore it)
-n_voxel_layers = 64                # depth voxel resolution
-render_mode    = "xray"            # "xray" (default) or "surface"
-point_size     = 1                 # pixels per point for surface mode
-
-# Facades — pick left-to-right when standing outside facing the facade.
-# Depth is fixed and non-configurable: always the section-line plane to full
-# depth behind it. w_front/w_back/slab_depth have no effect on a facade.
-[[facades]]
-name        = "nord"
-points      = [[x1, y1], [x2, y2]]
-cell_size   = 0.005  # optional override
-render_mode = "surface" # optional: show outermost surface in RGB instead of X-ray
-
-# Use surface mode to capture a pitched roof without interior bleed.
-[[facades]]
-name        = "sud_roof"
-points      = [[x1, y1], [x2, y2]]
-render_mode = "surface"
-point_size  = 2         # optional: expand sparse points to 2×2 px
-
-# Cut sections — default slab is 2 m in FRONT of the cut plane, 0 m behind.
-[[sections]]
-name       = "schnitt_AA"
-points     = [[x1, y1], [x2, y2]]
-# w_front  = 2.0   # default: 2 m in front of the cut
-# w_back   = 0.10  # optional: also render this far behind the cut
-
-# Horizontal plans — defined by Z range. 0.00 = main door threshold.
-[[plans]]
-name           = "EG"
-z_bottom       = -0.10
-z_top          =  1.20
-cell_size      = 0.010   # 10 mm is enough for plans
-n_voxel_layers = 128
-```
-
-### Render mode guide
-
-| Mode      | Output  | Best for |
-|-----------|---------|----------|
-| `"xray"`  | Greyscale, all points accumulated | Standard facades, sections, plans |
-| `"surface"` | RGB colour, outermost point only | Thick slabs (pitched roofs) where interior bleed is a problem |
-
-Surface mode falls back to mid-grey if the point cloud has no RGB colour channels.
-Use `point_size = 2` or `3` to grow sparse points and fill pixel gaps -- this is a
-simple, non-depth-aware enlarge (no automatic gap-filling safety net), so a
-coverage gap still shows through unless `point_size` or a coarser `cell_size`
-compensates for it.
-
-### Cell size guide
-
-| Use case              | cell_size |
-|-----------------------|-----------|
-| Detailed facade 1:50  | 0.005 m   |
-| Overview facade 1:100 | 0.010 m   |
-| Floor plan 1:50       | 0.010 m   |
-| Floor plan 1:100      | 0.020 m   |
-
-### Slab depth guide
-
-**Facades** have a fixed, non-configurable depth: always the section-line
-plane to full depth behind it. `w_front`/`w_back`/`slab_depth` have no effect.
-
-**Sections** default to `w_front = 2.0` m (in front of the cut) and `w_back = 0.0`:
-
-| Use case                       | w_front | w_back |
-|--------------------------------|---------|--------|
-| Look forward from the cut (default) | 2.0 m | 0.0 m |
-| Crisp cut line only            | 0.10 m  | 0.0 m |
-| Show depth behind the cut too  | 2.0 m   | wall thickness + margin |
-
-(Legacy `slab_depth` is still accepted and maps to depth behind the cut.)
-
-**Plans** use `z_bottom` / `z_top` (absolute Z in metres).
-
-### Image margin
-
-Each image gets a **10% proportional margin** on every side (so the crop is never
-tight). The project-level `padding` (metres, default `0`) adds extra absolute
-margin on top of that.
-
----
-
-## FreeCAD macro — what it creates
-
-All images are placed **flat on the XY plane at Z=−10 cm**. Work in Top view.
-Image planes are fully opaque and click-through (`Selectable = False`) — toggle
-visibility from the model tree with Space.
-
-Plan groups hold **one image and two datums**; facade/section groups hold **one
-image, two datums and one section line**. A datum is a black cross with a single
-snappable centre vertex. Object labels use spaces, not underscores. The macro
-lays everything out in three bands (bottom → top, viewed from Top).
-
-**Floor plans** (Band 1) — at their real-world XY centre, stacked (toggle
-visibility), so the cloud origin maps to the FreeCAD origin:
-- `<name>` — the image plane.
-- `<name> Datum A` — cross at the plan bounding-box bottom-left.
-- `<name> Datum B` — cross at the plan bounding-box top-right.
-
-**Section datums + section lines** (Band 2) — one column per facade/section,
-spaced so the datum crosses never overlap:
-- `<name> Datum A` / `<name> Datum B` — the plan's Datum A/B world points rigidly
-  mapped into this elevation. They keep the **same separation** as the plan pair,
-  so the two can be overlaid by rotation (see *Aligning a plan to a facade*).
-- `<name> Section Line` — the picked cut line (P1→P2) laid horizontal on the
-  band's shared centreline.
-
-**Facades and sections** images (Band 3) — directly above their Band-2 column,
-floor (Z=0) at the bottom:
-- `<name>` — the image plane.
-
-**Z0 Level line** — a black horizontal reference at floor level (Z=0) across the
-whole image row.
-
-The macro is idempotent: re-running updates existing objects in place, adds new
-ones, never duplicates, and leaves traced geometry untouched. Objects removed
-from the TOML must be deleted manually. (Re-running does not reorder objects
-already present in an open document — the new order shows in a fresh document.)
-
----
-
-## Diagnosing a "No points found in slab" warning
-
-```bash
-cloud2section probe My_House.toml <section_name>
-```
-
-Prints the cloud bounding box and a histogram of signed distances from the
-plane, showing exactly where the walls are and whether the slab is in the
-right place.
-
----
-
-## Desktop app
-
-The app shows the cloud from above (for facades and sections) and from the
-side (for plans). You draw each facade, section and plan directly on it, adjust
-it with its handles or the fields beside the view, then render. Renders run in
-the background; the log (Ctrl+L) shows the command-line output.
-
-```bash
-cloud2section-ui [project.toml]        # or open it from the desktop menu
-```
-
-The detailed behaviour (canvases, tree, render queue, dialogs) is in
-[docs/gui-behavior.md](docs/gui-behavior.md).
-
----
-
-## CLI reference
-
-```
-cloud2section init  <name> <las_file>            Create project TOML template
-cloud2section run   <project.toml>               Process all sections + generate macro
-cloud2section run   <project.toml> --only <name> Process a single section
-cloud2section run   <project.toml> --jobs <N>    Parallel workers (0=auto, 1=sequential)
-cloud2section probe <project.toml> <name>        Diagnose a failing section
-cloud2section info  <project.toml>               Print project summary
-cloud2section export macro|dxf|ifc|images <project.toml>   Export without rendering
-cloud2section --help | --version
-```
-
-Every render uses all processor cores. Very large clouds are streamed in
-chunks instead of being loaded whole.
-
----
-
-## Dependencies
-
-Written in Rust: the render engine (`rust/`), the command line (`rust-cli/`)
-and the desktop app (`rust-gui/`, built with egui). Point clouds are read by
-the `las`, `laz` and `e57` crates; no GDAL and no system libraries beyond what
-every Linux desktop has.
-
----
+Tests: `cargo test --release` in `rust/`, `rust-cli/` and `rust-gui/`.
+Notes for developers are in [CLAUDE.md](CLAUDE.md) and the `docs/` folder.
 
 ## Licence
 
-[GNU AGPL v3.0 or later](LICENSE)
-
-## Credits
-
-cloud2section stands on open-source work by others: egui, winit, the las,
-laz and e57 crates, rayon, and their dependencies. The full list with
-versions, licences and links is in
-[THIRD_PARTY_LICENSES.md](resources/THIRD_PARTY_LICENSES.md)
-(also in the app: About cloud2section, then Third-party licences).
+[GNU AGPL v3.0 or later](LICENSE). Cloud Viewer builds on many open-source
+projects; the full list with their licences is in
+[THIRD_PARTY_LICENSES.md](resources/THIRD_PARTY_LICENSES.md) and in the app
+(About, then Third-party licences).

@@ -1,6 +1,7 @@
 //! The one-page client login PDF for a
-//! password-protected Export > Web bundle (ScanArc letterhead, export date,
-//! project code, then URL / username / password).
+//! password-protected Export > Web bundle (the client's name and address at
+//! the top left, ScanArc letterhead at the top right, export date, project
+//! code, then URL / username / password).
 //!
 //! Content and order follow `docs/TemplateWebLogin.odt`; margins are 3.5 cm left
 //! (hole punching), 2 cm elsewhere. Drawn directly with the
@@ -109,8 +110,11 @@ impl Writer {
     }
 }
 
-/// The PDF bytes. `export_date` is preformatted (`DD.MM.YYYY`).
+/// The PDF bytes. `export_date` is preformatted (`DD.MM.YYYY`). `client`:
+/// the client's name and address lines (the project's owner; empty lines
+/// are left out), in the letterhead's font.
 pub fn login_pdf(
+    client: &[&str],
     export_date: &str,
     project_code: &str,
     url: &str,
@@ -123,13 +127,20 @@ pub fn login_pdf(
     let mut y = PAGE_H - 2.0 * CM - FRAME_PAD; // top of the next flowable
     let mut w = Writer { content: Content::new() };
 
-    // Letterhead: right-aligned, 10 pt on 13 pt leading.
+    // Client at the top left, letterhead at the top right: both 10 pt on
+    // 13 pt leading; the page goes on below the longer of the two.
+    let top = y;
+    let client: Vec<&str> = client.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    for (i, line) in client.iter().enumerate() {
+        w.text(left, top - 10.0 - 13.0 * i as f32, line, Font::Regular, 10.0);
+    }
     for line in COMPANY_LINES {
         let size = 10.0;
         let baseline = y - size; // first baseline = top - font size
         w.text(right - text_width(line, Font::Regular, size), baseline, line, Font::Regular, size);
         y -= 13.0;
     }
+    y = y.min(top - 13.0 * client.len() as f32);
     y -= 1.5 * CM;
 
     // Date: 11 pt, Normal leading 12, spaceAfter 6.
@@ -235,7 +246,7 @@ mod tests {
 
     #[test]
     fn pdf_is_well_formed() {
-        let b = login_pdf("20.11.2026", "001", "https://scan-arc.com/panoviewer/x/", "scanarc", "abc");
+        let b = login_pdf(&["Anna Muster", "Musterweg 1", ""], "20.11.2026", "001", "https://scan-arc.com/panoviewer/x/", "scanarc", "abc");
         assert!(b.starts_with(b"%PDF-"));
         let s = String::from_utf8_lossy(&b);
         assert!(s.contains("/URI (https://scan-arc.com/panoviewer/x/)"));

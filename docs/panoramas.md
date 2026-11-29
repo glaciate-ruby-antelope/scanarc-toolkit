@@ -35,6 +35,9 @@ panoViewer's own CLAUDE.md holds the long history behind the rules below.
 - Tile rotation fixes (`correct_tile_rotation`: global 180 deg yaw, top and
   bottom tiles turned) came from real bugs; re-verify against real files,
   never by reasoning alone. A rotation must stay proper (det +1).
+- The app converts an .e57 by itself right after the preview and before
+  any render (no need to open the Panorama tab); a background render gives
+  way and is queued again.
 - Prints `Tiles ready: <folder>` after phase 1 (the window opens the
   panoramas, measuring waits), `Done: <folder>` at the end.
 
@@ -74,6 +77,11 @@ panoViewer's own CLAUDE.md holds the long history behind the rules below.
 - Writes `<files>/Web/YYYY-MM-DD_<code>/` (or `-o DIR`; old layout: beside
   the TOML), uploaded as is, and the client's login PDF beside it, never
   inside (it holds the password, chmod 600).
+- The page looks like the app's Panorama tab: one panel (Station with < >,
+  Measure, Export), no list of scans, the station name at the top left.
+  The local-zero box is hidden in exports (the zero is fixed).
+- The login PDF has the client (project owner name and address lines) at
+  the top left and the ScanArc letterhead at the top right, same font.
 - Always password-protected: `.htpasswd` (`{SHA}`) + `.htaccess` with the
   absolute `SERVER_BASE_PATH` of scan-arc.com. Hosting change: update
   `SERVER_BASE_PATH` and `SERVER_BASE_URL` in `web_export.rs`.

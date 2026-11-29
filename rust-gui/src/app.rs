@@ -40,7 +40,7 @@ impl Export {
             Export::Images => "images",
         }
     }
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Export::Dxf => "DXF",
             Export::Ifc => "IFC",
@@ -101,6 +101,12 @@ pub enum Act {
     PanoProjectNow(PathBuf),
     /// Add clouds to a 360-jpg project: the jpgs leave the project.
     AddPathsNoPanos(Vec<PathBuf>),
+    /// Process > Pause / Resume Background Work
+    TogglePause,
+    /// Process > Cancel Running Task: whatever runs now stops
+    CancelRunning,
+    /// Process > Convert Panoramas Again
+    ConvertAgain,
 }
 
 pub struct Dialog {
@@ -191,10 +197,13 @@ impl JobKind {
 pub struct Job {
     pub kind: JobKind,
     proc: Proc,
-    /// 0..1 while a streaming render reports progress
+    /// 0..1 while a streaming render reports progress (the current pass)
     pub progress: Option<f32>,
-    started: usize,
-    total: usize,
+    /// renders: which elements, and how far (exports: None)
+    pub run: Option<crate::activity::RenderRun>,
+    /// everything it printed so far (lines may arrive in pieces)
+    text: String,
+    pub since: Instant,
 }
 
 #[derive(Default)]
@@ -263,9 +272,20 @@ pub struct App {
     queue_at: Option<Instant>,
     shadow: Option<PathBuf>,
     run_launch_dirty: BTreeSet<String>,
-    pending_export: Option<Export>,
+    pub pending_export: Option<Export>,
     tiling_declined: HashSet<(PathBuf, String)>,
     pub log: Log,
+    /// Process was asked while the preview or panoramas worked: starts after them
+    pub pending_generate: Option<Vec<String>>,
+    /// recently finished background work, newest first (Activity panel)
+    pub finished: VecDeque<crate::activity::Done>,
+    /// a failure the user has not seen in the Activity panel yet
+    pub unseen_failure: bool,
+    pub show_activity: bool,
+    /// Pause: running work is frozen where it is, nothing new starts
+    pub paused: bool,
+    load_since: Instant,
+    pub import_since: Instant,
     pub status: Option<(String, Instant)>,
     pub dialogs: VecDeque<Dialog>,
     /// the open file dialog: its answer, what to do with it, since when
@@ -311,7 +331,7 @@ impl App {
             ctx: ctx.clone(), s: Session::new(st.clone(), None), unsaved: false, undo: vec![], redo: vec![], committed: st, commit_at: None,
             sel: vec![], cloud_sel: BTreeSet::new(), tab: View::Side, top: Canvas::new(View::Top), side: Canvas::new(View::Side),
             counts: Counts::default(), loader: None, job: None, queue_at: None, shadow: None, run_launch_dirty: BTreeSet::new(),
-            pending_export: None, tiling_declined: HashSet::new(), log: Log::default(), status: None, dialogs: VecDeque::new(), file_rx: None,
+            pending_export: None, tiling_declined: HashSet::new(), log: Log::default(), pending_generate: None, finished: VecDeque::new(), unseen_failure: false, show_activity: false, paused: false, load_since: Instant::now(), import_since: Instant::now(), status: None, dialogs: VecDeque::new(), file_rx: None,
             file_dialog: system_file_dialog(ctx), cli: Cli::this_program(), cfg, system_theme, show_log: false, show_info: false,
             show_about: false, show_licences: false, settings: None, align_start: 0.0, scan_centre: None, font_applied: None, frame_theme: None, renaming: None, dup_warned: None, tree_drag: None, filter: String::new(),
             bad_zero: false, quitting: false, extras: None, title: String::new(),
@@ -325,9 +345,57 @@ impl App {
         self.status = Some((text.into(), Instant::now() + Duration::from_secs(secs)));
     }
 
-    /// A status line that stays until something replaces it.
-    fn say_on(&mut self, text: impl Into<String>) {
-        self.say(text, 24 * 3600);
+    /// A piece of background work ended ("Export DXF done"): shown on the
+    /// right of the status bar until the next task, and in the Activity
+    /// panel's "Finished" list. A failure stays flagged until seen.
+    /// Pause or resume everything that runs (renders, panorama conversion,
+    /// web export, preview); while paused nothing new starts.
+    pub fn set_paused(&mut self, on: bool) {
+        self.paused = on;
+        if let Some(j) = &self.job {
+            j.proc.pause(on);
+        }
+        if let Some(l) = &self.loader {
+            l.pause(on);
+        }
+        self.pano.pause_import(on);
+        if let Some(p) = self.web.as_ref().and_then(|w| w.proc.as_ref()) {
+            p.pause(on);
+        }
+        if !on {
+            self.kick_queue();
+        }
+    }
+
+    /// Stop whatever runs now. What was out of date stays so (the next change
+    /// or Render starts it again); a cancelled conversion waits for Convert
+    /// Panoramas Again.
+    pub fn cancel_running(&mut self) {
+        if self.loader.is_some() {
+            self.act(Act::CancelLoad);
+        }
+        if self.job.is_some() {
+            self.cancel_job();
+        }
+        if self.pano.importing() {
+            self.pano.cancel_import();
+            self.finish_note("Panoramas cancelled", true, None);
+        }
+        if self.web.as_ref().is_some_and(|w| w.proc.is_some()) {
+            self.web = None; // dropping the process stops it
+            self.finish_note("Web export cancelled", true, None);
+        }
+        self.pending_generate = None;
+        self.pending_export = None;
+    }
+
+    pub fn finish_note(&mut self, text: impl Into<String>, ok: bool, took: Option<Duration>) {
+        let text = text.into();
+        if !ok {
+            self.unseen_failure = true;
+        }
+        self.finished.push_front(crate::activity::Done { text, ok, took: took.unwrap_or_default(), at: Instant::now() });
+        self.finished.truncate(8);
     }
 
     pub fn warn(&mut self, title: &str, text: impl Into<String>) {
@@ -868,10 +936,16 @@ impl App {
                 }
             }
             Act::CancelJob => self.cancel_job(),
+            Act::TogglePause => self.set_paused(!self.paused),
+            Act::CancelRunning => self.cancel_running(),
+            Act::ConvertAgain => match self.pano.convert_again() {
+                Ok(()) => self.pano_tab = true,
+                Err(e) => self.warn("Convert panoramas again", e),
+            },
             Act::CancelLoad => {
                 self.loader = None;
                 self.top.rotation = 0.0;
-                self.say("Loading cancelled", 3);
+                self.finish_note("Preview cancelled", true, None);
                 self.kick_queue();
             }
         }
@@ -1335,7 +1409,7 @@ impl App {
         // a running batch renders the old state anyway
         self.cancel_background();
         let label = self.cloud_label();
-        self.say_on(format!("Loading {label}..."));
+        self.load_since = Instant::now();
         let ctx = self.ctx.clone();
         self.loader = Some(Loader::start(paths, t, label, move || ctx.request_repaint()));
     }
@@ -1351,9 +1425,8 @@ impl App {
             match m {
                 Msg::Progress(f) => l.progress = f,
                 Msg::Ready(p) => {
-                    let label = l.label.clone();
                     self.loader = None;
-                    self.say(format!("Preview ready: {label}"), 4);
+                    self.finish_note("Preview done", true, Some(self.load_since.elapsed()));
                     self.save_preview(&p);
                     let p = *p;
                     self.top.set_image(p.top, p.top_bounds);
@@ -1361,10 +1434,9 @@ impl App {
                     self.kick_queue();
                 }
                 Msg::Error(e) => {
-                    let label = l.label.clone();
                     self.loader = None;
                     self.top.rotation = 0.0;
-                    self.say(format!("Error loading {label}"), 5);
+                    self.finish_note("Preview failed", false, Some(self.load_since.elapsed()));
                     self.warn("Cloud load error", e);
                     self.kick_queue();
                 }
@@ -1424,12 +1496,13 @@ impl App {
 
     // ── jobs ────────────────────────────────────────────────────────────
 
-    fn spawn(&mut self, kind: JobKind, args: Vec<String>, total: usize) -> bool {
+    fn spawn(&mut self, kind: JobKind, args: Vec<String>, names: Option<Vec<String>>) -> bool {
         let ctx = self.ctx.clone();
         match Proc::spawn(&self.cli, &args, move || ctx.request_repaint()) {
             Ok(proc) => {
                 self.s.rendering = !matches!(kind, JobKind::Export(_));
-                self.job = Some(Job { kind, proc, progress: None, started: 0, total });
+                let run = names.map(crate::activity::RenderRun::new);
+                self.job = Some(Job { kind, proc, progress: None, run, text: String::new(), since: Instant::now() });
                 true
             }
             Err(e) => {
@@ -1449,9 +1522,10 @@ impl App {
             self.warn("No project", "Save the project first.");
             return;
         }
-        if self.loader.is_some() {
-            self.pending_export = None;
-            self.warn("Loading", "Wait for the cloud to finish loading.");
+        // the preview and the panoramas go first: this render waits for them
+        if self.loader.is_some() || self.pano.importing() || self.pano.waiting_import() {
+            self.pending_generate = Some(only);
+            self.say("Rendering starts after the preview and panoramas (see Activity).", 5);
             return;
         }
         if self.busy_foreground() || !self.clouds_present(Act::Generate(only.clone())) {
@@ -1474,11 +1548,8 @@ impl App {
         }
         let shown: Vec<String> = args[2..].to_vec();
         self.log.start("generate", &format!("Start: cloud2section run {} {}", state::file_name(&toml), shown.join(" ")));
-        let label = if only.is_empty() { "all sections".into() } else { only.join(", ") };
-        let total = if only.is_empty() { self.s.element_ids().len() } else { only.len() };
-        if self.spawn(JobKind::Generate(only), args, total) {
-            self.say_on(format!("Generating {label}..."));
-        }
+        let names = if only.is_empty() { self.s.element_ids() } else { only.clone() };
+        self.spawn(JobKind::Generate(only), args, Some(names));
     }
 
     pub fn busy_foreground(&self) -> bool {
@@ -1494,7 +1565,8 @@ impl App {
 
     fn start_background(&mut self) {
         // a question on screen may decide where images go
-        if self.job.is_some() || self.loader.is_some() || !self.dialogs.is_empty() {
+        // renders come after the preview and the panoramas (activity::may_start)
+        if self.paused || self.job.is_some() || self.loader.is_some() || self.pano.importing() || self.pano.waiting_import() || !self.dialogs.is_empty() {
             if !self.s.dirty.is_empty() {
                 self.queue_at = Some(Instant::now() + QUEUE_DELAY);
             }
@@ -1519,8 +1591,7 @@ impl App {
         }
         self.shadow = Some(shadow);
         self.log.start("background", &format!("Start: (background) cloud2section run --no-macro --only {}", names.join(" --only ")));
-        if self.spawn(JobKind::Background, args, names.len()) {
-            self.say_on(format!("Rendering in background: {}...", names.join(", ")));
+        if self.spawn(JobKind::Background, args, Some(names.clone())) {
             for n in &names {
                 self.s.dirty.remove(n);
             }
@@ -1532,7 +1603,7 @@ impl App {
     }
 
     /// Stop a running background batch; its elements go back in the queue.
-    fn cancel_background(&mut self) {
+    pub(crate) fn cancel_background(&mut self) {
         if self.job.as_ref().is_some_and(|j| j.kind == JobKind::Background) {
             self.job = None;
             self.s.rendering = false;
@@ -1557,7 +1628,7 @@ impl App {
                 self.cancel_background();
                 self.pending_export = None;
                 self.queue_at = None; // stopped on purpose: wait for the next edit
-                self.say("Background render cancelled", 3);
+                self.finish_note("Rendering cancelled", true, None);
                 return;
             }
             JobKind::Generate(_) => "generate",
@@ -1568,7 +1639,8 @@ impl App {
         self.s.inflight.clear();
         self.pending_export = None;
         self.log.end(key, "Cancelled");
-        self.say("Cancelled", 3);
+        let what = if key == "export" { "Export cancelled" } else { "Rendering cancelled" };
+        self.finish_note(what, true, None);
     }
 
     fn poll_job(&mut self) {
@@ -1576,18 +1648,22 @@ impl App {
         let done = j.proc.finished();
         let out = j.proc.output();
         self.log.text += &out;
-        let mut line = None;
-        for n in rendering_names(&out) {
-            j.started += 1;
-            j.progress = None;
-            line = Some(format!("{}: {n} ({}/{})...", if j.kind == JobKind::Background { "Background render" } else { "Rendering" },
-                j.started.min(j.total), j.total));
+        j.text += &out;
+        if let Some(run) = &mut j.run {
+            // whole lines only: a chunk may end mid-line
+            let complete = &j.text[..j.text.rfind('\n').map_or(0, |i| i + 1)];
+            let started: Vec<String> = rendering_names(complete).into_iter().map(String::from).collect();
+            if started.len() != run.started.len() {
+                j.progress = None; // a new pass
+            }
+            run.started = started;
+            (run.finished, run.failed) = (vec![], vec![]);
+            for (n, ok) in crate::proc::finished_names(complete) {
+                if ok { run.finished.push(n.into()) } else { run.failed.push(n.into()) }
+            }
         }
         if let Some(p) = last_percent(&out) {
             j.progress = Some(p as f32 / 100.0);
-        }
-        if let Some(l) = line {
-            self.say_on(l);
         }
         let Some(code) = done else { return };
         // the process has ended; the last bytes may still be in the pipe
@@ -1595,10 +1671,19 @@ impl App {
         let Some(mut j) = self.job.take() else { return };
         self.log.text += &j.proc.output();
         self.s.rendering = false;
+        let took = Some(j.since.elapsed());
+        // one wording for every render, however it was started
+        if j.run.is_some() {
+            if code == 0 {
+                self.finish_note("Rendering done", true, took);
+            } else {
+                self.finish_note("Rendering failed", false, took);
+            }
+        }
         match j.kind {
             JobKind::Background => self.background_done(code),
             JobKind::Generate(only) => self.generate_done(code, &only),
-            JobKind::Export(k) => self.export_done(code, k),
+            JobKind::Export(k) => self.export_done(code, k, took),
         }
     }
 
@@ -1606,7 +1691,6 @@ impl App {
         let names = std::mem::take(&mut self.s.inflight);
         if code == 0 {
             self.log.end("background", "Background render done");
-            self.say(format!("Background render done ({} image(s))", names.len()), 5);
             self.renumber();
             self.note_rendered(&names);
             if let Some(k) = self.pending_export.take() {
@@ -1617,7 +1701,6 @@ impl App {
             self.s.failed.extend(names);
             self.pending_export = None;
             self.log.end("background", &format!("Failed: background render exited {code}"));
-            self.say("Background render failed, see Log (Ctrl+L)", 8);
         }
     }
 
@@ -1646,7 +1729,6 @@ impl App {
             for n in covered {
                 self.s.discard(&n);
             }
-            self.say("Done", 4);
             self.renumber();
             let names: BTreeSet<String> = if only.is_empty() { self.s.element_ids().into_iter().collect() } else { only.iter().cloned().collect() };
             self.note_rendered(&names);
@@ -1655,8 +1737,6 @@ impl App {
                 // tiling turned on: the macro must be rewritten with tiles
                 None => self.offer_tiling(Act::ExportRun(Export::Macro), None),
             }
-        } else {
-            self.say("Rendering failed, see Log (Ctrl+L)", 8);
         }
         self.kick_queue();
     }
@@ -1685,9 +1765,7 @@ impl App {
         }
         // Images are out of date: render them and go on by itself. A batch
         // already rendering them is left to finish.
-        let list = stale.iter().cloned().collect::<Vec<_>>().join(", ");
-        self.say_on(format!("Rendering {list}, then exporting {}...", k.label()));
-        self.pending_export = Some(k);
+        self.pending_export = Some(k); // shown under Waiting in Activity
         if stale.is_subset(&self.s.inflight) {
             return;
         }
@@ -1753,19 +1831,16 @@ impl App {
         self.cancel_background();
         self.log.start("export", &format!("Start: cloud2section export {} {}", k.arg(), state::file_name(&toml)));
         let args = vec!["export".to_string(), k.arg().into(), toml.to_string_lossy().into_owned()];
-        if self.spawn(JobKind::Export(k), args, 0) {
-            self.say_on(format!("Exporting {}...", k.label()));
-        }
+        self.spawn(JobKind::Export(k), args, None);
     }
 
-    fn export_done(&mut self, code: i32, k: Export) {
+    fn export_done(&mut self, code: i32, k: Export, took: Option<Duration>) {
         if code == 0 {
             self.log.end("export", "Export done");
-            let name = self.target(k).map(|t| state::file_name(&t)).unwrap_or_default();
-            self.say(format!("Exported {}: {name}", k.label()), 8);
+            self.finish_note(format!("Export {} done", k.label()), true, took);
         } else {
             self.log.end("export", &format!("Failed: export exited {code}"));
-            self.say("Export failed, see Log (Ctrl+L)", 8);
+            self.finish_note(format!("Export {} failed", k.label()), false, took);
         }
         self.kick_queue();
     }
@@ -1853,6 +1928,11 @@ impl App {
         }
         if std::mem::take(&mut self.s.enqueued) {
             self.queue_at = Some(now + QUEUE_DELAY);
+        }
+        // a Process asked for while the preview or panoramas worked
+        if !self.paused && self.pending_generate.is_some() && self.job.is_none() && self.loader.is_none() && !self.pano.importing() && !self.pano.waiting_import() {
+            let only = self.pending_generate.take().unwrap_or_default();
+            self.generate(only);
         }
         if self.queue_at.is_some_and(|t| t <= now) {
             self.queue_at = None;

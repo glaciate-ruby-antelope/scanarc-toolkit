@@ -115,6 +115,8 @@ pub struct Scene<'a> {
     pub dark: bool,
     /// panorama stations (project XY), shown on the Plan View
     pub stations: &'a [[f64; 2]],
+    /// the preview is being read: say so instead of "Add a point cloud"
+    pub loading: bool,
 }
 
 fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
@@ -548,7 +550,8 @@ impl Canvas {
         painter.rect_filled(rect, 0.0, paper);
         let Some(xf) = self.xf else {
             let c = if sc.dark { Color32::GRAY } else { Color32::DARK_GRAY };
-            painter.text(rect.center(), Align2::CENTER_CENTER, "Add a point cloud to see it here.", FontId::proportional(18.0), c);
+            let text = if sc.loading { "Reading the point cloud ..." } else { "Add a point cloud to see it here." };
+            painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(18.0), c);
             return out;
         };
         if self.fit {

@@ -34,9 +34,17 @@ touching that area: they hold rules that came from real bugs.
 | Flatpak, pinned libraries, licences | docs/packaging.md |
 | Panorama View, E57 photo import, web export | docs/panoramas.md |
 | Known gaps and future work | docs/known-issues.md |
+| Interface design: tokens, review, open proposals | docs/ui-review.md |
 
 When adding to these notes, keep it short and plain: the rule, and one line
 on why. No change history (git has it).
+
+**User documentation (GitHub):** `README.md` (what it does, install, first
+steps, the window, files, command line) and `docs/reference.md` (project
+file, looks, FreeCAD macro). Update them in the same commit whenever a
+feature, menu name, folder or command is added, renamed or removed. Simple
+words, short sentences, for non-programmers; no screenshots of client
+projects (the repository will be public).
 
 ## Environment
 
@@ -222,7 +230,7 @@ and credited. Explain in plain language.
   entry in `gen_licenses.py`'s `EMBEDDED`.
 - **Licence** is AGPL-3.0-or-later: never relicense to something permissive.
 - **Version**: `rust-gui/Cargo.toml` and `rust-cli/Cargo.toml`, currently
-  **0.74.0**, always equal (then build once without `--locked`).
+  **0.75.0**, always equal (then build once without `--locked`).
 
 ## Roadmap (decided, not built)
 

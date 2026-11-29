@@ -553,6 +553,50 @@ fn an_old_project_moves_into_its_folder_on_save() {
     assert_eq!(h.state().dialogs.front().map(|d| d.title.as_str()), Some("Project files moved"));
 }
 
+/// One indicator, the same words however a render started; Process asked
+/// while the preview loads waits for it (no warning dialog).
+#[test]
+fn background_work_reads_the_same_everywhere() {
+    if roof().is_none() {
+        eprintln!("TestProject not present -- skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let toml = project(dir.path(), ELEMENTS);
+    let mut h = harness();
+    h.state_mut().load_project(&toml);
+    h.run_steps(1);
+    let text = |h: &Harness<App>| h.state().activity_text().map(|t| t.0).unwrap_or_default();
+    // Process while the preview loads: queued, no dialog
+    if h.state().loader.is_some() {
+        assert!(text(&h).starts_with("Preview"), "{}", text(&h));
+        h.state_mut().act(Act::Generate(vec![]));
+        assert!(h.state().dialogs.is_empty());
+        assert!(h.state().pending_generate.is_some());
+    }
+    // that render (or the background one) reads "Rendering n of m"
+    until(&mut h, 60, "a render", |a| a.job.as_ref().is_some_and(|j| j.run.is_some()));
+    assert!(text(&h).starts_with("Rendering "), "{}", text(&h));
+    let idle = |a: &App| a.loader.is_none() && a.job.is_none() && a.s.dirty.is_empty() && a.s.inflight.is_empty() && a.pending_generate.is_none();
+    until(&mut h, 120, "idle", idle);
+    // (this old-layout project moved into its folder on that save: a message)
+    h.state_mut().dialogs.clear();
+    // a background render after an edit: the same words
+    h.state_mut().edit(Kind::Plan, 0, |e| e.z_bottom = 5.5);
+    until(&mut h, 60, "background render", |a| a.job.as_ref().is_some_and(|j| j.run.is_some()));
+    assert!(text(&h).starts_with("Rendering 1 of 1"), "{}", text(&h));
+    // Pause freezes it where it is; Resume lets it finish
+    h.state_mut().act(Act::TogglePause);
+    assert!(text(&h).starts_with("Paused: Rendering"), "{}", text(&h));
+    std::thread::sleep(Duration::from_millis(1500));
+    h.run_steps(3);
+    assert!(h.state().job.is_some(), "a paused render does not end");
+    h.state_mut().act(Act::TogglePause);
+    until(&mut h, 120, "idle again", idle);
+    // the result stays on the right until the next task
+    assert_eq!(text(&h), "Rendering done");
+}
+
 /// 360 jpgs and point clouds are never loaded together: each way asks first.
 #[test]
 fn jpgs_and_clouds_do_not_mix() {

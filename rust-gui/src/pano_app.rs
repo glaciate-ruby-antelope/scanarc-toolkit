@@ -14,8 +14,11 @@ pub struct WebExport {
     pub code: String,
     pub asking: bool,
     start: bool,
-    proc: Option<crate::proc::Proc>,
+    pub proc: Option<crate::proc::Proc>,
     text: String,
+    pub since: std::time::Instant,
+    /// the last "<step> NN%" line: (step, 0..1)
+    pub progress: Option<(String, f32)>,
 }
 
 impl App {
@@ -39,10 +42,27 @@ impl App {
         let (origin, north) = (self.origin(), self.s.state.project.north_deg);
         let src = self.project_panoramas();
         let dirs = self.s.files_sub(c2s::folders::PANORAMAS).zip(self.s.files_sub(c2s::folders::SCREENSHOTS));
-        // an .e57 still to import waits until the tab is shown
-        self.pano.set_source(src, dirs, origin, north, &self.cli, &ctx, self.pano_tab);
+        // the conversion comes after the preview and before renders; a
+        // background render gives way (its elements go back in the queue)
+        use crate::activity::{may_start, Heavy, Work};
+        let preview = if self.loader.is_some() { Work::Running } else { Work::Idle };
+        let foreground = self.busy_foreground();
+        let render = if foreground { Work::Running } else { Work::Idle };
+        let may_import = !self.paused && may_start(Heavy::Panoramas, preview, Work::Waiting, render);
+        let was_importing = self.pano.importing();
+        self.pano.set_source(src, dirs, origin, north, &self.cli, &ctx, may_import);
+        if self.pano.importing() && !was_importing {
+            self.cancel_background();
+            self.import_since = std::time::Instant::now();
+        }
         self.pano.trackpad = self.extras.as_ref().and_then(|x| x.trackpad());
+        let was_importing = self.pano.importing();
         let evs = self.pano.poll(gl, &ctx, origin, north);
+        if was_importing && !self.pano.importing() {
+            let ok = self.pano.error.is_none();
+            let took = Some(self.import_since.elapsed());
+            self.finish_note(if ok { "Panoramas done" } else { "Panoramas failed" }, ok, took);
+        }
         self.pano_events(evs);
         self.check_pano_frame();
         self.pano_selftest();
@@ -93,6 +113,10 @@ impl App {
     /// window once the station is drawn, and quits.
     fn pano_selftest(&mut self) {
         let Some(out) = std::env::var_os("C2S_SELFTEST_PANO") else { return };
+        // C2S_SELFTEST_ACTIVITY=1: with the Activity panel open
+        if std::env::var_os("C2S_SELFTEST_ACTIVITY").is_some() {
+            self.show_activity = true;
+        }
         // C2S_SELFTEST_PLAN=1: show the Plan View (station dots) instead
         if std::env::var_os("C2S_SELFTEST_PLAN").is_some() {
             if self.tab != crate::canvas::View::Top {
@@ -218,7 +242,7 @@ impl App {
             return self.warn("Save the project first", "The web export is made from the saved project file.");
         }
         let code = self.s.state.project.project_code.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
-        self.web = Some(WebExport { code, asking: true, start: false, proc: None, text: String::new() });
+        self.web = Some(WebExport { code, asking: true, start: false, proc: None, text: String::new(), since: std::time::Instant::now(), progress: None });
     }
 
     /// The project-code question.
@@ -283,8 +307,8 @@ impl App {
                 Ok(p) => {
                     if let Some(w) = &mut self.web {
                         w.proc = Some(p);
+                        w.since = std::time::Instant::now();
                     }
-                    self.say("Exporting to web ...", 3600);
                 }
                 Err(e) => {
                     self.web = None;
@@ -295,6 +319,11 @@ impl App {
         }
         let Some(p) = &mut w.proc else { return };
         w.text += &p.output();
+        let complete = &w.text[..w.text.rfind('\n').map_or(0, |i| i + 1)];
+        w.progress = complete.lines().rev().find_map(|l| {
+            let (step, pct) = l.trim().rsplit_once(' ')?;
+            Some((step.to_string(), pct.strip_suffix('%')?.parse::<f32>().ok()? / 100.0))
+        });
         let Some(code) = p.finished() else {
             self.ctx.request_repaint_after(std::time::Duration::from_millis(200));
             return;
@@ -302,9 +331,10 @@ impl App {
         std::thread::sleep(std::time::Duration::from_millis(50));
         w.text += &p.output();
         let text = std::mem::take(&mut w.text);
+        let took = Some(w.since.elapsed());
         self.web = None;
-        self.status = None;
         self.log.text += &text;
+        self.finish_note(if code == 0 { "Web export done" } else { "Web export failed, see Log" }, code == 0, took);
         // keep the result, not the progress lines
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim_end().ends_with('%')).map(|l| l.trim_start_matches("  [WARNING] ")).collect();
         if code == 0 {

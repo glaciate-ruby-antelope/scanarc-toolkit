@@ -602,6 +602,15 @@ fn emit(job: &Job, img: &crate::cadimage::Img, grid: &render::Grid, mode: &str, 
     Ok(J::Object(m))
 }
 
+/// For the desktop app (`C2S_PROGRESS` set): one "finished NAME" or
+/// "failed NAME" line per element, so it can count what is done (the
+/// "rendering NAME ..." lines of a streaming group all come first).
+fn report_done(name: &str, ok: bool) {
+    if std::env::var_os("C2S_PROGRESS").is_some() {
+        println!("  {} {name}", if ok { "finished" } else { "failed" });
+    }
+}
+
 /// Pass-2 memory allowed for jobs sharing one read: half the available RAM,
 /// but never below 256 MB (so even a starved machine still shares small
 /// grids instead of re-reading a huge file per element).
@@ -631,7 +640,7 @@ fn render_stream_group(jobs: &[&Job], cds: &[CloudDef], proj: &Project, transfor
     // states hold only the jobs that prepared fine: their places in `jobs`
     let ok: Vec<usize> = prepared.iter().enumerate().filter(|(_, p)| p.is_ok()).map(|(i, _)| i).collect();
     // each image is saved as soon as its batch is done (memory: one batch)
-    let mut save = |k: usize, r: Result<render::StreamRender, String>| -> Result<J, String> {
+    let save_one = |k: usize, r: Result<render::StreamRender, String>| -> Result<J, String> {
         let (j, mode) = (jobs[ok[k]], prepared[ok[k]].clone()?);
         let r = r?;
         let mut img = r.render.img;
@@ -644,6 +653,11 @@ fn render_stream_group(jobs: &[&Job], cds: &[CloudDef], proj: &Project, transfor
             render::paint_cut_pixels(&mut img, hit, plan_cut_px(plan)?, dk);
         }
         emit(j, &img, &r.render.grid, &mode, proj)
+    };
+    let mut save = |k: usize, r: Result<render::StreamRender, String>| -> Result<J, String> {
+        let out = save_one(k, r);
+        report_done(&jobs[ok[k]].name, out.is_ok());
+        out
     };
     let mut saved = render::run_stream_jobs(&feed, states, shared_pass_budget(), &mut prog, &mut save).into_iter();
     prepared.into_iter().map(|p| match p {
@@ -919,6 +933,7 @@ pub fn run(toml: &Path, only: &[String], jobs: i64, no_macro: bool, res_dir: &Pa
                 if let Err(e) = &r {
                     eprintln!("    [WARNING] {}: {e}", j.name);
                 }
+                report_done(&j.name, r.is_ok());
                 results[k] = Some(r);
             }
             Some(cds) => {
