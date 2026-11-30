@@ -53,6 +53,17 @@
     .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
     .btn:disabled { opacity: 0.4; cursor: not-allowed; }
     .btn:disabled:hover { background: var(--btn); }
+    .btn.small { padding: 2px 9px; font-size: 12px; }
+    .cardHead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .cardHead h3 { margin: 0; }
+    /* the measure tools: equal tiles, the drawing above its word */
+    .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 8px; }
+    .btn.tool { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px 6px; min-width: 0; }
+    .btn.tool span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .btn.tool svg {
+      width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5;
+      stroke-linecap: round; stroke-linejoin: round;
+    }
     .btn:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     #toolsProcessingMsg {
       margin-bottom: 8px; padding: 6px 8px; background: var(--well); border-radius: 4px;
@@ -192,29 +203,43 @@
   <aside id="sidebar">
     <div id="panel">
       <section class="card">
-        <h3>Station</h3>
+        <h3 data-i18n="station">Station</h3>
         <div class="row">
-          <button id="prevBtn" class="btn square" type="button" title="Previous (Ctrl+Space)">&lt;</button>
-          <button id="nextBtn" class="btn square" type="button" title="Next (Space)">&gt;</button>
+          <button id="prevBtn" class="btn square" type="button" data-i18n-title="prev" title="Previous (Ctrl+Space)">&lt;</button>
+          <button id="nextBtn" class="btn square" type="button" data-i18n-title="next" title="Next (Space)">&gt;</button>
           <span id="stationName"></span>
         </div>
-        <label id="distLabel" for="distSlider">Station visibility</label>
+        <label id="distLabel" for="distSlider" data-i18n="visibility">Station visibility</label>
         <input type="range" id="distSlider" min="0" max="100" value="10">
       </section>
 
       <section class="card" id="measureCard">
-        <h3>Measure</h3>
-        <div id="toolsProcessingMsg" hidden>Elevation data is still being processed for this project.</div>
-        <div class="row wrap">
-          <button id="measurePointBtn" class="btn" type="button" title="Click a point: its coordinates">Point</button>
-          <button id="measureHeightBtn" class="btn" type="button" title="Two clicks: the height difference">Height</button>
-          <button id="measureHorizontalBtn" class="btn" type="button" title="Two clicks: the horizontal distance">Horizontal</button>
-          <button id="measureClearBtn" class="btn" type="button" title="Clear the measurement">Clear</button>
+        <div class="cardHead">
+          <h3 data-i18n="measure">Measure</h3>
+          <button id="measureClearBtn" class="btn small" type="button" data-i18n="clear" data-i18n-title="clearTip" title="Clear the measurement">Clear</button>
         </div>
-        <div id="measureReadout">Pick a tool, then click the panorama.</div>
+        <div id="toolsProcessingMsg" data-i18n="processing" hidden>Elevation data is still being processed for this project.</div>
+        <!-- Three tools, each a small drawing of what it measures: a
+             crosshair on one point, a vertical and a horizontal dimension
+             line between two points. -->
+        <div class="tools">
+          <button id="measurePointBtn" class="btn tool" type="button" data-i18n-title="pointTip" title="Click a point: its coordinates">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.2"/><path d="M10 1.5v4.5M10 14v4.5M1.5 10h4.5M14 10h4.5"/></svg>
+            <span data-i18n="point">Point</span>
+          </button>
+          <button id="measureHeightBtn" class="btn tool" type="button" data-i18n-title="heightTip" title="Two clicks: the height difference">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h10M5 17.5h10M10 3v14M7.5 6L10 3l2.5 3M7.5 14L10 17l2.5-3"/></svg>
+            <span data-i18n="height">Height</span>
+          </button>
+          <button id="measureHorizontalBtn" class="btn tool" type="button" data-i18n-title="horizontalTip" title="Two clicks: the horizontal distance">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5v10M17.5 5v10M3 10h14M6 7.5L3 10l3 2.5M14 7.5l3 2.5-3 2.5"/></svg>
+            <span data-i18n="horizontal">Horizontal</span>
+          </button>
+        </div>
+        <div id="measureReadout" data-i18n="pick">Pick a tool, then click the panorama.</div>
         <div id="measureExtra"></div>
         <details id="localResultBox" class="resultBox" hidden>
-          <summary>Project</summary>
+          <summary data-i18n="project">Project</summary>
           <div id="localRows" class="resultRows"></div>
         </details>
         <details id="globalResultBox" class="resultBox" hidden>
@@ -224,9 +249,9 @@
       </section>
 
       <section class="card">
-        <h3>Export</h3>
+        <h3 data-i18n="export">Export</h3>
         <div class="row">
-          <button id="exportViewBtn" class="btn" type="button" title="Save what is on screen as a JPG">View as JPG</button>
+          <button id="exportViewBtn" class="btn" type="button" data-i18n="viewJpg" data-i18n-title="viewJpgTip" title="Save what is on screen as a JPG">View as JPG</button>
         </div>
       </section>
 
@@ -246,10 +271,10 @@
   <div id="resizer"></div>
   <div id="backdrop"></div>
   <div id="stage">
-    <button id="menuToggle" aria-label="Show the tools" aria-expanded="false">&#9776;</button>
+    <button id="menuToggle" data-i18n-aria="showTools" aria-label="Show the tools" aria-expanded="false">&#9776;</button>
     <canvas id="c"></canvas>
     <div id="hud"></div>
-    <div id="compass" hidden title="North">
+    <div id="compass" hidden data-i18n-title="north" title="North">
       <svg viewBox="0 0 40 40" width="40" height="40">
         <circle class="ring" cx="20" cy="20" r="18"/>
         <g id="compassNeedle">
@@ -280,6 +305,142 @@
     // and the setPanos-missing check below can all fire for the same root
     // cause -- whichever is most specific should survive, not whichever
     // happens to run last.
+    // Words of the page in English, German, French and Italian, picked from
+    // the browser's language (English when none of the four). viewer.js
+    // uses the same t() for what it writes later.
+    var I18N = {
+      en: {
+        station: "Station", prev: "Previous (Ctrl+Space)", next: "Next (Space)",
+        visibility: "Station visibility", none: "none", all: "all",
+        measure: "Measure", clear: "Clear", clearTip: "Clear the measurement",
+        processing: "Elevation data is still being processed for this project.",
+        point: "Point", pointTip: "Click a point: its coordinates",
+        height: "Height", heightTip: "Two clicks: the height difference",
+        horizontal: "Horizontal", horizontalTip: "Two clicks: the horizontal distance",
+        pick: "Pick a tool, then click the panorama.",
+        project: "Project", export: "Export", viewJpg: "View as JPG", viewJpgTip: "Save what is on screen as a JPG",
+        showTools: "Show the tools", north: "North",
+        clickPoint: "Click the panorama to measure a point.",
+        clickHeight: "Click one point, then a second (e.g. floor, then ceiling).",
+        clickHorizontal: "Click one point, then a second (e.g. two wall corners).",
+        clickPano: "Click the panorama.", clickSecond: "Click a second point.",
+        pointA: "Point A", pointB: "Point B",
+        heightDiff: "Height difference", horizDist: "Horizontal distance",
+        noStationData: "This export has no elevation data for this station.",
+        noPointData: "No elevation data at that point.",
+        noData: "This export has no measurement data.",
+        loading: "Loading {name}", loadFailed: "Could not load {name}: {err}",
+        noWebgl: "This browser or device cannot show 3D graphics (WebGL).\nTry another browser, or turn on hardware acceleration.",
+        contextLost: "The graphics stopped (often low memory on this device).\nReload the page to try again.",
+        error: "Error: {msg}\nReload the page, or try another browser.",
+        viewerFailed: "The viewer could not start (this browser or device may not support WebGL).",
+        scriptFailed: "Could not load viewer.js (network error, or wrong login for this file)."
+      },
+      de: {
+        station: "Standpunkt", prev: "Vorheriger (Strg+Leertaste)", next: "N\u00e4chster (Leertaste)",
+        visibility: "Sichtweite der Standpunkte", none: "keine", all: "alle",
+        measure: "Messen", clear: "L\u00f6schen", clearTip: "Messung l\u00f6schen",
+        processing: "Die H\u00f6hendaten dieses Projekts werden noch verarbeitet.",
+        point: "Punkt", pointTip: "Einen Punkt anklicken: seine Koordinaten",
+        height: "H\u00f6he", heightTip: "Zwei Klicks: der H\u00f6henunterschied",
+        horizontal: "Horizontal", horizontalTip: "Zwei Klicks: der horizontale Abstand",
+        pick: "Werkzeug w\u00e4hlen, dann ins Panorama klicken.",
+        project: "Projekt", export: "Export", viewJpg: "Ansicht als JPG", viewJpgTip: "Die aktuelle Ansicht als JPG speichern",
+        showTools: "Werkzeuge zeigen", north: "Norden",
+        clickPoint: "Ins Panorama klicken, um einen Punkt zu messen.",
+        clickHeight: "Einen Punkt anklicken, dann einen zweiten (z. B. Boden, dann Decke).",
+        clickHorizontal: "Einen Punkt anklicken, dann einen zweiten (z. B. zwei Mauerecken).",
+        clickPano: "Ins Panorama klicken.", clickSecond: "Einen zweiten Punkt anklicken.",
+        pointA: "Punkt A", pointB: "Punkt B",
+        heightDiff: "H\u00f6henunterschied", horizDist: "Horizontaler Abstand",
+        noStationData: "Dieser Export enth\u00e4lt keine H\u00f6hendaten f\u00fcr diesen Standpunkt.",
+        noPointData: "An dieser Stelle gibt es keine H\u00f6hendaten.",
+        noData: "Dieser Export enth\u00e4lt keine Messdaten.",
+        loading: "{name} wird geladen", loadFailed: "{name} konnte nicht geladen werden: {err}",
+        noWebgl: "Dieser Browser oder dieses Ger\u00e4t kann keine 3D-Grafik (WebGL) anzeigen.\nEinen anderen Browser versuchen oder die Hardwarebeschleunigung einschalten.",
+        contextLost: "Die Grafik wurde unterbrochen (oft zu wenig Speicher auf diesem Ger\u00e4t).\nDie Seite neu laden, um es nochmals zu versuchen.",
+        error: "Fehler: {msg}\nDie Seite neu laden oder einen anderen Browser versuchen.",
+        viewerFailed: "Der Viewer konnte nicht starten (dieser Browser oder dieses Ger\u00e4t unterst\u00fctzt WebGL eventuell nicht).",
+        scriptFailed: "viewer.js konnte nicht geladen werden (Netzwerkfehler oder falsches Login)."
+      },
+      fr: {
+        station: "Station", prev: "Pr\u00e9c\u00e9dente (Ctrl+Espace)", next: "Suivante (Espace)",
+        visibility: "Visibilit\u00e9 des stations", none: "aucune", all: "toutes",
+        measure: "Mesurer", clear: "Effacer", clearTip: "Effacer la mesure",
+        processing: "Les donn\u00e9es d\u2019altitude de ce projet sont encore en traitement.",
+        point: "Point", pointTip: "Cliquer un point\u00a0: ses coordonn\u00e9es",
+        height: "Hauteur", heightTip: "Deux clics\u00a0: la diff\u00e9rence de hauteur",
+        horizontal: "Horizontale", horizontalTip: "Deux clics\u00a0: la distance horizontale",
+        pick: "Choisissez un outil, puis cliquez dans le panorama.",
+        project: "Projet", export: "Exporter", viewJpg: "Vue en JPG", viewJpgTip: "Enregistrer la vue actuelle en JPG",
+        showTools: "Afficher les outils", north: "Nord",
+        clickPoint: "Cliquez dans le panorama pour mesurer un point.",
+        clickHeight: "Cliquez un point, puis un second (p. ex. le sol, puis le plafond).",
+        clickHorizontal: "Cliquez un point, puis un second (p. ex. deux angles de mur).",
+        clickPano: "Cliquez dans le panorama.", clickSecond: "Cliquez un second point.",
+        pointA: "Point A", pointB: "Point B",
+        heightDiff: "Diff\u00e9rence de hauteur", horizDist: "Distance horizontale",
+        noStationData: "Cet export ne contient pas de donn\u00e9es d\u2019altitude pour cette station.",
+        noPointData: "Pas de donn\u00e9es d\u2019altitude \u00e0 cet endroit.",
+        noData: "Cet export ne contient pas de donn\u00e9es de mesure.",
+        loading: "Chargement de {name}", loadFailed: "Impossible de charger {name}\u00a0: {err}",
+        noWebgl: "Ce navigateur ou cet appareil ne peut pas afficher de graphisme 3D (WebGL).\nEssayez un autre navigateur ou activez l\u2019acc\u00e9l\u00e9ration mat\u00e9rielle.",
+        contextLost: "L\u2019affichage s\u2019est interrompu (souvent par manque de m\u00e9moire).\nRechargez la page pour r\u00e9essayer.",
+        error: "Erreur\u00a0: {msg}\nRechargez la page ou essayez un autre navigateur.",
+        viewerFailed: "La visionneuse n\u2019a pas pu d\u00e9marrer (ce navigateur ou cet appareil ne g\u00e8re peut-\u00eatre pas WebGL).",
+        scriptFailed: "Impossible de charger viewer.js (erreur r\u00e9seau ou identifiants incorrects)."
+      },
+      it: {
+        station: "Stazione", prev: "Precedente (Ctrl+Spazio)", next: "Successiva (Spazio)",
+        visibility: "Visibilit\u00e0 delle stazioni", none: "nessuna", all: "tutte",
+        measure: "Misurare", clear: "Cancella", clearTip: "Cancella la misura",
+        processing: "I dati di altezza di questo progetto sono ancora in elaborazione.",
+        point: "Punto", pointTip: "Clicca un punto: le sue coordinate",
+        height: "Altezza", heightTip: "Due clic: il dislivello",
+        horizontal: "Orizzontale", horizontalTip: "Due clic: la distanza orizzontale",
+        pick: "Scegli uno strumento, poi clicca nel panorama.",
+        project: "Progetto", export: "Esporta", viewJpg: "Vista come JPG", viewJpgTip: "Salva la vista attuale come JPG",
+        showTools: "Mostra gli strumenti", north: "Nord",
+        clickPoint: "Clicca nel panorama per misurare un punto.",
+        clickHeight: "Clicca un punto, poi un secondo (p. es. pavimento, poi soffitto).",
+        clickHorizontal: "Clicca un punto, poi un secondo (p. es. due angoli di muro).",
+        clickPano: "Clicca nel panorama.", clickSecond: "Clicca un secondo punto.",
+        pointA: "Punto A", pointB: "Punto B",
+        heightDiff: "Dislivello", horizDist: "Distanza orizzontale",
+        noStationData: "Questa esportazione non contiene dati di altezza per questa stazione.",
+        noPointData: "Nessun dato di altezza in questo punto.",
+        noData: "Questa esportazione non contiene dati di misura.",
+        loading: "Caricamento di {name}", loadFailed: "Impossibile caricare {name}: {err}",
+        noWebgl: "Questo browser o dispositivo non pu\u00f2 mostrare grafica 3D (WebGL).\nProva un altro browser o attiva l\u2019accelerazione hardware.",
+        contextLost: "La grafica si \u00e8 interrotta (spesso per memoria insufficiente).\nRicarica la pagina per riprovare.",
+        error: "Errore: {msg}\nRicarica la pagina o prova un altro browser.",
+        viewerFailed: "Il visualizzatore non si \u00e8 avviato (questo browser o dispositivo forse non supporta WebGL).",
+        scriptFailed: "Impossibile caricare viewer.js (errore di rete o credenziali errate)."
+      }
+    };
+    // ?lang=de in the address fixes the language (e.g. a link for a client)
+    var LANG = (function () {
+      var asked = new URLSearchParams(location.search).get("lang");
+      var list = (asked ? [asked] : []).concat(navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "en"]);
+      for (var i = 0; i < list.length; i++) {
+        var l = String(list[i]).slice(0, 2).toLowerCase();
+        if (I18N[l]) return l;
+      }
+      return "en";
+    })();
+    // A word of the page, with {name}-style blanks filled in.
+    function t(key, vars) {
+      var s = I18N[LANG][key] || I18N.en[key] || key;
+      if (vars) for (var k in vars) s = s.split("{" + k + "}").join(vars[k]);
+      return s;
+    }
+    document.documentElement.lang = LANG;
+    document.querySelectorAll("[data-i18n]").forEach(function (el) { el.textContent = t(el.dataset.i18n); });
+    document.querySelectorAll("[data-i18n-title]").forEach(function (el) { el.title = t(el.dataset.i18nTitle); });
+    document.querySelectorAll("[data-i18n-aria]").forEach(function (el) { el.setAttribute("aria-label", t(el.dataset.i18nAria)); });
+    // an exported site loads its photos at once: no drag-and-drop words
+    if (window.__PANOS__) document.getElementById("hint").textContent = "";
+
     function showFatalError(msg) {
       if (window.__fatalShown) return;
       window.__fatalShown = true;
@@ -290,10 +451,7 @@
       }
     }
     window.addEventListener("error", function (e) {
-      showFatalError(
-        "Error: " + ((e.error && e.error.message) || e.message || "unknown error") +
-        "\nTry reloading, or a different browser."
-      );
+      showFatalError(t("error", { msg: (e.error && e.error.message) || e.message || "?" }));
     });
 
     // Cache-bust viewer.js (an optional ?v= on index.html, else the time), so
@@ -308,7 +466,7 @@
       // eval push (setPanos + loadPano) remains the sole initializer.
       if (window.__PANOS__) {
         if (typeof window.setPanos !== "function" || typeof window.loadPano !== "function") {
-          showFatalError("Viewer failed to start (this browser/device may not support WebGL).");
+          showFatalError(t("viewerFailed"));
           return;
         }
         window.setPanos(window.__PANOS__);
@@ -316,7 +474,7 @@
       }
     };
     s.onerror = function () {
-      showFatalError("Failed to load viewer.js (network error or wrong credentials for this file).");
+      showFatalError(t("scriptFailed"));
     };
     document.head.appendChild(s);
   </script>

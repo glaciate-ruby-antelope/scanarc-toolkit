@@ -80,6 +80,13 @@ panoViewer's own CLAUDE.md holds the long history behind the rules below.
 - The page looks like the app's Panorama tab: one panel (Station with < >,
   Measure, Export), no list of scans, the station name at the top left.
   The local-zero box is hidden in exports (the zero is fixed).
+- The measure tools are icon tiles (crosshair, vertical and horizontal
+  dimension line, inline SVG in `currentColor`).
+- Languages: English, German, French, Italian, from the browser's language
+  (`navigator.languages`, English otherwise); `?lang=de` in the address
+  forces one. All words are in `I18N` in index.html (elements carry
+  `data-i18n`, `data-i18n-title`, `data-i18n-aria`); viewer.js uses its
+  `t()`. Add a word to all four languages at once.
 - The login PDF has the client (project owner name and address lines) at
   the top left and the ScanArc letterhead at the top right, same font.
 - Always password-protected: `.htpasswd` (`{SHA}`) + `.htaccess` with the

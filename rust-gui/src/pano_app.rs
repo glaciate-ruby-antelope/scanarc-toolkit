@@ -338,7 +338,27 @@ impl App {
         // keep the result, not the progress lines
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim_end().ends_with('%')).map(|l| l.trim_start_matches("  [WARNING] ")).collect();
         if code == 0 {
-            self.warn("Export complete", lines.join("\n"));
+            // a short summary of fixed shape: names, not long absolute paths
+            // (they made the box very wide and wrapped at odd places)
+            let field = |key: &str| lines.iter().find_map(|l| l.strip_prefix(key)).map(|s| s.trim().to_string());
+            let name = |p: String| std::path::Path::new(&p).file_name().map_or(p.clone(), |n| n.to_string_lossy().into_owned());
+            let mut t = String::from("The website and its login PDF are in the project's Web folder.\n");
+            if let Some(d) = field("Done:") {
+                t += &format!("\nWebsite: {}", name(d));
+            }
+            if let Some(s) = field("Size:") {
+                t += &format!(" ({s})");
+            }
+            match field("Login PDF:") {
+                Some(p) => t += &format!("\nLogin PDF: {}\n", name(p)),
+                None => t += "\n",
+            }
+            t += "\nUpload the whole website folder, including its hidden .htaccess and .htpasswd files.";
+            // anything else the export said (e.g. the PDF could not be written)
+            for l in lines.iter().filter(|l| !l.starts_with("Done:") && !l.starts_with("Size:") && !l.starts_with("Login PDF:") && !l.contains(".htaccess") && !l.trim().is_empty()) {
+                t += &format!("\n\n{l}");
+            }
+            self.warn("Web export done", t);
         } else {
             self.warn("Export failed", lines.join("\n").replace("Error: ", ""));
         }

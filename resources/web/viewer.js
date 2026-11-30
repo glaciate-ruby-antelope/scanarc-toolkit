@@ -206,7 +206,7 @@ function setToolsEnabled(enabled) {
   measureHeightBtn.classList.remove("active");
   measureHorizontalBtn.classList.remove("active");
   canvas.classList.remove("measuring");
-  showMeasureReadout("Pick a tool, then click the panorama.");
+  showMeasureReadout(t("pick"));
 }
 window.setToolsEnabled = setToolsEnabled;
 
@@ -433,13 +433,13 @@ function setMeasureMode(mode) {
   clearMeasureVisuals();
   clearResultBoxes();
   if (measureMode === "point") {
-    showMeasureReadout("Click the panorama to measure a point.");
+    showMeasureReadout(t("clickPoint"));
   } else if (measureMode === "height") {
-    showMeasureReadout("Click one point, then a second (e.g. floor, then ceiling).");
+    showMeasureReadout(t("clickHeight"));
   } else if (measureMode === "horizontal") {
-    showMeasureReadout("Click one point, then a second (e.g. two wall corners).");
+    showMeasureReadout(t("clickHorizontal"));
   } else {
-    showMeasureReadout("Pick a tool, then click the panorama.");
+    showMeasureReadout(t("pick"));
   }
 }
 measurePointBtn.addEventListener("click", () => setMeasureMode("point"));
@@ -449,7 +449,7 @@ measureClearBtn.addEventListener("click", () => {
   measureFirstPoint = null;
   clearMeasureVisuals();
   clearResultBoxes();
-  showMeasureReadout(measureMode ? "Click the panorama…" : "Pick a tool, then click the panorama.");
+  showMeasureReadout(measureMode ? t("clickPano") : t("pick"));
 });
 
 // Best-effort client-side "YYYY-MM-DD NNN.jpg" name -- only ever the name
@@ -557,13 +557,13 @@ function handleMeasureClick(e) {
     v = 1 - hit.uv.y;
   }
   if (!TAURI && !panos[current].range) {
-    showMeasureReadout("This export doesn't include elevation data for this station.");
+    showMeasureReadout(t("noStationData"));
     return;
   }
   queryMeasurement(u, v, (result) => {
     if (!result) {
       clearResultBoxes();
-      showMeasureReadout("No elevation data at that point.");
+      showMeasureReadout(t("noPointData"));
       return;
     }
     if (measureMode === "point") {
@@ -576,19 +576,19 @@ function handleMeasureClick(e) {
         clearMeasureVisuals();
         measureFirstPoint = result;
         addMeasurePoint(result);
-        showMeasureReadout("Click a second point…");
-        showResultBoxes([{ label: "Point A", abs: result }]);
+        showMeasureReadout(t("clickSecond"));
+        showResultBoxes([{ label: t("pointA"), abs: result }]);
       } else {
         addMeasurePoint(result);
         addMeasureLine(measureFirstPoint, result);
         showMeasureReadout("");
         showResultBoxes([
-          { label: "Point A", abs: measureFirstPoint },
-          { label: "Point B", abs: result },
+          { label: t("pointA"), abs: measureFirstPoint },
+          { label: t("pointB"), abs: result },
         ]);
         if (measureMode === "height") {
           const dz = Math.abs(result.z - measureFirstPoint.z);
-          showDistance("Height difference", dz);
+          showDistance(t("heightDiff"), dz);
         } else {
           // Same L-shaped line as the height tool (addMeasureLine's
           // horizontal leg already runs at Point A's elevation from A over
@@ -596,7 +596,7 @@ function handleMeasureClick(e) {
           // distance), just reporting that leg's length as the headline
           // number instead of the vertical leg's.
           const dh = Math.hypot(result.x - measureFirstPoint.x, result.y - measureFirstPoint.y);
-          showDistance("Horizontal distance", dh);
+          showDistance(t("horizDist"), dh);
         }
         measureFirstPoint = null; // ready for a new pair
       }
@@ -683,9 +683,7 @@ try {
   // runs before this file loads) is a plain global at this point -- and
   // "first message wins", so this specific message pre-empts the generic
   // ones index.html's own onerror/onload-guard would otherwise show.
-  showFatalError("This browser/device can't create a WebGL context (" +
-    ((err && err.message) || err) + ").\nTry a different browser or enable " +
-    "hardware acceleration.");
+  showFatalError(t("noWebgl"));
   throw err;
 }
 // Cap the backing-store resolution: an uncapped devicePixelRatio (commonly
@@ -702,8 +700,7 @@ const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
 
 canvas.addEventListener("webglcontextlost", (e) => {
   e.preventDefault();
-  hint.textContent = "Graphics context was lost (often low GPU memory on " +
-    "this device).\nReload the page to try again.";
+  hint.textContent = t("contextLost");
   hint.style.display = "";
 }, false);
 canvas.addEventListener("webglcontextrestored", () => {
@@ -903,10 +900,10 @@ function applyDistanceFilter() {
   }
   distLabel.textContent =
     val <= 0
-      ? "Station visibility: none"
+      ? `${t("visibility")}: ${t("none")}`
       : unlimited
-        ? "Station visibility: all"
-        : `Station visibility: ${threshold.toFixed(0)} m`;
+        ? `${t("visibility")}: ${t("all")}`
+        : `${t("visibility")}: ${threshold.toFixed(0)} m`;
   requestRender();
 }
 
@@ -1281,7 +1278,7 @@ function loadPano(i) {
   // equirectangular JPEG can take a few seconds to decode (especially the
   // first load), and a silently black canvas is indistinguishable from a
   // genuine failure.
-  hint.textContent = `Loading ${p.name}…`;
+  hint.textContent = t("loading", { name: p.name });
   hint.style.display = "";
 
   // Swap everything only once loading is done, so the current view never
@@ -1324,7 +1321,7 @@ function loadPano(i) {
     preloadNeighbours(i);
   }).catch((err) => {
     if (token !== loadToken) return;
-    hint.textContent = `Failed to load ${p.name}: ${(err && err.message) || err || "unknown error"}`;
+    hint.textContent = t("loadFailed", { name: p.name, err: (err && err.message) || err || "?" });
     hint.style.display = "";
   });
 }
@@ -1353,7 +1350,7 @@ function setPanos(data) {
     measureHeightBtn.disabled = true;
     measureHorizontalBtn.disabled = true;
     measureClearBtn.disabled = true;
-    showMeasureReadout("This export doesn't include elevation/measurement data.");
+    showMeasureReadout(t("noData"));
   }
 }
 

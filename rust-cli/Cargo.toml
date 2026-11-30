@@ -1,6 +1,6 @@
 [package]
 name = "c2s"
-version = "0.76.0"
+version = "0.76.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "cloud2section command line and project core"

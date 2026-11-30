@@ -1192,8 +1192,9 @@ impl App {
         let Some(d) = self.dialogs.front() else { return };
         let mut chosen = None;
         let r = Modal::new(Id::unique("question")).show(ctx, |ui| {
-            ui.set_max_width(560.0);
-            ui.set_min_width(380.0);
+            // one width for every message box: long words (paths) wrap
+            // inside it instead of stretching it
+            ui.set_width(460.0);
             ui.heading(&d.title);
             ui.add_space(6.0);
             ScrollArea::vertical().max_height(400.0).show(ui, |ui| ui.label(&d.text));

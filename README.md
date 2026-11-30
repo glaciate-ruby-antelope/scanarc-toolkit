@@ -114,7 +114,9 @@ More details: [docs/reference.md](docs/reference.md).
 - **Export > Web** makes a private website of the photos. You only type a
   short project code; the website and the client's login PDF are written
   into the project's `Web` folder. The page looks like the app's Panorama
-  tab and follows the visitor's light or dark setting. Upload the whole folder, including its
+  tab, follows the visitor's light or dark setting, and speaks the
+  visitor's language (English, German, French or Italian; add `?lang=fr`
+  to the address to choose one). Upload the whole folder, including its
   hidden `.htaccess` and `.htpasswd` files.
 
 ## Where files go
