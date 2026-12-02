@@ -233,9 +233,8 @@ per (project, image) for the session. Never from the background queue.
 
 ## Starting renders
 
-- `gui_common._cli_command` picks `c2s` (next to `sys.executable`, on PATH, or
-  the dev build) for `run` and `export macro|dxf|ifc|images`, else
-  `python -m cloud2section`. Never guess the script path.
+- The desktop app starts its own binary with `--cli` for `run` and
+  `export macro|dxf|ifc|images`. Never guess a script path.
 - Connect `errorOccurred`, or a failed start leaves the progress bar stuck.
 - Cancel must kill the whole process group: `CLOUD2SECTION_GUI_SUBPROCESS=1`
   makes the child call `setsid()`, `_kill_process_tree` uses `killpg` and then

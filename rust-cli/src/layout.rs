@@ -2,7 +2,7 @@
 //! shares (`compute_layout`, incl. the sticky anchors) and the CAD tile-grid
 //! geometry of `compute_image_tiles`. Same floating-point operations in the
 //! same order as Python, so the same IEEE results; proven by
-//! `tests/test_rust_cli_layout.py` (`c2s dump-layout`, `c2s tile-geometry`).
+//! `tests/test_rust_cli_layout.py` (tag `last-python`) (`c2s dump-layout`, `c2s tile-geometry`).
 
 use serde_json::{json, Map, Value as J};
 

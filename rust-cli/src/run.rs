@@ -3,7 +3,7 @@
 //! section and plan into PNGs, write sections.json, optionally the macro.
 //!
 //! Same images (pixels), same sections.json bytes, same macro as Python
-//! (`tests/test_rust_cli_run.py`), including the streaming render of an
+//! (`tests/test_rust_cli_run.py`, tag `last-python`), including the streaming render of an
 //! all-E57 job too big for RAM. Not ported: the parallel worker processes
 //! (`--jobs` is accepted; jobs run one after another, each using every core
 //! through the engine's thread pool -- only the "Generating ... with N

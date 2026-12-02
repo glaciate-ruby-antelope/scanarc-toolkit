@@ -2,7 +2,7 @@
 //!
 //! `project.py` passes TOML values through Python's `bool()`, `int()`,
 //! `float()` and `str()` and embeds `repr()`s in error messages. To stay a
-//! drop-in replacement (docs/rust-migration.md: the Python app is the
+//! drop-in replacement (docs/rust-migration.md: the Python app was the
 //! oracle), these reproduce those builtins for the value types TOML can
 //! produce.
 

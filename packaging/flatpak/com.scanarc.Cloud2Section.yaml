@@ -65,4 +65,3 @@ modules:
           - rust-gui/target
           - reference
           - TestProject
-          - .venv

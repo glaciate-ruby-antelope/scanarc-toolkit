@@ -35,7 +35,7 @@ meta without the key computes exactly as before this feature existed).
 
 - **`freecad_macro.render_macro(layout, warnings=None)`** — the `.FCMacro`
   text. Output is pinned **byte-for-byte** by golden files in `tests/data/`
-  (`tests/test_layout.py`) — regenerate goldens ONLY for a deliberate,
+  (`rust-cli` tests) — regenerate goldens ONLY for a deliberate,
   reviewed macro-template/layout change, never to make a refactor pass.
 
 - **`dxf_export.write_dxf(layout, dxf_path, proj=None)`** — combined sheet:

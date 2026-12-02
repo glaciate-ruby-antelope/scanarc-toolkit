@@ -66,7 +66,7 @@ unsafe extern "C" {
 
 /// Run one command line (without the program name).
 pub fn run(args: &[String]) -> ExitCode {
-    // Same as `python -m cloud2section` (__main__.py): when the GUI spawned us,
+    // When the desktop app spawned us (as the old `python -m cloud2section` did),
     // lead a new process group so its Cancel (killpg) reaches everything.
     if std::env::var_os("CLOUD2SECTION_GUI_SUBPROCESS").is_some() {
         unsafe {
@@ -219,7 +219,7 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         },
         Some("info") if args.len() == 2 => finish(crate::commands::info(&PathBuf::from(&args[1])).map(|o| (o, vec![]))),
-        // Test hooks for the GUI's UI-free core (tests/test_rust_gui_core.py).
+        // Test hooks for the GUI's UI-free core (proven by `tests/test_rust_gui_core.py`, tag `last-python`).
         Some("_session") if args.len() == 2 => {
             let mut src = String::new();
             let r = std::io::stdin().read_to_string(&mut src).map_err(|e| e.to_string())

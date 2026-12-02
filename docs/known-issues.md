@@ -112,3 +112,6 @@
   (macro numbering and letter tags, georeference detection thresholds, RAM
   budget, tile sidecar reuse). Port such a rule as a Rust test when that
   code is next changed.
+- **`e57` crate held at 0.11.14**: 0.11.15 changes the bytes of the synthetic
+  E57 files the `_write-e57` test hook writes (10 golden cases; reading is
+  unaffected). Update it only together with a reviewed `C2S_BLESS=1` re-record.

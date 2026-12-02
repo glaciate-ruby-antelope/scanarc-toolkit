@@ -1,6 +1,6 @@
 //! End-to-end commands built from the ported pieces -- ports of cli.py's
 //! `info`, `export macro` and `export images`. Same stdout/stderr text and
-//! files as the Python CLI (`tests/test_rust_cli_commands.py`).
+//! files as the Python CLI (`tests/test_rust_cli_commands.py`, tag `last-python`).
 
 use crate::project::{bundled_template_file, load_project, Project};
 use crate::pyjson::{dumps_indent2, py_eq};

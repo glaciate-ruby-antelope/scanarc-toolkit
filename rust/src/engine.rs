@@ -1,11 +1,10 @@
-//! The render core itself, free of Python: used by the PyO3 module
-//! (`lib.rs`, stage 1) and linked directly by the Rust CLI (`rust-cli/`,
-//! stage 2), so both run the very same arithmetic.
+//! The render core itself, linked directly by the command line (`rust-cli/`).
 //!
-//! Every function here must reproduce the numpy reference implementation in
-//! `cloud2section/projection.py` BIT FOR BIT; `tests/test_rust_core.py` runs
-//! both and compares. Read the "Numeric-equivalence rules" section of
-//! docs/rust-migration.md before changing any arithmetic.
+//! Every function here reproduces the old numpy implementation
+//! (`cloud2section/projection.py`, tag `last-python`) BIT FOR BIT; that was
+//! proven while Python existed, and `tests/engine.rs` keeps the edge cases.
+//! Read the "Numeric-equivalence rules" section of docs/rust-migration.md
+//! before changing any arithmetic.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -14,7 +13,7 @@ use rayon::prelude::*;
 /// Points per rayon work item: big enough that scheduling overhead vanishes.
 const MIN_PAR_LEN: usize = 1 << 16;
 
-/// An error, tagged with the Python exception class the bindings raise.
+/// An error, tagged with the kind of Python exception the old app raised.
 #[derive(Debug)]
 pub enum Error {
     Value(String),

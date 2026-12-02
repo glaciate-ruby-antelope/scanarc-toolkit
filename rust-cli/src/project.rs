@@ -1,7 +1,7 @@
 //! Port of `cloud2section/project.py`: TOML loader + project rules
 //! (identities, drawing numbers, georeference transform, annotation texts).
 //!
-//! Bit-for-bit target: `tests/test_rust_cli_project.py` dumps the same
+//! Bit-for-bit target: `tests/test_rust_cli_project.py` (tag `last-python`) dumps the same
 //! project from both implementations (`c2s dump-project`) and compares,
 //! including the exact first error for broken files. Values Python passes
 //! through untouched (`s.get("cell_size")` ...) stay raw TOML values here so

@@ -4,7 +4,7 @@
 //! sweeps as Python. The resize is a port of Pillow 13's `Resample.c`
 //! (fixed-point BOX / LANCZOS, pass order) and its premultiplied-alpha
 //! `LA -> La` / `RGBA -> RGBa` round trip, so pixels match PIL exactly
-//! (PNG bytes differ: zlib encoders differ). `tests/test_rust_cli_cadimage.py`.
+//! (PNG bytes differ: zlib encoders differ). `tests/test_rust_cli_cadimage.py` (tag `last-python`).
 
 use crate::layout::tile_geometry;
 use serde_json::{json, Value as J};

@@ -8,7 +8,7 @@
 //! in place: a removed element's byte range is cut, the north sign's
 //! `transform` attribute is rewritten. Everything else stays byte-for-byte
 //! as in the template (comments included, which ElementTree drops).
-//! Proven by `tests/test_rust_cli_template_svg.py`, which parses both
+//! Proven by `tests/test_rust_cli_template_svg.py` (tag `last-python`), which parses both
 //! outputs with ElementTree and compares the trees.
 
 use crate::pyval::{py_fixed, py_g};

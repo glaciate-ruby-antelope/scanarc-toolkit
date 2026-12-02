@@ -1,8 +1,7 @@
-//! cloud2section in Rust -- stage 2 of docs/rust-migration.md (the CLI).
-//!
-//! Not shipped yet: the Python app stays the product and the reference
-//! oracle. Each module here is proven against its Python counterpart by a
-//! test under `tests/` that runs both (see tests/test_rust_cli_*.py).
+//! c2s: the command line of Cloud Viewer (cloud2section) and the desktop
+//! app's UI-free core. Each module was proven against the old Python app
+//! (tag `last-python`, tests/test_rust_cli_*.py); the recorded cases in
+//! `tests/golden.rs` now keep it that way.
 
 pub mod cadimage;
 pub mod cli;

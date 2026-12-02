@@ -9,7 +9,7 @@
 //! a tile). A rendering style must accompany the texture style or viewers
 //! show a bare untextured quad.
 //!
-//! The STEP text is written here directly; `tests/test_rust_cli_ifc.py` reads
+//! The STEP text is written here directly; `tests/test_rust_cli_ifc.py` (tag `last-python`) reads
 //! it back with ifcopenshell, compares the content and runs its validator.
 
 use crate::cadimage::compute_image_tiles;

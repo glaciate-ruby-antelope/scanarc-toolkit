@@ -5,7 +5,7 @@
 //! shipped as `resources/dxf_template_r2010.dxf` (tools/gen_dxf_template.py);
 //! this fills in layers, entities, image definitions + their reactors and
 //! the handle seed exactly the way ezdxf does. Proven by
-//! `tests/test_rust_cli_dxf.py` (ezdxf reads both, compares every entity,
+//! `tests/test_rust_cli_dxf.py` (tag `last-python`) (ezdxf reads both, compares every entity,
 //! and audits the Rust file).
 
 use crate::project::{origin_text_lines, z0_altitude_text, Project};

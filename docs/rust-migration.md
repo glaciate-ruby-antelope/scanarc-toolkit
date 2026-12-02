@@ -77,8 +77,8 @@ Deliberate differences from the Python GUI:
   value; Rust `as` saturates. The Rust code imitates numpy.
 - Facade `w_min` is `-10000.0` (finite), not `-inf`.
 - BLAS uses FMA in a fixed order, and 1-row chunks take another path (dgemv).
-  Exact-pixel tests skip on a CPU whose numpy/BLAS rounds differently
-  (`tests/_blas_guard.py`); posed/spherical E57 is tested to ≤ 1 ulp plus
+  Exact-pixel tests skipped on a CPU whose numpy/BLAS rounded differently
+  (`tests/_blas_guard.py`, tag `last-python`); posed/spherical E57 was tested to ≤ 1 ulp plus
   identical renders. The Flatpak test gate must never fail because of the CPU.
 - Rust `hypot` differs from Python's in ~0.4% of cases (`py_hypot`). serde_json
   needs `float_roundtrip`. Float printing must match Python's half-even `repr`.

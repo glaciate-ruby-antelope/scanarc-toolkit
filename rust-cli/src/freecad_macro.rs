@@ -1,7 +1,7 @@
 //! Port of `cloud2section/freecad_macro.py`'s `render_macro`: the .FCMacro
 //! text for a computed layout (`layout::compute_layout` JSON) + optional
 //! project. Byte-identical target: the golden files in tests/data and
-//! `tests/test_rust_cli_macro.py`, which renders the same inputs both ways.
+//! `tests/test_rust_cli_macro.py` (tag `last-python`), which renders the same inputs both ways.
 //!
 //! The fixed preamble/epilogue (helper code that runs inside FreeCAD) is the
 //! SAME resource file the Python app reads, so it cannot drift.

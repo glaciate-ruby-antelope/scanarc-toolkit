@@ -1,8 +1,6 @@
-# Python (the old app; tools/ scripts still run with python3)
+# Python caches of the tools/ scripts (python3, standard library only)
 __pycache__/
 *.pyc
-*.egg-info/
-.venv/
 
 # Flatpak build artifacts
 /*.flatpak

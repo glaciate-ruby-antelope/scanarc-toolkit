@@ -3,7 +3,7 @@
 //! Output contract, same as Python: `xyz` float64 (N, 3) row-major, `rgb`
 //! uint8 (N, 3) or None when the file has no colour / it is all near-zero
 //! (`max < 5`: a scanner without a camera). Proven bit-identical by
-//! `tests/test_rust_cli_clouds.py` via `c2s dump-cloud` hashes.
+//! `tests/test_rust_cli_clouds.py` (tag `last-python`) via `c2s dump-cloud` hashes.
 
 use std::path::Path;
 
