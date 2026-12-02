@@ -149,14 +149,47 @@ pub struct FileReq {
 
 pub type FileDialog = Box<dyn Fn(FileReq) -> Receiver<Option<Vec<PathBuf>>>>;
 
+/// The main window, as the file chooser's parent: the desktop then keeps the
+/// chooser above it (on Wayland through xdg-foreign) instead of letting it
+/// fall behind.
+#[derive(Clone, Copy)]
+pub struct ParentWindow {
+    window: raw_window_handle::RawWindowHandle,
+    display: raw_window_handle::RawDisplayHandle,
+}
+
+impl ParentWindow {
+    pub fn of(w: &(impl raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle)) -> Option<Self> {
+        Some(ParentWindow { window: w.window_handle().ok()?.as_raw(), display: w.display_handle().ok()?.as_raw() })
+    }
+}
+
+impl raw_window_handle::HasWindowHandle for ParentWindow {
+    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        // SAFETY: the main window lives as long as the app, and so does this
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(self.window) })
+    }
+}
+
+impl raw_window_handle::HasDisplayHandle for ParentWindow {
+    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        // SAFETY: as above
+        Ok(unsafe { raw_window_handle::DisplayHandle::borrow_raw(self.display) })
+    }
+}
+
 /// The desktop's own file chooser, on a thread.
-pub fn system_file_dialog(ctx: &egui::Context) -> FileDialog {
+pub fn system_file_dialog(ctx: &egui::Context, parent: Option<ParentWindow>) -> FileDialog {
     let ctx = ctx.clone();
     Box::new(move |r: FileReq| {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
+        // built here, on the window's thread; the handles never leave it
+        let mut d = rfd::FileDialog::new().set_title(&r.title).set_directory(&r.dir);
+        if let Some(p) = &parent {
+            d = d.set_parent(p);
+        }
         std::thread::spawn(move || {
-            let mut d = rfd::FileDialog::new().set_title(&r.title).set_directory(&r.dir);
             d = match r.kind {
                 Pick::Clouds => d.add_filter("Point clouds", &["laz", "las", "e57", "LAZ", "LAS", "E57"]),
                 Pick::Panoramas => d.add_filter("Panoramas (.e57 or 360 jpg)", &["e57", "E57", "jpg", "JPG", "jpeg", "JPEG"]),
@@ -277,8 +310,11 @@ pub struct App {
     pub log: Log,
     /// Process was asked while the preview or panoramas worked: starts after them
     pub pending_generate: Option<Vec<String>>,
-    /// recently finished background work, newest first (Activity panel)
+    /// finished background work since the last quiet moment, newest first
+    /// (status bar, Activity panel summary)
     pub finished: VecDeque<crate::activity::Done>,
+    /// nothing running or queued since then (None: busy)
+    idle_since: Option<Instant>,
     /// a failure the user has not seen in the Activity panel yet
     pub unseen_failure: bool,
     pub show_activity: bool,
@@ -331,8 +367,8 @@ impl App {
             ctx: ctx.clone(), s: Session::new(st.clone(), None), unsaved: false, undo: vec![], redo: vec![], committed: st, commit_at: None,
             sel: vec![], cloud_sel: BTreeSet::new(), tab: View::Side, top: Canvas::new(View::Top), side: Canvas::new(View::Side),
             counts: Counts::default(), loader: None, job: None, queue_at: None, shadow: None, run_launch_dirty: BTreeSet::new(),
-            pending_export: None, tiling_declined: HashSet::new(), log: Log::default(), pending_generate: None, finished: VecDeque::new(), unseen_failure: false, show_activity: false, paused: false, load_since: Instant::now(), import_since: Instant::now(), status: None, dialogs: VecDeque::new(), file_rx: None,
-            file_dialog: system_file_dialog(ctx), cli: Cli::this_program(), cfg, system_theme, show_log: false, show_info: false,
+            pending_export: None, tiling_declined: HashSet::new(), log: Log::default(), pending_generate: None, finished: VecDeque::new(), idle_since: Some(Instant::now()), unseen_failure: false, show_activity: false, paused: false, load_since: Instant::now(), import_since: Instant::now(), status: None, dialogs: VecDeque::new(), file_rx: None,
+            file_dialog: system_file_dialog(ctx, None), cli: Cli::this_program(), cfg, system_theme, show_log: false, show_info: false,
             show_about: false, show_licences: false, settings: None, align_start: 0.0, scan_centre: None, font_applied: None, frame_theme: None, renaming: None, dup_warned: None, tree_drag: None, filter: String::new(),
             bad_zero: false, quitting: false, extras: None, title: String::new(),
             pano_tab: false, pano: Default::default(), web: None,
@@ -345,9 +381,6 @@ impl App {
         self.status = Some((text.into(), Instant::now() + Duration::from_secs(secs)));
     }
 
-    /// A piece of background work ended ("Export DXF done"): shown on the
-    /// right of the status bar until the next task, and in the Activity
-    /// panel's "Finished" list. A failure stays flagged until seen.
     /// Pause or resume everything that runs (renders, panorama conversion,
     /// web export, preview); while paused nothing new starts.
     pub fn set_paused(&mut self, on: bool) {
@@ -379,23 +412,40 @@ impl App {
         }
         if self.pano.importing() {
             self.pano.cancel_import();
-            self.finish_note("Panoramas cancelled", true, None);
+            self.finish_note("Panoramas cancelled", true);
         }
         if self.web.as_ref().is_some_and(|w| w.proc.is_some()) {
             self.web = None; // dropping the process stops it
-            self.finish_note("Web export cancelled", true, None);
+            self.finish_note("Web export cancelled", true);
         }
         self.pending_generate = None;
         self.pending_export = None;
     }
 
-    pub fn finish_note(&mut self, text: impl Into<String>, ok: bool, took: Option<Duration>) {
-        let text = text.into();
+    /// A piece of background work ended ("Rendering done"): shown on the
+    /// right of the status bar until the next task, and in the Activity
+    /// panel's summary once all work is done. A failure stays flagged until seen.
+    pub fn finish_note(&mut self, text: impl Into<String>, ok: bool) {
+        self.finish_at(text, ok, None);
+    }
+
+    /// The same, for a file written: `place` says where (relative to the
+    /// project's .toml), shown in the Activity panel.
+    pub fn finish_at(&mut self, text: impl Into<String>, ok: bool, place: Option<String>) {
         if !ok {
             self.unseen_failure = true;
         }
-        self.finished.push_front(crate::activity::Done { text, ok, took: took.unwrap_or_default(), at: Instant::now() });
-        self.finished.truncate(8);
+        let text = text.into();
+        // the same export twice: once, the latest
+        self.finished.retain(|d| d.text != text || d.place.is_none());
+        self.finished.push_front(crate::activity::Done { text, ok, place });
+        self.finished.truncate(12);
+    }
+
+    /// `p` relative to the project's folder (where the .toml is), for messages.
+    pub fn near_toml(&self, p: &Path) -> String {
+        let base = self.s.toml_path.as_deref().and_then(Path::parent);
+        base.and_then(|b| p.strip_prefix(b).ok()).unwrap_or(p).display().to_string()
     }
 
     pub fn warn(&mut self, title: &str, text: impl Into<String>) {
@@ -945,7 +995,7 @@ impl App {
             Act::CancelLoad => {
                 self.loader = None;
                 self.top.rotation = 0.0;
-                self.finish_note("Preview cancelled", true, None);
+                self.finish_note("Preview cancelled", true);
                 self.kick_queue();
             }
         }
@@ -1426,7 +1476,7 @@ impl App {
                 Msg::Progress(f) => l.progress = f,
                 Msg::Ready(p) => {
                     self.loader = None;
-                    self.finish_note("Preview done", true, Some(self.load_since.elapsed()));
+                    self.finish_note("Preview done", true);
                     self.save_preview(&p);
                     let p = *p;
                     self.top.set_image(p.top, p.top_bounds);
@@ -1436,7 +1486,7 @@ impl App {
                 Msg::Error(e) => {
                     self.loader = None;
                     self.top.rotation = 0.0;
-                    self.finish_note("Preview failed", false, Some(self.load_since.elapsed()));
+                    self.finish_note("Preview failed", false);
                     self.warn("Cloud load error", e);
                     self.kick_queue();
                 }
@@ -1628,7 +1678,7 @@ impl App {
                 self.cancel_background();
                 self.pending_export = None;
                 self.queue_at = None; // stopped on purpose: wait for the next edit
-                self.finish_note("Rendering cancelled", true, None);
+                self.finish_note("Rendering cancelled", true);
                 return;
             }
             JobKind::Generate(_) => "generate",
@@ -1640,7 +1690,7 @@ impl App {
         self.pending_export = None;
         self.log.end(key, "Cancelled");
         let what = if key == "export" { "Export cancelled" } else { "Rendering cancelled" };
-        self.finish_note(what, true, None);
+        self.finish_note(what, true);
     }
 
     fn poll_job(&mut self) {
@@ -1671,19 +1721,18 @@ impl App {
         let Some(mut j) = self.job.take() else { return };
         self.log.text += &j.proc.output();
         self.s.rendering = false;
-        let took = Some(j.since.elapsed());
         // one wording for every render, however it was started
         if j.run.is_some() {
             if code == 0 {
-                self.finish_note("Rendering done", true, took);
+                self.finish_note("Rendering done", true);
             } else {
-                self.finish_note("Rendering failed", false, took);
+                self.finish_note("Rendering failed", false);
             }
         }
         match j.kind {
             JobKind::Background => self.background_done(code),
             JobKind::Generate(only) => self.generate_done(code, &only),
-            JobKind::Export(k) => self.export_done(code, k, took),
+            JobKind::Export(k) => self.export_done(code, k),
         }
     }
 
@@ -1834,13 +1883,14 @@ impl App {
         self.spawn(JobKind::Export(k), args, None);
     }
 
-    fn export_done(&mut self, code: i32, k: Export, took: Option<Duration>) {
+    fn export_done(&mut self, code: i32, k: Export) {
         if code == 0 {
             self.log.end("export", "Export done");
-            self.finish_note(format!("Export {} done", k.label()), true, took);
+            let place = self.target(k).map(|t| self.near_toml(&t));
+            self.finish_at(format!("Exported {}", k.label()), true, place);
         } else {
             self.log.end("export", &format!("Failed: export exited {code}"));
-            self.finish_note(format!("Export {} failed", k.label()), false, took);
+            self.finish_note(format!("Export {} failed, see Log (Ctrl+L)", k.label()), false);
         }
         self.kick_queue();
     }
@@ -1907,6 +1957,18 @@ impl App {
 
     pub fn tick(&mut self) {
         let now = Instant::now();
+        // new work after a quiet moment starts a new summary (a render that
+        // follows an export at once keeps the export in it)
+        match (self.activity_busy(), self.idle_since) {
+            (true, Some(t)) => {
+                if now.duration_since(t) > Duration::from_secs(2) {
+                    self.finished.clear();
+                }
+                self.idle_since = None;
+            }
+            (false, None) => self.idle_since = Some(now),
+            _ => {}
+        }
         if let Some((rx, _, _)) = &self.file_rx {
             match rx.try_recv() {
                 Ok(got) => {

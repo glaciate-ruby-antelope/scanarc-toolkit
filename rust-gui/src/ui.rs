@@ -112,6 +112,26 @@ impl eframe::App for App {
     }
 }
 
+/// Ctrl+1/2/3 (the tabs), by the key's place on the keyboard: on a French
+/// keyboard the top row types & é " without Shift, so the typed key is no digit.
+fn tab_key(ctx: &egui::Context) -> Option<u8> {
+    ctx.input_mut(|i| {
+        let at = i.events.iter().position(|e| match e {
+            egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } if modifiers.command_only() => {
+                [Some(*key), *physical_key].iter().flatten().any(|k| matches!(k, K::Num1 | K::Num2 | K::Num3))
+            }
+            _ => false,
+        })?;
+        let egui::Event::Key { key, physical_key, .. } = i.events.remove(at) else { return None };
+        [physical_key, Some(key)].into_iter().flatten().find_map(|k| match k {
+            K::Num1 => Some(1),
+            K::Num2 => Some(2),
+            K::Num3 => Some(3),
+            _ => None,
+        })
+    })
+}
+
 fn dropped_path(f: &egui::DroppedFileHandle) -> Option<std::path::PathBuf> {
     let p = f.path();
     (!p.as_os_str().is_empty()).then(|| p.to_path_buf())
@@ -295,6 +315,12 @@ impl App {
         }
         if hit(CTRL, K::I) {
             self.open_settings();
+        }
+        match tab_key(ctx) {
+            Some(1) => self.show_tab(View::Top),
+            Some(2) => self.show_tab(View::Side),
+            Some(3) => self.show_pano_tab(),
+            _ => {}
         }
         // inside a text field these keys belong to the text
         if !ctx.text_edit_focused() {
@@ -954,13 +980,13 @@ impl App {
         let bar = Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(10, 8));
         Panel::top("tabs").frame(bar).show_separator_line(false).show(ui, |ui| {
             ui.horizontal(|ui| {
-                for (v, label) in [(View::Top, "Plan"), (View::Side, "Elevation")] {
+                for (v, label, key) in [(View::Top, "Plan", "Ctrl+1"), (View::Side, "Elevation", "Ctrl+2")] {
                     let on = self.tab == v && !self.pano_tab;
-                    if ui.add(Button::selectable(on, label).min_size(egui::vec2(130.0, ROW))).clicked() {
+                    if ui.add(Button::selectable(on, label).min_size(egui::vec2(130.0, ROW))).on_hover_text(key).clicked() {
                         self.show_tab(v);
                     }
                 }
-                if ui.add(Button::selectable(self.pano_tab, "Panorama").min_size(egui::vec2(130.0, ROW))).clicked() {
+                if ui.add(Button::selectable(self.pano_tab, "Panorama").min_size(egui::vec2(130.0, ROW))).on_hover_text("Ctrl+3").clicked() {
                     self.show_pano_tab();
                 }
                 if self.pano_tab {
@@ -1191,7 +1217,9 @@ impl App {
         }
         let Some(d) = self.dialogs.front() else { return };
         let mut chosen = None;
-        let r = Modal::new(Id::unique("question")).show(ctx, |ui| {
+        // only a button closes it: a click beside it or a key does not (a
+        // stray click once answered "No" to a question during a render)
+        Modal::new(Id::unique("question")).show(ctx, |ui| {
             // one width for every message box: long words (paths) wrap
             // inside it instead of stretching it
             ui.set_width(460.0);
@@ -1208,10 +1236,6 @@ impl App {
                 }
             });
         });
-        let last = d.buttons.len().saturating_sub(1);
-        if chosen.is_none() && r.should_close() {
-            chosen = Some(last);
-        }
         if let Some(i) = chosen {
             self.answer(i);
         }

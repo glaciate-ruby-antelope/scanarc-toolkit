@@ -30,14 +30,24 @@ below has to survive the port. "Why" lines come from real bugs.
 - Colours (docs/ui-review.md): selection and progress blue (`style::ACCENT`),
   measurements only in survey yellow (`style::SURVEY`, web `--survey`),
   stations as white discs with a blue ring, red only for failures.
+- Tabs: Ctrl+1 Plan, Ctrl+2 Elevation, Ctrl+3 Panorama, matched by the
+  physical key too (AZERTY's top row types & e " without Shift).
 - Background work (activity.rs, activity_ui.rs): ONE status-bar indicator at
-  the right: the task's name ("Preview", "Rendering 3 of 14", "Export DXF",
-  "Paused: ...", "2 tasks waiting") and a long thin bar, no percentage (the
-  bar says it). When idle it keeps the last result ("Export DXF done", red
-  "... failed") until the next task. Click (or Process > Show Activity):
-  the Activity panel with Now (bar, Cancel, a render's elements), Waiting,
-  Finished (duration), and Pause/Resume. Same words however the work
-  started. Pattern: JetBrains background tasks / GNOME HIG.
+  the right: the task's name ("Preview", "Rendering Nordfassade", "Export
+  DXF", "Paused: ...", "3 queued") and a long thin bar, no percentage (the
+  bar says it). No "n of m" counter (user found it confusing beside the
+  queue). When idle it keeps the last result ("Exported DXF", red "...
+  failed") until the next task. Click (or Process > Show Activity): the
+  Activity panel with only Rendering (the element(s) now, bar, Cancel,
+  Pause) and Queued (plain list: elements, then exports). No history or
+  durations. When all is done: "All done.", failures in red, and each
+  export with its path relative to the .toml. That summary is cleared when
+  work starts after 2 s of quiet. Same words however the work started.
+- Modals (questions, web export code) close ONLY through their buttons:
+  never `Modal::should_close()` (backdrop click, Escape). A stray click once
+  answered "No" to "Images too big for CAD" during a render.
+- File choosers get the main window as parent (`ParentWindow`, rfd
+  `set_parent`, built on the window thread) so the desktop keeps them on top.
 - Process menu, one verb per kind: Render All Images Again, Render <name>
   Again, Rebuild Preview, Convert Panoramas Again; then Pause/Resume
   Background Work (SIGSTOP/SIGCONT of the subprocess group; the preview

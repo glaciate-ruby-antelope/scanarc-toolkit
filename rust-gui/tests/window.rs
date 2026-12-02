@@ -363,6 +363,12 @@ fn exports_one_after_another() {
         assert!(dir.path().join(f).exists() && h.state().dialogs.is_empty());
     }
     assert_eq!(runs(h.state()), n, "nothing changed, so nothing may render again\n{}", h.state().log.text);
+    // all done: the Activity panel says what was exported and where
+    let placed: Vec<String> = h.state().finished.iter().filter_map(|d| d.place.clone()).collect();
+    assert!(["House.ifc", "House.dxf", "House.FCMacro"].iter().all(|f| placed.iter().any(|p| p == f)), "{placed:?}");
+    h.state_mut().show_activity = true;
+    shot(&mut h, "12a_activity_done");
+    h.state_mut().show_activity = false;
     let a = h.state();
     assert!(a.s.is_empty_element(&a.s.state.facades[1]) && a.log.text.contains("No scan points at Nowhere"));
     shot(&mut h, "12_no_points");
@@ -574,7 +580,7 @@ fn background_work_reads_the_same_everywhere() {
         assert!(h.state().dialogs.is_empty());
         assert!(h.state().pending_generate.is_some());
     }
-    // that render (or the background one) reads "Rendering n of m"
+    // that render (or the background one) reads "Rendering <element>"
     until(&mut h, 60, "a render", |a| a.job.as_ref().is_some_and(|j| j.run.is_some()));
     assert!(text(&h).starts_with("Rendering "), "{}", text(&h));
     let idle = |a: &App| a.loader.is_none() && a.job.is_none() && a.s.dirty.is_empty() && a.s.inflight.is_empty() && a.pending_generate.is_none();
@@ -584,7 +590,8 @@ fn background_work_reads_the_same_everywhere() {
     // a background render after an edit: the same words
     h.state_mut().edit(Kind::Plan, 0, |e| e.z_bottom = 5.5);
     until(&mut h, 60, "background render", |a| a.job.as_ref().is_some_and(|j| j.run.is_some()));
-    assert!(text(&h).starts_with("Rendering 1 of 1"), "{}", text(&h));
+    assert!(text(&h).starts_with("Rendering"), "{}", text(&h));
+    assert!(!text(&h).contains(" of "), "no counter: {}", text(&h));
     // Pause freezes it where it is; Resume lets it finish
     h.state_mut().act(Act::TogglePause);
     assert!(text(&h).starts_with("Paused: Rendering"), "{}", text(&h));
@@ -747,4 +754,42 @@ fn closing_during_a_render_only_asks_about_unsaved_edits() {
     h.get_by_label("Discard").click();
     h.run_steps(3);
     assert!(h.state().s.toml_path.is_none() && h.state().job.is_none());
+}
+
+/// When all is done the Activity panel only says what came out; a click
+/// beside a question never answers it; Ctrl+1/2/3 switch tabs.
+#[test]
+fn activity_summary_questions_and_tab_keys() {
+    let mut h = harness();
+    h.state_mut().finish_note("Rendering done", true);
+    h.state_mut().finish_at("Exported FreeCAD macro", true, Some("PLO Cloud Viewer/CAD/PLO.FCMacro".into()));
+    h.state_mut().finish_at("Exported the website", true, Some("PLO Cloud Viewer/Web/2026-12-02_PLO".into()));
+    h.state_mut().show_activity = true;
+    h.run_steps(3);
+    assert_eq!(h.state().activity_text().map(|t| t.0).as_deref(), Some("Exported the website"));
+    h.get_by_label("All done.");
+    h.get_by_label("PLO Cloud Viewer/CAD/PLO.FCMacro");
+    shot(&mut h, "14_activity_done");
+    h.state_mut().show_activity = false;
+    // a click beside the question leaves it open
+    h.state_mut().ask("Question", "Keep this?", vec![("Yes", None), ("No", None)]);
+    h.run_steps(2);
+    h.hover_at(egui::pos2(20.0, 400.0));
+    h.event(egui::Event::PointerButton { pos: egui::pos2(20.0, 400.0), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.event(egui::Event::PointerButton { pos: egui::pos2(20.0, 400.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().dialogs.len(), 1, "only a button closes it");
+    h.get_by_label("No").click();
+    h.run_steps(2);
+    assert!(h.state().dialogs.is_empty());
+    // Ctrl+1/2/3
+    for (k, pano, top) in [(egui::Key::Num3, true, None), (egui::Key::Num1, false, Some(true)), (egui::Key::Num2, false, Some(false))] {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, k);
+        h.run_steps(2);
+        assert_eq!(h.state().pano_tab, pano, "{k:?}");
+        if let Some(t) = top {
+            assert_eq!(h.state().tab == View::Top, t, "{k:?}");
+        }
+    }
 }

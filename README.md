@@ -89,11 +89,15 @@ More details: [docs/reference.md](docs/reference.md).
 - **Plan** shows the scan from above (scan positions as small white
   circles: click one to see its photo), **Elevation** from the side, and
   **Panorama** the 360 photos. On the Panorama tab, the left panel holds the
-  photo tools and the Parameters panel folds away.
+  photo tools and the Parameters panel folds away. **Ctrl+1**, **Ctrl+2**
+  and **Ctrl+3** switch between the three tabs.
 - **Background work** (preview, photo conversion, renders, exports) shows at
   the bottom right: the task's name and a thin progress bar. When it ends,
-  the same place says "Rendering done" or "Export DXF done". Click it to see
-  what runs, what waits and what has finished.
+  the same place says "Rendering done" or "Exported FreeCAD macro". Click it
+  to see the element rendering now and the list of what is queued. When
+  everything is done, it lists what was exported and where.
+- Questions and messages close only with their buttons, never by a click
+  beside them. File choosers stay above the main window.
 - Work always runs in this order: the preview first, then the 360 photos,
   then the images. **Process > Pause Background Work** freezes everything
   where it is; **Cancel Running Task** stops it.

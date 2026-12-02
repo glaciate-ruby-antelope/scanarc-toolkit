@@ -1,14 +1,12 @@
 //! Background work told one way: what runs now, what waits, what just
-//! finished. The status bar shows one indicator (`App::activity_line`);
-//! clicking it opens the Activity panel (`ui.rs`). Every kind of work
+//! finished. The status bar shows one indicator (`App::activity_indicator`);
+//! clicking it opens the Activity panel (`activity_ui.rs`). Every kind of work
 //! (preview, panoramas, renders, exports) reports here with the same words,
 //! whatever started it (a new project, an edit, an export, Process).
 //!
 //! Order (`may_start`): the preview first, then the panoramas, then renders.
 //! Only one heavy task at a time: a preview, a panorama import and a render
 //! of a big cloud together ran out of memory.
-
-use std::time::{Duration, Instant};
 
 /// The heavy kinds of work, in priority order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -38,12 +36,13 @@ pub fn may_start(task: Heavy, preview: Work, panoramas: Work, render: Work) -> b
     !all.iter().any(|(t, w)| *t < task && *w == Work::Waiting)
 }
 
-/// One finished piece of work, for the panel's "Finished" list.
+/// One finished piece of work: the status bar's last result and the
+/// Activity panel's summary once everything is done.
 pub struct Done {
     pub text: String,
     pub ok: bool,
-    pub took: Duration,
-    pub at: Instant,
+    /// the file or folder written, relative to the project's .toml
+    pub place: Option<String>,
 }
 
 /// What a render run is doing, element by element.
@@ -64,6 +63,11 @@ impl RenderRun {
     /// Elements started but not finished (a streaming group runs several).
     pub fn running(&self) -> Vec<&String> {
         self.started.iter().filter(|n| !self.finished.contains(n) && !self.failed.contains(n)).collect()
+    }
+
+    /// Elements not started yet, in order.
+    pub fn queued(&self) -> Vec<&String> {
+        self.names.iter().filter(|n| !self.started.contains(n) && !self.finished.contains(n) && !self.failed.contains(n)).collect()
     }
 
     pub fn state(&self, name: &str) -> &'static str {
@@ -90,11 +94,6 @@ impl RenderRun {
         let running = self.running().len() as f32;
         ((self.n_done() as f32 + running * pass.unwrap_or(0.0)) / total).clamp(0.0, 1.0)
     }
-}
-
-/// "3s", "4m 05s", "1h 02m".
-pub fn took(d: Duration) -> String {
-    crate::app::fmt_elapsed(d)
 }
 
 #[cfg(test)]

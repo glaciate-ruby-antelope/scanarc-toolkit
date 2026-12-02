@@ -33,6 +33,8 @@ fn main() -> ExitCode {
         let theme = SystemTheme::watch(move || ctx.request_repaint());
         let mut app = App::new(&cc.egui_ctx, cfg, theme);
         app.extras = c2s_gui::wayland::Extras::start(cc);
+        // file choosers stay above the main window
+        app.file_dialog = c2s_gui::app::system_file_dialog(&cc.egui_ctx, c2s_gui::app::ParentWindow::of(cc));
         if let Some(p) = project {
             app.load_project(&p);
         }

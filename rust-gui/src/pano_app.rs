@@ -60,8 +60,7 @@ impl App {
         let evs = self.pano.poll(gl, &ctx, origin, north);
         if was_importing && !self.pano.importing() {
             let ok = self.pano.error.is_none();
-            let took = Some(self.import_since.elapsed());
-            self.finish_note(if ok { "Panoramas done" } else { "Panoramas failed" }, ok, took);
+            self.finish_note(if ok { "Panoramas done" } else { "Panoramas failed" }, ok);
         }
         self.pano_events(evs);
         self.check_pano_frame();
@@ -253,7 +252,8 @@ impl App {
         }
         let mut go = false;
         let mut cancel = false;
-        let r = Modal::new(egui::Id::unique("web-export")).show(ctx, |ui| {
+        // only its buttons (or Enter) close it, never a click beside it
+        Modal::new(egui::Id::unique("web-export")).show(ctx, |ui| {
             ui.set_max_width(520.0);
             ui.heading("Export to web");
             ui.add_space(6.0);
@@ -276,9 +276,6 @@ impl App {
                 }
             });
         });
-        if r.should_close() {
-            cancel = true;
-        }
         if cancel {
             self.web = None;
         } else if go {
@@ -331,12 +328,16 @@ impl App {
         std::thread::sleep(std::time::Duration::from_millis(50));
         w.text += &p.output();
         let text = std::mem::take(&mut w.text);
-        let took = Some(w.since.elapsed());
         self.web = None;
         self.log.text += &text;
-        self.finish_note(if code == 0 { "Web export done" } else { "Web export failed, see Log" }, code == 0, took);
         // keep the result, not the progress lines
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim_end().ends_with('%')).map(|l| l.trim_start_matches("  [WARNING] ")).collect();
+        if code == 0 {
+            let site = lines.iter().find_map(|l| l.strip_prefix("Done:")).map(|d| self.near_toml(std::path::Path::new(d.trim())));
+            self.finish_at("Exported the website", true, site);
+        } else {
+            self.finish_note("Web export failed, see Log (Ctrl+L)", false);
+        }
         if code == 0 {
             // a short summary of fixed shape: names, not long absolute paths
             // (they made the box very wide and wrapped at odd places)

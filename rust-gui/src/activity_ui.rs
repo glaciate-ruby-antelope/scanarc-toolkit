@@ -1,11 +1,11 @@
 //! The status bar's one activity indicator and the Activity panel it opens
-//! (see `activity`). Same words whatever started the work.
+//! (see `activity`). Same words whatever started the work. The panel has
+//! two parts only: what renders now, and a plain list of what is queued.
+//! When everything is done it says what came out (renders, exports).
 
-use crate::activity::{took, RenderRun};
 use crate::app::{Act, App, JobKind};
-use crate::style::{ACCENT, RED, ROW};
-use eframe::egui::{self, Align, Align2, Button, Layout, ProgressBar, RichText, ScrollArea, Ui, Window};
-use std::time::Instant;
+use crate::style::{RED, ROW};
+use eframe::egui::{self, Align, Align2, Button, Layout, ProgressBar, RichText, Ui, Window};
 
 enum Stop {
     Preview,
@@ -21,7 +21,6 @@ struct Now {
     /// None: no measure yet (a spinner)
     progress: Option<f32>,
     stop: Option<Stop>,
-    run: Option<RenderRun>,
 }
 
 /// A long, thin bar (the bar alone tells how far: no percentage).
@@ -29,88 +28,90 @@ fn bar(ui: &mut Ui, f: f32, width: f32) {
     ui.add(ProgressBar::new(f).desired_width(width).desired_height(6.0).corner_radius(3.0));
 }
 
-fn ago(at: Instant) -> String {
-    let s = at.elapsed().as_secs();
-    match s {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", s / 60),
-        _ => format!("{} h ago", s / 3600),
-    }
-}
-
 impl App {
     fn activity_now(&self) -> Vec<Now> {
         let mut v = vec![];
         if let Some(l) = &self.loader {
-            v.push(Now { title: "Preview".into(), detail: l.label.clone(), progress: Some(l.progress), stop: Some(Stop::Preview), run: None });
+            v.push(Now { title: "Preview".into(), detail: l.label.clone(), progress: Some(l.progress), stop: Some(Stop::Preview) });
         }
         if let Some((step, f)) = self.pano.import_progress() {
-            v.push(Now { title: "Panoramas".into(), detail: format!("Converting the .e57 photos: {step}"), progress: Some(f), stop: Some(Stop::Panoramas), run: None });
+            v.push(Now { title: "Panoramas".into(), detail: format!("Converting the .e57 photos: {step}"), progress: Some(f), stop: Some(Stop::Panoramas) });
         }
         if let Some(j) = &self.job {
             match (&j.kind, &j.run) {
-                (JobKind::Export(k), _) => v.push(Now { title: format!("Export {}", k.label()), detail: String::new(), progress: None, stop: Some(Stop::Job), run: None }),
+                (JobKind::Export(k), _) => v.push(Now { title: format!("Export {}", k.label()), detail: String::new(), progress: None, stop: Some(Stop::Job) }),
                 (_, Some(run)) => {
+                    // only the element(s) rendering now: a streaming pass
+                    // renders several at once
                     let running = run.running();
+                    let title = match running.len() {
+                        0 => "Rendering".to_string(),
+                        1 => format!("Rendering {}", running[0]),
+                        n => format!("Rendering {n} elements"),
+                    };
                     let detail = match running.len() {
                         0 => "Reading the point cloud".to_string(),
-                        1 => running[0].clone(),
-                        n => format!("{n} elements in one pass"),
+                        1 => String::new(),
+                        _ => running.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "),
                     };
-                    let n = run.names.len();
-                    let at = (run.n_done() + 1).min(n);
-                    v.push(Now {
-                        title: format!("Rendering {at} of {n}"),
-                        detail,
-                        progress: Some(run.fraction(j.progress)),
-                        stop: Some(Stop::Job),
-                        run: Some(run.clone()),
-                    });
+                    v.push(Now { title, detail, progress: Some(run.fraction(j.progress)), stop: Some(Stop::Job) });
                 }
                 _ => {}
             }
         }
         if let Some(w) = self.web.as_ref().filter(|w| w.proc.is_some()) {
             let (step, f) = w.progress.clone().map_or((String::new(), None), |(s, f)| (s, Some(f)));
-            v.push(Now { title: "Web export".into(), detail: step, progress: f, stop: Some(Stop::Web), run: None });
+            v.push(Now { title: "Web export".into(), detail: step, progress: f, stop: Some(Stop::Web) });
         }
         v
     }
 
-    fn activity_waiting(&self) -> Vec<String> {
-        let mut v = vec![];
+    /// What waits, one plain line each: elements by name, then exports.
+    fn activity_queued(&self) -> Vec<String> {
+        let mut v: Vec<String> = vec![];
+        let add = |v: &mut Vec<String>, s: &str| {
+            if !v.iter().any(|x| x == s) {
+                v.push(s.to_string());
+            }
+        };
         if self.pano.waiting_import() {
-            v.push("Panoramas: convert the .e57 photos (after the preview)".to_string());
+            add(&mut v, "Panoramas (convert the .e57 photos)");
         }
-        if self.pano.import_held() {
-            v.push("Panoramas: cancelled (Process > Convert Panoramas Again)".to_string());
+        if let Some(run) = self.job.as_ref().and_then(|j| j.run.as_ref()) {
+            for n in run.queued() {
+                add(&mut v, n);
+            }
         }
-        if let Some(only) = &self.pending_generate {
-            let what = if only.is_empty() { "all elements".to_string() } else { only.join(", ") };
-            v.push(format!("Rendering {what} (after the preview and panoramas)"));
+        match &self.pending_generate {
+            Some(only) if only.is_empty() => add(&mut v, "All elements"),
+            Some(only) => only.iter().for_each(|n| add(&mut v, n)),
+            None => {}
         }
-        let queued: Vec<&String> = self.s.dirty.iter().filter(|n| !self.s.inflight.contains(*n)).collect();
-        if !queued.is_empty() && self.pending_generate.is_none() {
-            let names: Vec<&str> = queued.iter().map(|s| s.as_str()).collect();
-            v.push(format!("Rendering {} changed element{}: {}", names.len(), if names.len() == 1 { "" } else { "s" }, names.join(", ")));
+        for n in self.s.dirty.iter().filter(|n| !self.s.inflight.contains(*n)) {
+            add(&mut v, n);
         }
         if let Some(k) = self.pending_export {
-            v.push(format!("Export {} (after rendering)", k.label()));
+            add(&mut v, &format!("Export {}", k.label()));
         }
         v
+    }
+
+    /// Is anything running or queued?
+    pub fn activity_busy(&self) -> bool {
+        !self.activity_now().is_empty() || !self.activity_queued().is_empty()
     }
 
     /// The indicator's words: (text, progress: None = no bar, Some(None) =
     /// spinner, failed). None when there is nothing to tell.
     pub fn activity_text(&self) -> Option<(String, Option<Option<f32>>, bool)> {
         let now = self.activity_now();
-        let waiting = self.activity_waiting();
+        let queued = self.activity_queued();
         let paused = if self.paused { "Paused: " } else { "" };
         Some(if let Some(n) = now.first() {
             let more = if now.len() > 1 { format!(" (+{} more)", now.len() - 1) } else { String::new() };
             (format!("{paused}{}{more}", n.title), Some(n.progress), false)
-        } else if !waiting.is_empty() {
-            (format!("{paused}{} waiting", if waiting.len() == 1 { "1 task".to_string() } else { format!("{} tasks", waiting.len()) }), None, false)
+        } else if !queued.is_empty() {
+            (format!("{paused}{} queued", queued.len()), None, false)
         } else if let Some(d) = self.finished.front() {
             // the last task's result stays until the next one
             (d.text.clone(), None, !d.ok)
@@ -144,14 +145,15 @@ impl App {
         }
     }
 
-    /// The Activity panel: now, waiting, finished.
+    /// The Activity panel: what renders now and what is queued; when all
+    /// is done, what came out.
     pub fn activity_window(&mut self, ctx: &egui::Context) {
         if !self.show_activity {
             return;
         }
         self.unseen_failure = false;
         let now = self.activity_now();
-        let waiting = self.activity_waiting();
+        let queued = self.activity_queued();
         let mut open = true;
         let mut stop = None;
         let mut pause = false;
@@ -163,8 +165,12 @@ impl App {
             .default_width(420.0)
             .show(ctx, |ui| {
                 ui.set_width(420.0);
+                if now.is_empty() && queued.is_empty() {
+                    self.activity_summary(ui);
+                    return;
+                }
                 ui.horizontal(|ui| {
-                    ui.strong("Now");
+                    ui.strong("Rendering");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let t = if self.paused { "Resume" } else { "Pause" };
                         if ui.button(t).on_hover_text("Pause or resume all background work").clicked() {
@@ -173,12 +179,12 @@ impl App {
                     });
                 });
                 if now.is_empty() {
-                    ui.weak("Nothing is running.");
+                    ui.weak(if self.paused { "Paused." } else { "Starting..." });
                 }
                 for (i, n) in now.iter().enumerate() {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&n.title).strong());
+                        ui.label(&n.title);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if n.stop.is_some() && ui.add(Button::new("Cancel").min_size(egui::vec2(0.0, ROW - 6.0))).clicked() {
                                 stop = Some(i);
@@ -194,35 +200,18 @@ impl App {
                             ui.spinner();
                         }
                     }
-                    if let Some(run) = &n.run {
-                        elements(ui, run);
+                }
+                ui.add_space(8.0);
+                ui.separator();
+                ui.strong("Queued");
+                if queued.is_empty() {
+                    ui.weak("Nothing.");
+                }
+                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    for q in &queued {
+                        ui.label(q);
                     }
-                }
-                ui.add_space(8.0);
-                ui.separator();
-                ui.strong("Waiting");
-                if waiting.is_empty() {
-                    ui.weak("Nothing is waiting.");
-                }
-                for w in &waiting {
-                    ui.label(w);
-                }
-                ui.add_space(8.0);
-                ui.separator();
-                ui.strong("Finished");
-                if self.finished.is_empty() {
-                    ui.weak("Nothing yet.");
-                }
-                for d in &self.finished {
-                    ui.horizontal(|ui| {
-                        let t = RichText::new(&d.text);
-                        ui.label(if d.ok { t } else { t.color(RED) });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let when = if d.took.as_secs() > 0 { format!("{}, {}", took(d.took), ago(d.at)) } else { ago(d.at) };
-                            ui.weak(when);
-                        });
-                    });
-                }
+                });
             });
         if !open {
             self.show_activity = false;
@@ -239,29 +228,32 @@ impl App {
             None => {}
         }
     }
-}
 
-/// Every element of a render run and where it stands.
-fn elements(ui: &mut Ui, run: &RenderRun) {
-    egui::CollapsingHeader::new(format!("Elements ({} of {} done)", run.n_done(), run.names.len()))
-        .id_salt("activity-elements")
-        .default_open(run.names.len() <= 8)
-        .show(ui, |ui| {
-            ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                egui::Grid::new("activity-grid").num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
-                    for n in &run.names {
-                        ui.label(n);
-                        let s = run.state(n);
-                        let t = RichText::new(s);
-                        ui.label(match s {
-                            "now" => t.color(ACCENT).strong(),
-                            "failed" => t.color(RED),
-                            "done" => t,
-                            _ => t.weak(),
-                        });
-                        ui.end_row();
-                    }
-                });
-            });
-        });
+    /// All done: one short message, what was exported (and where), and
+    /// anything that failed.
+    fn activity_summary(&self, ui: &mut Ui) {
+        let exported: Vec<&crate::activity::Done> = self.finished.iter().rev().filter(|d| d.ok && d.place.is_some()).collect();
+        let failed: Vec<&crate::activity::Done> = self.finished.iter().rev().filter(|d| !d.ok).collect();
+        ui.strong(if failed.is_empty() { "All done." } else { "Done, with errors." });
+        for d in &failed {
+            ui.label(RichText::new(&d.text).color(RED));
+        }
+        if exported.is_empty() {
+            if failed.is_empty() {
+                ui.weak("Nothing was exported.");
+            }
+        } else {
+            ui.add_space(4.0);
+            for d in &exported {
+                ui.label(&d.text);
+                if let Some(p) = &d.place {
+                    ui.add(egui::Label::new(RichText::new(p).weak()).wrap());
+                }
+            }
+        }
+        if self.pano.import_held() {
+            ui.add_space(4.0);
+            ui.weak("Panoramas were cancelled: Process > Convert Panoramas Again.");
+        }
+    }
 }
