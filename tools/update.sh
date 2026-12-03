@@ -19,6 +19,8 @@ export PATH="$HOME/.cargo/bin:$PATH"
 command -v cargo >/dev/null 2>&1 || { echo "No Rust toolchain -- install rustup first."; exit 1; }
 
 CRATES=(rust rust-cli rust-gui)
+# Libraries kept at a version on purpose (reason in docs/known-issues.md)
+HOLD=("e57@0.11.14")
 LIC=resources/THIRD_PARTY_LICENSES.md
 LIC_RUST=resources/THIRD_PARTY_LICENSES_RUST.txt
 BACKUPS=(rust/Cargo.lock rust-cli/Cargo.lock rust-gui/Cargo.lock "$LIC" "$LIC_RUST")
@@ -41,7 +43,14 @@ trap restore ERR
 
 echo "== Resolving newest versions =="
 rustup update stable >/dev/null 2>&1 || echo "  (rustup update skipped)"
-for c in "${CRATES[@]}"; do cargo update -q --manifest-path "$c/Cargo.toml"; done
+for c in "${CRATES[@]}"; do
+    cargo update -q --manifest-path "$c/Cargo.toml"
+    for h in "${HOLD[@]}"; do
+        if grep -q "^name = \"${h%@*}\"" "$c/Cargo.lock"; then
+            cargo update -q --manifest-path "$c/Cargo.toml" -p "${h%@*}" --precise "${h#*@}"
+        fi
+    done
+done
 
 if diff -q rust/Cargo.lock rust/Cargo.lock.bak >/dev/null \
    && diff -q rust-cli/Cargo.lock rust-cli/Cargo.lock.bak >/dev/null \

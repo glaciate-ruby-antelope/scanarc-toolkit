@@ -581,7 +581,8 @@ fn background_work_reads_the_same_everywhere() {
         assert!(h.state().pending_generate.is_some());
     }
     // that render (or the background one) reads "Rendering <element>"
-    until(&mut h, 60, "a render", |a| a.job.as_ref().is_some_and(|j| j.run.is_some()));
+    // (plain "Rendering" while the cloud is read, then the element's name)
+    until(&mut h, 60, "a render", |a| a.job.as_ref().is_some_and(|j| j.run.as_ref().is_some_and(|r| !r.running().is_empty())));
     assert!(text(&h).starts_with("Rendering "), "{}", text(&h));
     let idle = |a: &App| a.loader.is_none() && a.job.is_none() && a.s.dirty.is_empty() && a.s.inflight.is_empty() && a.pending_generate.is_none();
     until(&mut h, 120, "idle", idle);
