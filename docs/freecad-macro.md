@@ -224,6 +224,8 @@ macro emits).
   never touches the just-deleted object. Geometry core (`trim_at`) is
   GUI-independent; exec the file with `_SCANARC_TRIM_NO_AUTORUN = True` in
   its globals under `FreeCADCmd` to test it headlessly.
+  Global placement is computed by walking `getParentGeoFeatureGroup()`,
+  not `getGlobalPlacement()` (deprecated in FreeCAD 26.3, removed in 27.2).
 - **`ScanArcSurfaceToSpace.FCMacro`** (renamed from
   `ScanArcMakeSpaceFromPolyline.FCMacro` in v0.62.0) — not tied to a
   cloud2section project (no `sections.json`/layout consumed): extrudes the

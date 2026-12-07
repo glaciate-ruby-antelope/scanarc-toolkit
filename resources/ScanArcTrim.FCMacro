@@ -51,12 +51,26 @@ class TrimError(Exception):
 # Geometry (GUI-independent)
 # --------------------------------------------------------------------------
 
+def _global_placement(obj):
+    """obj's placement in global coordinates: its own placement times every
+    App::Part-style parent's. Same result as the old
+    obj.getGlobalPlacement(), which FreeCAD 26.3 deprecated (warning on
+    every trim) and 27.2 removes; its replacement getGlobalPlacementOf
+    needs a selection path we don't have for cutter objects."""
+    pl = obj.Placement
+    parent = obj.getParentGeoFeatureGroup()
+    while parent is not None:
+        pl = parent.Placement.multiply(pl)
+        parent = parent.getParentGeoFeatureGroup()
+    return pl
+
+
 def _global_shape(obj):
     """obj's shape in global coordinates (includes parent Level/Part
     placements), plus the parent placement so results can be mapped back
     into obj's own local frame."""
     shape = obj.Shape.copy()
-    gpl = obj.getGlobalPlacement()
+    gpl = _global_placement(obj)
     shape.Placement = gpl
     parent_pl = gpl.multiply(obj.Placement.inverse())
     return shape, parent_pl
