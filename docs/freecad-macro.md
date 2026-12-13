@@ -226,6 +226,12 @@ macro emits).
   its globals under `FreeCADCmd` to test it headlessly.
   Global placement is computed by walking `getParentGeoFeatureGroup()`,
   not `getGlobalPlacement()` (deprecated in FreeCAD 26.3, removed in 27.2).
+- **`ScanArcToDraftLines.FCMacro`** -- replaces each selected shape by one
+  Draft line per straight edge, one Draft arc per circle edge; keeps style,
+  layer and Level; same refusals and recompute-only-new rule as Trim. Idea
+  from ChrisCrusoK's forum macro (thread 93252, after Tom's FCB Lounge
+  course); written anew because his post has no licence: keep the credit
+  in the header, never paste his code in.
 - **`ScanArcSurfaceToSpace.FCMacro`** (renamed from
   `ScanArcMakeSpaceFromPolyline.FCMacro` in v0.62.0) — not tied to a
   cloud2section project (no `sections.json`/layout consumed): extrudes the

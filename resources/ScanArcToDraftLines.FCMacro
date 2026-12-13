@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+# cloud2section -- turn selected shapes into separate Draft lines.
+#
+# Idea: "2D-Shape to Draft-lines" by ChrisCrusoK on the FreeCAD forum
+# (https://forum.freecad.org/t/2d-shape-to-draft-lines-ref-fcb-lounge-interm-tut-part3/93252),
+# after Tom's FreeCAD Draft intermediate course by FCB Lounge, part 3. This
+# file is a new implementation for the ScanArc tools, not a copy of his code.
+#
+# Part of Cloud Viewer (AGPL-3.0-or-later). Installed with the ScanArc button
+# bar (Cloud Viewer: File > Update FreeCAD Tools...), or run it from
+# Macro > Macros... > Execute.
+#
+# What it does: select one or more Draft rectangles, polygons, wires,
+# B-spline-free sketches or other 2D shapes, then run it. Each one is
+# replaced by one Draft line per straight edge (and one Draft arc per circular
+# edge), so single sides can be moved, trimmed or deleted. The new lines keep
+# the original's line colour and width, Draft layer and Level/group, and are
+# selected afterwards. One Undo step brings the original back.
+#
+# Left alone (a message says why): objects with curves other than lines and
+# circular arcs (B-splines, ellipses), objects another object is built from
+# (e.g. the base of an Arch wall, or the source of a clone), containers
+# (groups, Levels), and objects that already are a single line.
+
+import math
+
+import FreeCAD as App
+import Part
+
+_TOL = 1e-6            # mm: shorter edges are dropped
+_VIEW_PROPS = ("LineColor", "LineWidth", "DrawStyle", "PointColor",
+               "PointSize")
+
+
+class SkipError(Exception):
+    """A user-facing reason why one object was left as it is."""
+
+
+def _in_group(o, p):
+    return o.Name in [m.Name for m in getattr(p, "Group", None) or []]
+
+
+def _is_layer(o):
+    return getattr(getattr(o, "Proxy", None), "Type", None) == "Layer"
+
+
+def _parents(obj):
+    """Groups, Levels and Draft layers holding obj. Scanned document-wide:
+    a Draft layer's Group link does not show in its members' InList."""
+    return [p for p in obj.Document.Objects
+            if p.Name != obj.Name and _in_group(obj, p)]
+
+
+def _dependents(obj):
+    """Objects built FROM obj (walls, clones, ...), not containers or pages."""
+    return [p for p in obj.InList
+            if not _in_group(obj, p) and not p.TypeId.startswith("TechDraw::")]
+
+
+def _copy_style(src, dst):
+    svo = getattr(src, "ViewObject", None)
+    dvo = getattr(dst, "ViewObject", None)
+    if svo is None or dvo is None:
+        return
+    for prop in _VIEW_PROPS:
+        if prop in svo.PropertiesList and prop in dvo.PropertiesList:
+            try:
+                setattr(dvo, prop, getattr(svo, prop))
+            except Exception:
+                pass
+
+
+def _place_like(dst, parents):
+    """Put dst into exactly the groups/Levels/layers in `parents` (Draft may
+    have put it into the active Level or layer already)."""
+    keep = [p.Name for p in parents]
+    for p in _parents(dst):
+        if p.Name not in keep:
+            p.Group = [o for o in p.Group if o.Name != dst.Name]
+    for p in parents:
+        if not _in_group(dst, p):
+            if hasattr(p, "addObject") and not _is_layer(p):
+                p.addObject(dst)
+            else:
+                p.Group = p.Group + [dst]
+
+
+def _pieces(obj):
+    """("line", a, b) / ("arc", circle, first, last) per edge, in the
+    coordinates of obj's parent (obj.Shape includes obj's own placement, and
+    the new objects go into the same parent)."""
+    if hasattr(obj, "Group"):
+        raise SkipError("it is a group, not a drawn shape")
+    shape = getattr(obj, "Shape", None)
+    if shape is None or shape.isNull() or not shape.Edges:
+        raise SkipError("it has no lines")
+    deps = _dependents(obj)
+    if deps:
+        raise SkipError("%s is built from it" % deps[0].Label)
+    out = []
+    for e in shape.Edges:
+        if e.Length < _TOL:
+            continue
+        c = e.Curve
+        if isinstance(c, (Part.Line, Part.LineSegment)):
+            out.append(("line", e.Vertexes[0].Point, e.Vertexes[-1].Point))
+        elif isinstance(c, Part.Circle):
+            out.append(("arc", c, e.FirstParameter, e.LastParameter))
+        else:
+            raise SkipError("it has a curve that is not a line or a circle "
+                            "arc (%s)" % type(c).__name__)
+    if len(out) == 1 and out[0][0] == "line" and \
+            getattr(getattr(obj, "Proxy", None), "Type", None) == "Wire":
+        raise SkipError("it already is a single Draft line")
+    if not out:
+        raise SkipError("it has no lines")
+    return out
+
+
+def _make(piece):
+    import Draft
+    if piece[0] == "line":
+        return Draft.make_line(piece[1], piece[2])
+    _, circ, p0, p1 = piece
+    xax = circ.XAxis
+    zax = circ.Axis
+    rot = App.Rotation(xax, zax.cross(xax), zax, "ZXY")
+    pl = App.Placement(circ.Center, rot)
+    full = abs((p1 - p0) - 2 * math.pi) < 1e-9
+    return Draft.make_circle(
+        circ.Radius, placement=pl, face=False,
+        startangle=None if full else math.degrees(p0),
+        endangle=None if full else math.degrees(p1))
+
+
+def convert(doc, objs):
+    """Replace each of objs by its Draft lines. Returns (new objects,
+    [(label, reason)] for the ones left alone). GUI-independent."""
+    new, skipped = [], []
+    for obj in objs:
+        try:
+            pieces = _pieces(obj)
+        except SkipError as e:
+            skipped.append((obj.Label, str(e)))
+            continue
+        parents = _parents(obj)
+        made = []
+        for piece in pieces:
+            o = _make(piece)
+            _copy_style(obj, o)
+            _place_like(o, parents)
+            made.append(o)
+        for p in parents:
+            if _in_group(obj, p):
+                p.Group = [m for m in p.Group if m.Name != obj.Name]
+        doc.removeObject(obj.Name)
+        new.extend(made)
+    # Recompute only the new lines, never the whole document: a full
+    # recompute re-runs every TechDraw page (slow, and where FreeCAD once
+    # crashed during the ScanArc Trim tool). Pages refresh on the next
+    # Recompute (Ctrl+R).
+    for o in new:
+        o.recompute()
+    return new, skipped
+
+
+def main():
+    import FreeCADGui as Gui
+    doc = App.ActiveDocument
+    sel = Gui.Selection.getSelection() if doc else []
+    if not sel:
+        _tell("Select one or more shapes (for example a Draft rectangle) "
+              "first, then run To Draft Lines.")
+        return
+    doc.openTransaction("ScanArc To Draft Lines")
+    try:
+        new, skipped = convert(doc, sel)
+    except Exception:
+        doc.abortTransaction()
+        raise
+    doc.commitTransaction()
+    Gui.Selection.clearSelection()
+    for o in new:
+        Gui.Selection.addSelection(o)
+    done = len(sel) - len(skipped)
+    msg = "ScanArc To Draft Lines: %d shape(s) turned into %d line(s)." % (
+        done, len(new))
+    App.Console.PrintMessage(msg + "\n")
+    if skipped:
+        _tell(msg + "\n\nLeft as they are:\n" + "\n".join(
+            "  %s: %s" % s for s in skipped))
+    else:
+        Gui.getMainWindow().statusBar().showMessage(msg, 8000)
+
+
+def _tell(text):
+    from PySide import QtWidgets
+    import FreeCADGui as Gui
+    QtWidgets.QMessageBox.information(Gui.getMainWindow(), "To Draft Lines",
+                                      text)
+
+
+if App.GuiUp and not globals().get("_SCANARC_TODRAFT_NO_AUTORUN"):
+    main()

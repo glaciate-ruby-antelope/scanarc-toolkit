@@ -16,6 +16,9 @@ _TOOLS = [
     ("ScanArc_Trim", "ScanArcTrim.FCMacro", "Trim.svg", "Trim",
      "Click a piece of a Draft line to cut it back to the nearest crossings.\n"
      "Click the button again, Esc or a right-click ends it.", True),
+    ("ScanArc_ToDraftLines", "ScanArcToDraftLines.FCMacro", "ToDraftLines.svg", "To Draft Lines",
+     "Turn the selected shapes (rectangles, polygons, wires) into separate Draft lines,\n"
+     "on the same layer and Level. Idea by ChrisCrusoK (FreeCAD forum).", True),
     ("ScanArc_SurfaceToSpace", "ScanArcSurfaceToSpace.FCMacro", "SurfaceToSpace.svg", "Surface to Space",
      "Make a room (BIM Space) from the selected closed Draft line,\n"
      "with its number, name and area.", True),

@@ -405,7 +405,7 @@ impl App {
                     }
                 });
                 if ui.button("Update FreeCAD Tools...")
-                    .on_hover_text("Install the ScanArc button bar in FreeCAD (Trim, Surface to Space, Light/Dark,\nExport PDF, Export DXF) and copy the same tools into its macro folders.").clicked()
+                    .on_hover_text("Install the ScanArc button bar in FreeCAD (Trim, To Draft Lines, Surface to Space,\nLight/Dark, Export PDF, Export DXF) and copy the same tools into its macro folders.").clicked()
                 {
                     self.ask_update_tools();
                 }

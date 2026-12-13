@@ -72,11 +72,17 @@ flatpak install --user cloud2section-<version>.flatpak
    the document name when you are done.
 4. After new renders, run the macro again. It updates the images in place.
 
-Cloud Viewer also brings small FreeCAD tools: Trim, Surface to Space,
-Light/Dark, Export PDF and Export DXF. **File > Update FreeCAD Tools...**
+Cloud Viewer also brings small FreeCAD tools: Trim, To Draft Lines,
+Surface to Space, Light/Dark, Export PDF and Export DXF. **File > Update FreeCAD Tools...**
 puts them into FreeCAD as a **ScanArc button bar** that shows in every
 workbench, and also into Macro > Macros.... Restart FreeCAD afterwards. Run
 it again after updating Cloud Viewer to get the newest tools.
+
+To Draft Lines turns a selected rectangle, polygon or wire into separate
+Draft lines. The idea comes from ChrisCrusoK's
+[2D-Shape to Draft-lines](https://forum.freecad.org/t/2d-shape-to-draft-lines-ref-fcb-lounge-interm-tut-part3/93252)
+macro on the FreeCAD forum, which follows Tom's FreeCAD Draft course by
+FCB Lounge. Thank you both.
 
 More details: [docs/reference.md](docs/reference.md).
 
