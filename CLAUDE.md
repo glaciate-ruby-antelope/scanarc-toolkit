@@ -208,6 +208,12 @@ planes are click-through (`Selectable = False`); toggle them with Space.
   scroll unit (lines = wheel, points = trackpad). Never by device.
 - Golden macro files and the recorded test cases change only for a
   deliberate, reviewed change.
+- **No personal or client data in the repository**, ever (it will be public):
+  no client names, addresses, real scans or renders of them (TestProject
+  renders included), home or server paths, phone numbers other than the
+  office line. `tools/check_private.py` checks every commit (hook:
+  `bash tools/install_hooks.sh` once per clone) and the Flatpak build; client
+  words go in `~/.config/cloud-viewer/private-words.txt`, never in git.
 
 ## Keeping everything up to date (Claude: do this unprompted)
 

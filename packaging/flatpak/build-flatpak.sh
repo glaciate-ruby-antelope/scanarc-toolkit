@@ -38,6 +38,10 @@ if [ -x "$CARGO" ]; then
         || { echo "ERROR: licence lists are out of date (run tools/gen_licenses.py) -- not building."; exit 1; }
 fi
 
+# No personal or client data in what is built and pushed (tools/check_private.py).
+python3 -I tools/check_private.py --all \
+    || { echo "ERROR: personal or client data in the repository -- not building."; exit 1; }
+
 # Gentle reminder when the pinned libraries haven't been refreshed for a while.
 LOCK_AGE_DAYS=$(( ( $(date +%s) - $(stat -c %Y rust-gui/Cargo.lock) ) / 86400 ))
 if [ "$LOCK_AGE_DAYS" -gt 60 ]; then
