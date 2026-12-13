@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect x="2" y="2" width="60" height="60" rx="10" fill="#2f3b4a"/>
+<path d="M16 8 H40 L50 18 V56 H16 Z" fill="#ffffff"/>
+<path d="M40 8 V18 H50" fill="#c9d3dd"/>
+<rect x="10" y="32" width="44" height="16" rx="3" fill="#d9534f"/>
+<text x="32" y="45" font-family="sans-serif" font-weight="bold" font-size="13" text-anchor="middle" fill="#ffffff">PDF</text>
+</svg>

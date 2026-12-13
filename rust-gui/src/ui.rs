@@ -310,6 +310,9 @@ impl App {
         if hit(CTRL, K::E) {
             self.act(Act::Export(Export::Macro));
         }
+        if hit(CTRL, K::J) && self.pano_tab {
+            self.pano.take_shot(ctx);
+        }
         if hit(CTRL, K::L) {
             self.show_log = !self.show_log;
         }
@@ -394,7 +397,18 @@ impl App {
                     if ui.add_enabled(web, Button::new("Export Web...")).on_hover_text("The panoramas as a password-protected website.").clicked() {
                         self.ask_web_export();
                     }
+                    let shot = self.pano_tab && self.pano.can_shoot();
+                    if ui.add_enabled(shot, Button::new("Export View as JPG").shortcut_text("Ctrl+J"))
+                        .on_hover_text("Save the panorama on screen, without the station circles,\ninto the project's Screenshots folder.").clicked()
+                    {
+                        self.pano.take_shot(ui.ctx());
+                    }
                 });
+                if ui.button("Update FreeCAD Tools...")
+                    .on_hover_text("Install the ScanArc button bar in FreeCAD (Trim, Surface to Space, Light/Dark,\nExport PDF, Export DXF) and copy the same tools into its macro folders.").clicked()
+                {
+                    self.ask_update_tools();
+                }
                 ui.separator();
                 if item(ui, true, "Quit", "Ctrl+Q") {
                     self.act(Act::Quit);

@@ -114,6 +114,23 @@ clicked by accident; show or hide one with Space.
   never deletes anything and never touches what you have drawn. Elements
   removed from the project must be deleted in FreeCAD by hand.
 
+## ScanArc tools for FreeCAD
+
+File > Update FreeCAD Tools... does two things, after asking:
+
+- It installs the **ScanArc button bar**: a small FreeCAD add-on (folder
+  `Mod/ScanArc` in FreeCAD's data folder, one per FreeCAD version). The bar
+  has one button per tool and shows in every workbench; View > Toolbars >
+  ScanArc hides or shows it. The add-on folder is replaced as a whole on
+  every update, so do not change files in it.
+- It copies the same `ScanArc*.FCMacro` tools into every FreeCAD macro
+  folder it finds: the one set in FreeCAD (Preferences > Macro) and the
+  usual ones of FreeCAD and its Flatpak. Only tools of the same name are
+  replaced; every other file stays (an old tool under a former name too;
+  delete it by hand).
+
+Restart FreeCAD afterwards.
+
 ## An element shows nothing
 
 ```bash

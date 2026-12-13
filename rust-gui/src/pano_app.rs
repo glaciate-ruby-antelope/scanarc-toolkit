@@ -207,17 +207,12 @@ impl App {
     }
 
     pub fn pano_panel(&mut self, ui: &mut Ui) {
-        // not while importing: the export would start a second import into the same folder
-        let can_export = self.web.is_none() && self.pano.opened.is_some() && !self.pano.importing();
-        let (evs, export) = crate::style::card(ui).show(ui, |ui| {
+        let evs = crate::style::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(ui.available_height());
-            self.pano.panel(ui, can_export)
+            self.pano.panel(ui)
         }).inner;
         self.pano_events(evs);
-        if export {
-            self.ask_web_export();
-        }
     }
 
     pub fn pano_view(&mut self, ui: &mut Ui) {

@@ -72,7 +72,7 @@ below has to survive the port. "Why" lines come from real bugs.
 
 - **File**: New / Open / Save / Save As / Close Project / Add Cloud…
   (Ctrl+Shift+O) / Project settings… (Ctrl+I) / **Export ▸** (DXF… / IFC… /
-  FreeCAD Macro Ctrl+E / Images… / Web…) / Quit
+  FreeCAD Macro Ctrl+E / Images… / Web… / View as JPG Ctrl+J) / Update FreeCAD Tools… / Quit
 - **Edit**: Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z)
 - **Process**: Process all (Ctrl+R, `--jobs 0`) / Process selected
   (Ctrl+Shift+R, sequential) / Regenerate Preview / Align to Building Axes…

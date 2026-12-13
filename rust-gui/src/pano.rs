@@ -19,7 +19,7 @@ const MARKER: Color32 = Color32::from_rgba_premultiplied(25, 85, 128, 128); // #
 const MARKER_HOVER: Color32 = Color32::from_rgba_premultiplied(225, 235, 245, 230); // near-white: yellow is for measurements
 const MARK: Color32 = crate::style::SURVEY;
 /// Station visibility slider: this value means "no limit".
-pub const VISIBILITY_MAX: f64 = 100.0;
+pub const VISIBILITY_MAX: f64 = 30.0;
 /// Decoded stations kept on the graphics card (current + both neighbours + one).
 const GPU_KEEP: usize = 4;
 
@@ -352,6 +352,9 @@ pub struct PanoView {
     import: Option<Import>,
     /// a screenshot was asked for: the view rect in points
     shot: Option<Rect>,
+    /// File > Export > View as JPG was chosen: shoot on the next frame, once
+    /// the menu is gone from the screen
+    shot_next: bool,
     namer: c2s::pano::project::ScreenshotNamer,
     pub trackpad: Option<bool>,
     view_rect: Rect,
@@ -374,7 +377,7 @@ impl Default for PanoView {
             source: None, opened: None, error: None, current: None, wanted: None, cam: Camera::default(), visibility: 10.0, tool: None,
             points: vec![], message: String::new(), tools_waiting: false, frame: Frame::new([None; 3], 0.0, None), hover: None,
             gpu: Arc::new(Mutex::new(Gpu::default())), loader: None, requested: HashSet::new(), failed: HashSet::new(), pending: vec![], range: RangeStore::new(None),
-            import: None, shot: None, namer: Default::default(), trackpad: None, view_rect: Rect::NOTHING, deferred: false, frame_checked: false, shot_rx: None, dirs: None, photos: Default::default(), held: false,
+            import: None, shot: None, shot_next: false, namer: Default::default(), trackpad: None, view_rect: Rect::NOTHING, deferred: false, frame_checked: false, shot_rx: None, dirs: None, photos: Default::default(), held: false,
         }
     }
 }
@@ -717,6 +720,9 @@ impl PanoView {
         let mut out = vec![];
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.view_rect = rect;
+        if self.shot_next {
+            self.shoot_now(ui.ctx());
+        }
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
         let (w, h) = (rect.width() as f64, rect.height() as f64);
@@ -943,9 +949,8 @@ impl PanoView {
     }
 
     /// The left panel.
-    pub fn panel(&mut self, ui: &mut egui::Ui, can_export: bool) -> (Vec<PanoEv>, bool) {
+    pub fn panel(&mut self, ui: &mut egui::Ui) -> Vec<PanoEv> {
         let mut out = vec![];
-        let mut export = false;
         let row = crate::style::ROW;
         ui.add_space(6.0);
         ui.strong("Panoramas");
@@ -972,23 +977,15 @@ impl PanoView {
             ui.colored_label(crate::style::RED, e);
         }
         if self.opened.is_none() {
-            return (out, export);
+            return out;
         }
 
         ui.add_space(10.0);
         ui.separator();
         ui.strong("Station");
-        ui.horizontal(|ui| {
-            if ui.add(egui::Button::new("<").min_size(vec2(36.0, row))).on_hover_text("Previous (Ctrl+Space)").clicked() {
-                self.step(-1);
-            }
-            if ui.add(egui::Button::new(">").min_size(vec2(36.0, row))).on_hover_text("Next (Space)").clicked() {
-                self.step(1);
-            }
-            if let Some((p, _)) = self.here() {
-                ui.add(egui::Label::new(p.name.clone()).truncate());
-            }
-        });
+        if let Some((p, _)) = self.here() {
+            ui.add(egui::Label::new(p.name.clone()).truncate()).on_hover_text("Space: next station, Ctrl+Space: previous");
+        }
         ui.add_space(4.0);
         ui.label("Station visibility");
         let mut v = self.visibility;
@@ -1024,27 +1021,33 @@ impl PanoView {
             ui.label(&self.message);
         }
         self.results(ui);
+        out
+    }
 
-        ui.add_space(10.0);
-        ui.separator();
-        ui.strong("Export");
-        ui.horizontal_wrapped(|ui| {
-            if ui.add(egui::Button::new("View as JPG").min_size(vec2(0.0, row))).on_hover_text("Save what is on screen, without the station circles").clicked() {
-                self.shot = Some(self.view_rect);
-                let (tx, rx) = channel();
-                let ctx = ui.ctx().clone();
-                let ppp = ctx.pixels_per_point();
-                self.shot_rx = Some((rx, ppp));
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
-                    let _ = tx.send(img);
-                    ctx.request_repaint();
-                })));
-            }
-            if ui.add_enabled(can_export, egui::Button::new("Web ...").min_size(vec2(0.0, row))).on_hover_text("A password-protected website of the panoramas").clicked() {
-                export = true;
-            }
-        });
-        (out, export)
+    /// File > Export > View as JPG (Ctrl+J): only with a station on screen.
+    pub fn can_shoot(&self) -> bool {
+        self.here().is_some() && self.shot.is_none() && !self.shot_next && self.view_rect.is_positive()
+    }
+
+    /// Save what is on screen, without the station circles (see `screenshot`),
+    /// on the next frame.
+    pub fn take_shot(&mut self, ctx: &egui::Context) {
+        if self.can_shoot() {
+            self.shot_next = true;
+            ctx.request_repaint();
+        }
+    }
+
+    fn shoot_now(&mut self, ctx: &egui::Context) {
+        self.shot_next = false;
+        self.shot = Some(self.view_rect);
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        self.shot_rx = Some((rx, ctx.pixels_per_point()));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+            let _ = tx.send(img);
+            c.request_repaint();
+        })));
     }
 
     /// The measured distance first, then the coordinates folded away

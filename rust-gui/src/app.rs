@@ -107,6 +107,8 @@ pub enum Act {
     CancelRunning,
     /// Process > Convert Panoramas Again
     ConvertAgain,
+    /// File > Update FreeCAD Tools, after the user said yes
+    UpdateTools(Vec<PathBuf>, Vec<PathBuf>),
 }
 
 pub struct Dialog {
@@ -996,6 +998,7 @@ impl App {
             Act::CancelJob => self.cancel_job(),
             Act::TogglePause => self.set_paused(!self.paused),
             Act::CancelRunning => self.cancel_running(),
+            Act::UpdateTools(dirs, mods) => self.update_tools(&dirs, &mods),
             Act::ConvertAgain => match self.pano.convert_again() {
                 Ok(()) => self.pano_tab = true,
                 Err(e) => self.warn("Convert panoramas again", e),
@@ -1720,6 +1723,62 @@ impl App {
             self.log.end("background", "Cancelled");
             self.queue_at = Some(Instant::now() + QUEUE_DELAY);
         }
+    }
+
+    /// File > Update FreeCAD Tools: which folders, then ask before writing.
+    pub fn ask_update_tools(&mut self) {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let (dirs, mods) = (c2s::fcmacros::macro_dirs(&home), c2s::fcmacros::mod_dirs(&home));
+        let names: Vec<String> = c2s::fcmacros::bundled(&c2s::commands::resources_dir()).into_iter().map(|t| t.0).collect();
+        if names.is_empty() {
+            return self.warn("Update FreeCAD Tools", "The ScanArc tools were not found inside Cloud Viewer. Please reinstall it.");
+        }
+        if dirs.is_empty() && mods.is_empty() {
+            return self.warn("Update FreeCAD Tools", "FreeCAD was not found.\n\nStart FreeCAD once so it makes its folders, then try again.");
+        }
+        let list = |v: &[PathBuf]| v.iter().map(|d| format!("  {}", d.display())).collect::<Vec<_>>().join("\n");
+        let mut text = format!(
+            "Copy the current ScanArc tools into FreeCAD?\n\nTools:\n{}",
+            names.iter().map(|s| format!("  {s}")).collect::<Vec<_>>().join("\n")
+        );
+        if !mods.is_empty() {
+            text += &format!("\n\nScanArc button bar (shows in every workbench), into:\n{}", list(&mods));
+        }
+        if !dirs.is_empty() {
+            text += &format!("\n\nMacro folders (Macro > Macros...):\n{}", list(&dirs));
+        }
+        text += "\n\nTools of the same name there are replaced. Restart FreeCAD afterwards.";
+        self.ask("Update FreeCAD Tools", text, vec![("Update", Some(Act::UpdateTools(dirs, mods))), ("Cancel", None)]);
+    }
+
+    fn update_tools(&mut self, dirs: &[PathBuf], mods: &[PathBuf]) {
+        let res = c2s::commands::resources_dir();
+        let tools = c2s::fcmacros::bundled(&res);
+        let files = c2s::fcmacros::addon_files(&res, &tools);
+        let mut r = c2s::fcmacros::install(&tools, dirs);
+        if !files.is_empty() {
+            let a = c2s::fcmacros::install_addon(&files, mods);
+            r.updated.extend(a.updated);
+            r.current.extend(a.current);
+            r.failed.extend(a.failed);
+        }
+        let mut text = vec![];
+        for (d, files) in &r.updated {
+            text.push(format!("Updated in {}:\n{}", d.display(), files.iter().map(|f| format!("  {f}")).collect::<Vec<_>>().join("\n")));
+        }
+        for d in &r.current {
+            text.push(format!("Already up to date: {}", d.display()));
+        }
+        for (d, e) in &r.failed {
+            text.push(format!("Could not write to {}: {e}", d.display()));
+        }
+        if !r.updated.is_empty() {
+            text.push("Restart FreeCAD to use the new versions. The ScanArc bar shows in every workbench; \
+                       View > Toolbars > ScanArc hides or shows it.".into());
+        }
+        let msg = text.join("\n\n");
+        self.log.text += &format!("\n[{}] Update FreeCAD Tools\n{}\n", now("%H:%M:%S"), msg.replace("\n\n", "\n"));
+        self.warn("Update FreeCAD Tools", msg);
     }
 
     pub fn ask_cancel_job(&mut self) {

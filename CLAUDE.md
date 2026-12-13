@@ -77,7 +77,8 @@ rust-cli/               c2s: commands, cloud readers, project, layout, macro,
                         app's UI-free core (state.rs, session.rs, preview.rs)
 rust-gui/               the desktop app (egui): window, canvases, dialogs
 resources/              templates, macro header/footer, ScanArc*.FCMacro,
-                        web/ (the web export page), licence lists
+                        freecad-addon/ (the ScanArc button bar), web/ (the web
+                        export page), licence lists
 tools/                  check_updates.py, update.sh, gen_licenses.py, licences/
 tests/data/             layout fixtures and golden macros (used by the tests)
 packaging/              Flatpak manifest, build script, desktop files
@@ -239,15 +240,13 @@ and credited. Explain in plain language.
   entry in `gen_licenses.py`'s `EMBEDDED`.
 - **Licence** is AGPL-3.0-or-later: never relicense to something permissive.
 - **Version**: `rust-gui/Cargo.toml` and `rust-cli/Cargo.toml`, currently
-  **0.77.1**, always equal (then build once without `--locked`).
+  **0.78.0**, always equal (then build once without `--locked`).
 
 ## Roadmap (decided, not built)
 
 1. Open-source on GitHub.
 2. AppImage, .deb, .rpm. A hosted Flatpak repository would also enable
    self-updates.
-
-No FreeCAD workbench: the `.FCMacro` bridge stays.
 
 panoViewer (separate repo) is replaced by the Panorama View; keep it until
 the user confirms the replacement works, then archive it.

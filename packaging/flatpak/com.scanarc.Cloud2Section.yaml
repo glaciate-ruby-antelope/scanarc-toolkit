@@ -17,6 +17,9 @@ finish-args:
   # The app reads point clouds and writes outputs anywhere the user picks, and the
   # generated .FCMacro embeds absolute image paths that FreeCAD must later read.
   - --filesystem=host
+  # File > Update FreeCAD Tools writes into the FreeCAD Flatpak's macro
+  # folder; `host` does not include other apps' ~/.var/app.
+  - --filesystem=~/.var/app/org.freecad.FreeCAD
   # No runtime network access: the app is fully local.
 
 modules:

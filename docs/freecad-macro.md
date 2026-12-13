@@ -256,11 +256,25 @@ macro emits).
   (and ever emitting a line for) the fields the chosen mode calls for, is
   the macro's own substitute for that.
 
-**No in-app installer** (removed) — install macros into FreeCAD's Macro
-folder by hand. If ever rebuilt: query the user macro dir via `freecadcmd
--c "...getUserMacroDir(True)"` (never guess — version-specific path), and
-probe host binaries via `flatpak-spawn --host` from inside the sandbox
-(`shutil.which` doesn't see host binaries).
+**File > Update FreeCAD Tools** (rust-cli/src/fcmacros.rs) installs the
+ScanArc button bar add-on (resources/freecad-addon, with the macros copied
+into its `macros/`) as `<data root>/v*/Mod/ScanArc`, replacing that folder
+whole, and writes every bundled tool into each FreeCAD macro folder that
+exists: `MacroPath` from each `user.cfg` (FreeCAD's own setting, so no
+guessing) plus the default `<data root>/v*/Macro` folders. Rules:
+- Add-on code lives in `ScanArcTools.py`; `InitGui.py` only imports it:
+  FreeCAD execs InitGui so that its functions can't see its own top-level names.
+- The bar is a Global custom toolbar (`BaseApp/Workbench/Global/Toolbar/ScanArc`,
+  rewritten at each start): a workbench manipulator can only add to existing
+  bars, not make one.
+- A new tool needs a row in `_TOOLS` and an icon; a test checks both.
+- Tested in FreeCAD 26.3 offscreen with a throw-away `FREECAD_USER_HOME`
+  (data then sits directly in it, `Mod/` at its top); switching to BIM hangs
+  offscreen (its welcome dialog), use Draft/PartDesign/TechDraw.
+- Paths from `$HOME`, never `XDG_*`: inside our Flatpak those are our sandbox.
+- The Flatpak needs `--filesystem=~/.var/app/org.freecad.FreeCAD`: `host`
+  does not show other apps' `~/.var/app`.
+- Never delete: a retired name (`ScanArcMakeSpaceFromPolyline`) stays.
 
 ## Per-machine path remap
 

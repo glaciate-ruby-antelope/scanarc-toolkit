@@ -20,8 +20,8 @@ open source (AGPL).
 - **Other exports.** DXF for other CAD programs, IFC for BIM programs, or
   the plain images.
 - **360 photos.** The Panorama tab shows the scanner's photos. Move between
-  scan positions with the blue circles, measure points, heights and
-  distances, and save a view as a JPG.
+  scan positions with the blue circles (or Space and Ctrl+Space), measure
+  points, heights and distances, and save a view as a JPG.
 - **Client website.** Export the photos as a password-protected website,
   with a one-page PDF that gives the client the address and password.
 
@@ -72,6 +72,12 @@ flatpak install --user cloud2section-<version>.flatpak
    the document name when you are done.
 4. After new renders, run the macro again. It updates the images in place.
 
+Cloud Viewer also brings small FreeCAD tools: Trim, Surface to Space,
+Light/Dark, Export PDF and Export DXF. **File > Update FreeCAD Tools...**
+puts them into FreeCAD as a **ScanArc button bar** that shows in every
+workbench, and also into Macro > Macros.... Restart FreeCAD afterwards. Run
+it again after updating Cloud Viewer to get the newest tools.
+
 More details: [docs/reference.md](docs/reference.md).
 
 ## The window
@@ -115,7 +121,11 @@ More details: [docs/reference.md](docs/reference.md).
   Horizontal (distance between two points). The distance shows first; the
   coordinates, in project and LV95 values, are folded below. Measurements
   are always yellow; nothing else is.
-- **Export > Web** makes a private website of the photos. You only type a
+- **Station visibility** shows the blue circles of the scan positions up to
+  that distance, from 0 to 30 m; at the far right it shows them all.
+- **File > Export > Export View as JPG** (Ctrl+J) saves the photo on screen,
+  without the blue circles, into the project's `Screenshots` folder.
+- **File > Export > Export Web...** makes a private website of the photos. You only type a
   short project code; the website and the client's login PDF are written
   into the project's `Web` folder. The page looks like the app's Panorama
   tab, follows the visitor's light or dark setting, and speaks the

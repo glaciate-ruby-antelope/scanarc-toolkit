@@ -10,8 +10,9 @@ FreeCAD.
 
 - **GUI: egui/eframe**; file dialogs via `rfd` + xdg portal. Qt-from-Rust is
   rejected, GTK4 is the fallback.
-- **No FreeCAD workbench.** The `.FCMacro` + `path_remap.json` handoff stays. The
-  macro and `ScanArc*.FCMacro` stay Python because they run inside FreeCAD.
+- The `.FCMacro` + `path_remap.json` handoff stays. The macro, the
+  `ScanArc*.FCMacro` tools and the ScanArc bar add-on stay Python because they
+  run inside FreeCAD.
 - **IFC** is written by hand in `rust-cli/src/ifc.rs`. The bar used: same content
   when read back with ifcopenshell, and its validator finds nothing.
 - **How equal is equal** (user): DXF — same content when read back; E57 —
