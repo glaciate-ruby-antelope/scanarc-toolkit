@@ -1095,10 +1095,13 @@ impl App {
     fn settings_window(&mut self, ctx: &egui::Context) {
         let Some(mut st) = self.settings.take() else { return };
         let (mut open, mut save, mut cancel) = (true, false, false);
+        let mut default_office = self.cfg.default_office.clone();
+        let mut office_act = None;
+        let base = self.s.toml_path.as_deref().and_then(std::path::Path::parent).map(std::path::Path::to_path_buf);
         let pos = ctx.content_rect().center() - egui::vec2(300.0, 220.0);
         Window::new("Project Settings").open(&mut open).default_size([600.0, 420.0]).default_pos(pos).collapsible(false).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                for (i, t) in ["Project", "Owner", "Site", "Drawing", "Settings"].iter().enumerate() {
+                for (i, t) in ["Project", "Owner", "Site", "Drawing", "Settings", "Office"].iter().enumerate() {
                     if ui.add(Button::selectable(st.tab == i, *t).min_size(egui::vec2(96.0, ROW))).clicked() {
                         st.tab = i;
                     }
@@ -1148,6 +1151,7 @@ impl App {
                     row(ui, "Scale", "", |ui| combo(ui, "scale", &mut p.scale, &state::SCALE_OPTIONS));
                     row(ui, "Paper size", "Takes effect at the next macro export.", |ui| combo(ui, "paper", &mut p.paper_size, &state::PAPER_SIZE_OPTIONS));
                 }
+                5 => office_act = office_tab(ui, &mut st.p.office, &st.profiles, &mut default_office, base.as_deref()),
                 _ => {
                     // shows the closest preset; an unusual value stays until changed
                     let mm = p.cell_size * 1000.0;
@@ -1178,6 +1182,45 @@ impl App {
         });
         if open && !cancel {
             self.settings = Some(st);
+        }
+        if default_office != self.cfg.default_office {
+            self.cfg.default_office = default_office;
+            self.cfg.save();
+        }
+        match office_act {
+            Some(OfficeAct::Template(paper)) => {
+                let dir = self.cfg.last_dir.clone();
+                self.pick(&format!("Title block for {paper}"), dir, crate::app::Pick::Svg, false, false, crate::app::FileAct::OfficeTemplate(paper));
+            }
+            Some(OfficeAct::Import) => {
+                let dir = self.cfg.last_dir.clone();
+                self.pick("Import an office", dir, crate::app::Pick::Toml, false, false, crate::app::FileAct::OfficeImport);
+            }
+            Some(OfficeAct::Export) => {
+                let dir = self.cfg.last_dir.clone();
+                self.pick("Export the office", dir, crate::app::Pick::Toml, true, false, crate::app::FileAct::OfficeExport);
+            }
+            Some(OfficeAct::SaveProfile) => {
+                if let Some(st) = self.settings.as_mut() {
+                    let mut o = st.p.office.clone();
+                    if let Some(b) = &base {
+                        for t in [&mut o.template_a3, &mut o.template_a1] {
+                            if !t.is_empty() {
+                                *t = b.join(&*t).to_string_lossy().into_owned();
+                            }
+                        }
+                    }
+                    match c2s::office::save_profile(&o) {
+                        Ok(_) => {
+                            st.profiles = c2s::office::list_profiles();
+                            let n = o.name.clone();
+                            self.say(format!("Saved the office \"{n}\": other projects can now choose it."), 6);
+                        }
+                        Err(e) => self.warn("Could not save the office", e),
+                    }
+                }
+            }
+            None => {}
         }
         if save {
             self.save_settings();
@@ -1240,4 +1283,114 @@ impl App {
             self.answer(i);
         }
     }
+}
+
+enum OfficeAct {
+    Template(&'static str),
+    Import,
+    Export,
+    SaveProfile,
+}
+
+/// Project settings > Office: who makes the drawings. A saved office is
+/// chosen from the list (and copied into the project); edits stay in this
+/// project until "Save as office" stores them for other projects too.
+fn office_tab(
+    ui: &mut Ui,
+    o: &mut c2s::office::Office,
+    profiles: &[c2s::office::Office],
+    default_office: &mut String,
+    base: Option<&std::path::Path>,
+) -> Option<OfficeAct> {
+    let mut act = None;
+    const NONE: &str = "None";
+    let mut pick = if o.is_empty() { NONE.to_string() } else { o.name.clone() };
+    let mut names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
+    if !o.is_empty() && !names.contains(&o.name.as_str()) {
+        names.push(&o.name);
+    }
+    names.push(NONE);
+    let tip = "Your saved offices. Choosing one copies its details into this project.";
+    if row(ui, "Office", tip, |ui| combo(ui, "office", &mut pick, &names)) {
+        *o = if pick == NONE { Default::default() } else { profiles.iter().find(|p| p.name == pick).cloned().unwrap_or_else(|| o.clone()) };
+    }
+    if let Some(saved) = profiles.iter().find(|p| p.name == o.name && !o.name.is_empty()) {
+        if !saved.same_details(o) {
+            ui.horizontal(|ui| {
+                ui.weak(format!("This project's copy differs from your saved office \"{}\".", saved.name));
+                if ui.button("Use the saved one").clicked() {
+                    *o = saved.clone();
+                }
+            });
+        }
+    }
+    ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
+        for (l, v, hint) in [
+            ("Name", &mut o.name, "short name, e.g. the company's"),
+            ("Company", &mut o.company, ""),
+            ("Contact person", &mut o.contact, "login PDF only"),
+            ("Address 1", &mut o.address1, "street"),
+            ("Address 2", &mut o.address2, "postcode and town"),
+            ("Phone", &mut o.phone, ""),
+            ("Email", &mut o.email, ""),
+            ("Website", &mut o.website, "https://... (link on panorama websites)"),
+        ] {
+            row(ui, l, "", |ui| fill(ui, text_field(v).hint_text(hint)));
+        }
+        let mut lang = c2s::office::LANGUAGES.iter().find(|l| l.0 == o.language()).map(|l| l.1).unwrap_or("English").to_string();
+        let langs: Vec<&str> = c2s::office::LANGUAGES.iter().map(|l| l.1).collect();
+        if row(ui, "Language", "Language of the clients' login PDF.", |ui| combo(ui, "office-lang", &mut lang, &langs)) {
+            o.language = c2s::office::LANGUAGES.iter().find(|l| l.1 == lang).map(|l| l.0.to_string()).unwrap_or_default();
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new("Panorama website hosting").strong());
+        row(ui, "Web address", "Where the panorama websites are reachable; each export gets its own folder below it.",
+            |ui| fill(ui, text_field(&mut o.web_url).hint_text("https://example.com/panoramas")));
+        row(ui, "Server folder", "The same place as a folder on the web server (absolute), for the password file.",
+            |ui| fill(ui, text_field(&mut o.web_server_path).hint_text("/var/www/panoramas")));
+        row(ui, "Login name", "The user name clients log in with.",
+            |ui| fill(ui, text_field(&mut o.web_user).hint_text(c2s::office::DEFAULT_WEB_USER)));
+        ui.add_space(6.0);
+        ui.label(RichText::new("Title blocks").strong());
+        for (paper, t) in [("A3", &mut o.template_a3), ("A1", &mut o.template_a1)] {
+            let shown = if t.is_empty() {
+                "Built-in (filled with the details above)".to_string()
+            } else {
+                let p = base.map(|b| b.join(&*t)).unwrap_or_else(|| std::path::PathBuf::from(t.as_str()));
+                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t.clone())
+            };
+            row(ui, paper, "An own SVG title block for this paper size; used at the next macro export.", |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Choose...").clicked() {
+                        act = Some(OfficeAct::Template(paper));
+                    }
+                    if !t.is_empty() && ui.button("Built-in").clicked() {
+                        t.clear();
+                    }
+                    ui.label(shown);
+                });
+            });
+        }
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.add_enabled(!o.name.is_empty(), Button::new("Save as office")).on_hover_text("Keep these details for other projects.").clicked() {
+            act = Some(OfficeAct::SaveProfile);
+        }
+        if ui.button("Import...").on_hover_text("Add an office from a file, e.g. from a colleague.").clicked() {
+            act = Some(OfficeAct::Import);
+        }
+        if ui.add_enabled(!o.is_empty(), Button::new("Export...")).on_hover_text("Save this office as a file to share.").clicked() {
+            act = Some(OfficeAct::Export);
+        }
+        let mut is_default = !o.name.is_empty() && *default_office == o.name;
+        let saved = profiles.iter().any(|p| p.name == o.name);
+        if ui.add_enabled(saved, egui::Checkbox::new(&mut is_default, "Default for new projects"))
+            .on_hover_text("New projects, and projects without an office, start with this one. Save the office first.")
+            .changed()
+        {
+            *default_office = if is_default { o.name.clone() } else { String::new() };
+        }
+    });
+    act
 }

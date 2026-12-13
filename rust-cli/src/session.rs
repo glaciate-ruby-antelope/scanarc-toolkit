@@ -123,6 +123,18 @@ impl Session {
     }
 
     /// The project's own folder ("<stem> Cloud Viewer"), when it has one.
+    /// Use `office` for this project, copying its title blocks into the
+    /// project's folder (or beside the TOML) so the project carries them.
+    pub fn apply_office(&mut self, office: &crate::office::Office) -> Result<(), String> {
+        let mut o = office.clone();
+        if let Some(base) = self.base().map(Path::to_path_buf) {
+            let folder = self.files_dir().unwrap_or_else(|| base.clone());
+            crate::office::localize_templates(&mut o, &base, &folder)?;
+        }
+        self.state.project.office = o;
+        Ok(())
+    }
+
     pub fn files_dir(&self) -> Option<PathBuf> {
         let f = &self.state.project.files;
         (!f.is_empty()).then(|| self.resolve_cloud(f)).filter(|_| self.base().is_some())

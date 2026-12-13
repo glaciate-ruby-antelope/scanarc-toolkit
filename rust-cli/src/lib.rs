@@ -22,3 +22,4 @@ pub mod pano;
 pub mod folders;
 pub mod pyval;
 pub mod template_svg;
+pub mod office;

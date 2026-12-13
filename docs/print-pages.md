@@ -12,9 +12,13 @@ A1), `project_code`, `project_title`, `project_street`, `project_town`,
 ordering the plans isn't always the owner), `plan_type`, `drawn_by`,
 `drawn_date`, `scale` (1:100 default, or 1:50).
 
-- The template is always the bundled `ScanArc_Template_A3/A1.svg`
-  (`project.bundled_template_path`); custom paths are no longer supported. New
-  GUI projects write `"<built-in>"`; CLI `init` leaves it out.
+- The template is the office's own for the paper size (`[office.templates]`,
+  relative to the TOML, copied into `<files>/Office/` by the GUI) or else the
+  bundled `Title_Block_A3/A1.svg` (`project::template_path`). New GUI
+  projects write `"<built-in>"`; CLI `init` leaves it out.
+- The bundled one is neutral: its company block is `OfficeName`,
+  `OfficeAddress1/2`, `OfficePhone`, `OfficeEmail`, filled from `[office]`
+  (blank without one). No office details in the code or the repository.
 - `project_title` is separate from `name`, which drives file names.
 - There is no project-level building name. `building` is per element and read at
   macro time, so `export macro` picks up an edit without a re-render. The Arch
@@ -50,6 +54,7 @@ size (E ≈ 2.4–2.9M, N ≈ 1.0–1.4M). Elevation accepts "593.4m".
 | `PlanType`, `Scale` | `plan_type`, `scale` |
 | `DrawnInfo` | "Gezeichnet von {drawn_by} {drawn_date}" |
 | `PlanNr` | "{project_code} {number} {name} {paper_size} {scale}" |
+| `OfficeName`, `OfficeAddress1/2`, `OfficePhone`, `OfficeEmail` | `[office]` company, address1/2, phone, email |
 
 Texts are set directly, not with `freecad:autofill`: the macro runs unattended.
 

@@ -245,11 +245,10 @@ let measureFirstPoint = null; // {x,y,z} from the height/horizontal tool's
 // omits the whole box if none was set.
 const IS_STATIC_EXPORT = typeof window.__PANOS__ !== "undefined";
 
-// ScanArc branding: only meaningful on a hosted/shared static export -- the
-// desktop app has no reason to advertise scan-arc.com to whoever's using it.
+// The office's link (filled in by the web export): only on an exported site.
 if (IS_STATIC_EXPORT) {
   const brand = document.getElementById("brand");
-  if (brand) brand.hidden = false;
+  if (brand && brand.firstElementChild) brand.hidden = false;
 }
 
 const LOCAL_ZERO_KEY = "panoviewer_local_zero";

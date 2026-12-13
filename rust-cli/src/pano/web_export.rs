@@ -1,5 +1,5 @@
 //! File > Export > Web: a static bundle of the open project for an Apache
-//! host (scan-arc.com).
+//! host (the office's, see `office::Office` web settings).
 //!
 //! Layout: `index.html` (the shared page with `window.__PANOS__` and optional
 //! `window.__LOCAL_ZERO__` injected),
@@ -28,12 +28,6 @@ use crate::pano::e57_import::{Cancel, Progress};
 use crate::pano::measure::RangeImage;
 use crate::pano::panorama::Panorama;
 
-pub const HTPASSWD_USER: &str = "scanarc";
-/// Server-side base path exports are uploaded under (scan-arc.com hosting);
-/// `AuthUserFile` must be absolute. Update both if the hosting changes.
-pub const SERVER_BASE_PATH: &str =
-    "/var/www/panoviewer";
-pub const SERVER_BASE_URL: &str = "https://scan-arc.com/panoviewer";
 
 /// The shared web page, passed in so the app can use its compile-time copy.
 pub struct WebAssets<'a> {
@@ -68,9 +62,9 @@ pub fn dedupe_filename(filename: &str, used: &mut HashSet<String>) -> String {
 }
 
 /// One `{SHA}` htpasswd line (supported by Apache mod_authn_file since 2.0).
-pub fn htpasswd_line(password: &str) -> String {
+pub fn htpasswd_line(user: &str, password: &str) -> String {
     let digest = Sha1::digest(password.as_bytes());
-    format!("{HTPASSWD_USER}:{{SHA}}{}\n", base64::engine::general_purpose::STANDARD.encode(digest))
+    format!("{user}:{{SHA}}{}\n", base64::engine::general_purpose::STANDARD.encode(digest))
 }
 
 /// Range image as 8-bit RGBA PNG: R = high byte, G = low byte, B = 0, A = 255.
@@ -97,6 +91,8 @@ pub struct ExportOptions<'a> {
     /// `{"e":..,"n":..,"alt":..}` from the desktop page, baked in read-only.
     pub local_zero: Option<Value>,
     pub password: Option<&'a str>,
+    /// the login name the password belongs to
+    pub user: &'a str,
     /// Absolute server path for `AuthUserFile` (Apache requires absolute).
     pub auth_user_file: Option<&'a str>,
 }
@@ -226,7 +222,7 @@ pub fn export_web(
 
     if let Some(password) = opts.password {
         let p = dest.join(".htpasswd");
-        fs::write(&p, htpasswd_line(password)).map_err(ctx(&p))?;
+        fs::write(&p, htpasswd_line(opts.user, password)).map_err(ctx(&p))?;
         let auth_path = opts.auth_user_file.unwrap_or("/CHANGE/ME/to/the/absolute/server/path/of/this/folder/.htpasswd");
         let mut htaccess = format!(
             "AuthType Basic\nAuthName \"Password required\"\nAuthBasicProvider file\nAuthUserFile \"{auth_path}\"\nRequire valid-user\n"
@@ -275,6 +271,6 @@ mod tests {
     #[test]
     fn htpasswd() {
         // base64(sha1("secret"))
-        assert_eq!(htpasswd_line("secret"), "scanarc:{SHA}5en6G6MezRroT3XKqkdPOmY/BfQ=\n");
+        assert_eq!(htpasswd_line("client", "secret"), "client:{SHA}5en6G6MezRroT3XKqkdPOmY/BfQ=\n");
     }
 }

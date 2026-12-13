@@ -129,6 +129,9 @@ n_voxel_layers = 64
 # Georeference (docs/print-pages.md): origin_e, origin_n, origin_elevation;
 #   north_deg is set by the GUI's align tool, not by hand
 # panoramas = "cloud/scan.e57"   # or a folder of jpg/txt, never with clouds (docs/panoramas.md)
+# [office] name/company/contact/address1/address2/phone/email/website/language,
+#   [office.web] url/server_path/user, [office.templates] A3/A1 (rust-cli/src/office.rs):
+#   who makes the drawings; GUI profiles live in ~/.config/cloud2section/offices
 # files = "My House Cloud Viewer"  # the project's own folder (written by the app)
 
 [[clouds]]                  # every render uses ALL clouds unless it lists some
@@ -236,7 +239,7 @@ and credited. Explain in plain language.
   entry in `gen_licenses.py`'s `EMBEDDED`.
 - **Licence** is AGPL-3.0-or-later: never relicense to something permissive.
 - **Version**: `rust-gui/Cargo.toml` and `rust-cli/Cargo.toml`, currently
-  **0.76.6**, always equal (then build once without `--locked`).
+  **0.77.0**, always equal (then build once without `--locked`).
 
 ## Roadmap (decided, not built)
 

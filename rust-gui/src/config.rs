@@ -28,6 +28,8 @@ pub struct Config {
     pub clouds_open: bool,
     /// text and control size, 1 = the desktop's own
     pub ui_scale: f32,
+    /// office profile new projects (and projects without one) start with
+    pub default_office: String,
 }
 
 fn dir() -> Option<PathBuf> {
@@ -40,7 +42,7 @@ impl Config {
     /// Settings that are never saved (tests).
     pub fn in_memory() -> Self {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into());
-        Config { file: None, last_dir: home, appearance: Appearance::Auto, window: [1400.0, 860.0], side_width: 340.0, inspector_width: 360.0, folded: vec![], clouds_open: false, ui_scale: 1.0 }
+        Config { file: None, last_dir: home, appearance: Appearance::Auto, window: [1400.0, 860.0], side_width: 340.0, inspector_width: 360.0, folded: vec![], clouds_open: false, ui_scale: 1.0, default_office: String::new() }
     }
 
     pub fn load() -> Self {
@@ -66,6 +68,7 @@ impl Config {
             c.inspector_width = w;
         }
         c.clouds_open = v["clouds_open"].as_bool().unwrap_or(false);
+        c.default_office = v["default_office"].as_str().unwrap_or("").to_string();
         c.folded = v["folded"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
         c
     }
@@ -74,7 +77,8 @@ impl Config {
         let Some(f) = &self.file else { return };
         let a = Appearance::ALL.iter().find(|a| a.0 == self.appearance).map(|a| a.1).unwrap_or("auto");
         let v = json!({"last_dir": self.last_dir, "appearance": a, "window": self.window, "side_width": self.side_width, "ui_scale": self.ui_scale,
-            "inspector_width": self.inspector_width, "folded": self.folded, "clouds_open": self.clouds_open});
+            "inspector_width": self.inspector_width, "folded": self.folded, "clouds_open": self.clouds_open,
+            "default_office": self.default_office});
         if let Some(d) = f.parent() {
             let _ = std::fs::create_dir_all(d);
         }

@@ -2,7 +2,7 @@
 //! `info`, `export macro` and `export images`. Same stdout/stderr text and
 //! files as the Python CLI (`tests/test_rust_cli_commands.py`, tag `last-python`).
 
-use crate::project::{bundled_template_file, load_project, Project};
+use crate::project::{load_project, Project};
 use crate::pyjson::{dumps_indent2, py_eq};
 use crate::pyval::{py_fixed, py_str, truthy};
 use serde_json::Value as J;
@@ -90,7 +90,7 @@ pub fn generate_macro(proj: &Project, meta_path: &Path, macro_path: &Path, res: 
     let mut warnings = Vec::new();
     let mut variants: Option<(String, String)> = None;
     if let Some(ps) = &proj.page_template {
-        let tpl = res.join(bundled_template_file(ps));
+        let tpl = crate::project::template_path(proj, ps, res);
         let scale = if truthy(&proj.scale) { py_str(&proj.scale) } else { "1:100".into() };
         let out_dir = meta_path.parent().unwrap_or(Path::new(""));
         let ((plan, other), w) = crate::template_svg::derive_page_templates(&tpl, out_dir, &scale, proj.north_deg);

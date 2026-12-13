@@ -121,7 +121,24 @@ More details: [docs/reference.md](docs/reference.md).
   tab, follows the visitor's light or dark setting, and speaks the
   visitor's language (English, German, French or Italian; add `?lang=fr`
   to the address to choose one). Upload the whole folder, including its
-  hidden `.htaccess` and `.htpasswd` files.
+  hidden `.htaccess` and `.htpasswd` files. The web address, server folder
+  and login name come from your office (see below).
+
+## Your office
+
+**Project settings > Office** holds who makes the drawings: name, address,
+phone, email and website, the language of the clients' login PDF, where
+your panorama websites are hosted, and, if you like, your own title blocks
+(SVG) for A3 and A1. Without your own, the built-in title block shows the
+office's name and address.
+
+- **Save as office** keeps the details for other projects; then choose it
+  from the **Office** list in any project. Tick **Default for new projects**
+  and every new project, and every project without an office, starts with it.
+- Each project keeps its own copy (and copies your title blocks into its
+  folder), so it exports the same on another computer.
+- **Export...** saves the office as a file (for a colleague or the office
+  server); **Import...** adds one.
 
 ## Where files go
 

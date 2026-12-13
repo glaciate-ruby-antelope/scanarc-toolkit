@@ -88,10 +88,12 @@ panoViewer's own CLAUDE.md holds the long history behind the rules below.
   `data-i18n`, `data-i18n-title`, `data-i18n-aria`); viewer.js uses its
   `t()`. Add a word to all four languages at once.
 - The login PDF has the client (project owner name and address lines) at
-  the top left and the ScanArc letterhead at the top right, same font.
+  the top left and the office's letterhead at the top right, same font, in
+  the office's `language` (en/de/fr/it, `login_pdf::texts`).
 - Always password-protected: `.htpasswd` (`{SHA}`) + `.htaccess` with the
-  absolute `SERVER_BASE_PATH` of scan-arc.com. Hosting change: update
-  `SERVER_BASE_PATH` and `SERVER_BASE_URL` in `web_export.rs`.
+  office's absolute `[office.web] server_path`; URL from `url`, login from
+  `user`. Missing hosting refuses the export before anything is written.
+  The page's corner link is the office's `website` (none: no link).
 - The code may only hold letters, digits, - and _ (it ends up in paths and
   a URL).
 - Positions are shifted to LV95 when known, and `window.__LOCAL_ZERO__`

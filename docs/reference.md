@@ -52,7 +52,27 @@ name     = "Erdgeschoss"
 z_bottom = -0.10
 z_top    = 1.20
 # cut_z  = 1.00           # height of the bold cut line
+
+[office]                  # who makes the drawings (Project settings > Office)
+name     = "My Office"
+company  = "My Office Ltd" ; contact = "Name" ; phone = "..." ; email = "..."
+address1 = "Street 1" ; address2 = "1000 Town"
+website  = "https://example.com"
+language = "en"           # clients' login PDF: en, de, fr, it
+
+[office.web]              # where panorama websites are hosted
+url         = "https://example.com/panoramas"
+server_path = "/var/www/panoramas"   # the same folder on the server
+user        = "client"               # login name
+
+[office.templates]        # own title blocks, relative to the project file
+A3 = "My House Cloud Viewer/Office/Title_A3.svg"
 ```
+
+An own title block is an SVG like the built-in `Title_Block_A3.svg`: text
+marked `freecad:editable="..."` is filled in by the macro (`ProjectName`,
+`PlanNr`, `OfficeName`, `OfficeAddress1`, ... ; see the built-in file).
+Keep its `NorthSign` and `Block_Scale_bar_50` / `_100` groups.
 
 Each facade, section and plan can also set its own `cell_size`,
 `render_mode`, `point_size`, `clouds` (which clouds to use), `building`,

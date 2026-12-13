@@ -67,6 +67,14 @@ pub fn export_web(toml: &Path, code: &str, location: Option<&Path>) -> R<(String
         return Err(err("The project code may only use letters, digits, - and _."));
     }
     let (src, st, files) = project_source(toml)?;
+    let office = &st.project.office;
+    let missing = office.web_missing();
+    if !missing.is_empty() {
+        return Err(err(format!(
+            "The office's web hosting is not set ({}): fill it in under Project settings > Office.",
+            missing.join(", ")
+        )));
+    }
     let root = crate::folders::sub(files.as_deref(), crate::folders::PANORAMAS);
     if source::needs_import(&src, root.as_deref()) {
         source::import(&src, root.as_deref(), &printer(), &|_| {}).map_err(err)?;
@@ -114,14 +122,29 @@ pub fn export_web(toml: &Path, code: &str, location: Option<&Path>) -> R<(String
     // the browser tab tells the client's projects apart ("RUE - Pano Viewer");
     // the code is letters, digits, - and _ only (checked above)
     let index = index.replacen("<title>Pano Viewer</title>", &format!("<title>{code} - Pano Viewer</title>"), 1);
+    // the office's link, bottom right
+    let index = match office.website.as_str() {
+        "" => index,
+        site => {
+            let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+            let label = if office.name.is_empty() { site.trim_start_matches("https://").trim_start_matches("http://") } else { &office.name };
+            index.replacen(
+                "<div id=\"brand\" hidden></div>",
+                &format!("<div id=\"brand\" hidden><a href=\"{}\" target=\"_blank\" rel=\"noopener\">{}</a></div>", esc(site), esc(label)),
+                1,
+            )
+        }
+    };
     let assets = web_export::WebAssets { index_html: &index, viewer_js: &viewer, three_js: &three };
     let password = login_pdf::generate_password();
-    let auth_user_file = format!("{}/{folder_name}/.htpasswd", web_export::SERVER_BASE_PATH);
-    let url = format!("{}/{folder_name}/", web_export::SERVER_BASE_URL);
+    let auth_user_file = format!("{}/{folder_name}/.htpasswd", office.web_server_path.trim_end_matches('/'));
+    let url = format!("{}/{folder_name}/", office.web_url.trim_end_matches('/'));
+    let user = office.web_user();
     let opts = web_export::ExportOptions {
         range_dir: opened.range_dir.as_deref(),
         local_zero,
         password: Some(&password),
+        user,
         auth_user_file: Some(&auth_user_file),
     };
     web_export::export_web(&panos, &dest, &assets, &opts, &printer(), &|| false).map_err(err)?;
@@ -136,7 +159,7 @@ pub fn export_web(toml: &Path, code: &str, location: Option<&Path>) -> R<(String
     let pdf_path = location.join(format!("{folder_name} Pano Viewer.pdf"));
     let dmy = { let t: Vec<&str> = today.split('-').collect(); format!("{}.{}.{}", t[2], t[1], t[0]) };
     let client = [p.owner_name.as_str(), p.owner_address1.as_str(), p.owner_address2.as_str()];
-    let pdf = login_pdf::login_pdf(&client, &dmy, code, &url, web_export::HTPASSWD_USER, &password);
+    let pdf = login_pdf::login_pdf(office, &client, &dmy, code, &url, user, &password);
     match std::fs::write(&pdf_path, pdf) {
         Ok(()) => {
             use std::os::unix::fs::PermissionsExt;
@@ -145,8 +168,7 @@ pub fn export_web(toml: &Path, code: &str, location: Option<&Path>) -> R<(String
         }
         Err(e) => {
             warnings.push(format!(
-                "Could not write the login PDF ({e}). Write these down, they are saved nowhere else: URL {url}, user {}, password {password}",
-                web_export::HTPASSWD_USER
+                "Could not write the login PDF ({e}). Write these down, they are saved nowhere else: URL {url}, user {user}, password {password}"
             ));
         }
     }

@@ -155,9 +155,8 @@
     #compass .pivot { fill: #fff; }
     #compass .label { fill: #fff; font: 700 7px system-ui, sans-serif; text-anchor: middle; }
 
-    /* Static web-export branding only -- shown by viewer.js (IS_STATIC_EXPORT)
-       since the desktop app has no reason to advertise scan-arc.com to
-       whoever's using it. */
+    /* The office's link, filled in by the web export (office website) and
+       shown by viewer.js on an exported site only. */
     #brand {
       position: absolute; right: 12px; bottom: 12px;
       font-size: 11px; background: rgba(0,0,0,0.45); border-radius: 6px;
@@ -286,7 +285,7 @@
       </svg>
     </div>
     <div id="hint">Drag a folder of BLK360 .jpg + .txt files, or a .e57 with photos, here<br>(or use File &rarr; Open)</div>
-    <div id="brand" hidden><a href="https://scan-arc.com" target="_blank" rel="noopener">ScanArc</a></div>
+    <div id="brand" hidden></div>
   </div>
   <script>
     // Classic (non-module) scripts throughout: real browsers block ES module

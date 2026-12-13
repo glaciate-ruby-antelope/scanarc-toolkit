@@ -128,6 +128,10 @@ pub enum FileAct {
     Panoramas,
     /// where to save the new project for this folder of 360 jpgs
     NewPano(PathBuf),
+    /// Project settings > Office: an own title block for this paper size
+    OfficeTemplate(&'static str),
+    OfficeImport,
+    OfficeExport,
 }
 
 /// Which files a file dialog offers.
@@ -136,6 +140,7 @@ pub enum Pick {
     Toml,
     Clouds,
     Panoramas,
+    Svg,
 }
 
 /// What a file dialog should ask for.
@@ -194,6 +199,7 @@ pub fn system_file_dialog(ctx: &egui::Context, parent: Option<ParentWindow>) -> 
                 Pick::Clouds => d.add_filter("Point clouds", &["laz", "las", "e57", "LAZ", "LAS", "E57"]),
                 Pick::Panoramas => d.add_filter("Panoramas (.e57 or 360 jpg)", &["e57", "E57", "jpg", "JPG", "jpeg", "JPEG"]),
                 Pick::Toml => d.add_filter("TOML files", &["toml"]),
+                Pick::Svg => d.add_filter("SVG title block", &["svg", "SVG"]),
             };
             if !r.save {
                 d = d.add_filter("All files", &["*"]);
@@ -284,6 +290,8 @@ pub struct Settings {
     pub tab: usize,
     /// middle of a georeferenced scan (E, N)
     pub scan: Option<[f64; 2]>,
+    /// the saved office profiles (Office tab)
+    pub profiles: Vec<c2s::office::Office>,
 }
 
 pub struct App {
@@ -1040,6 +1048,7 @@ impl App {
                 self.s.claim_own_files(None);
                 self.reset_view();
                 self.unsaved = true;
+                self.default_office();
             }
             FileAct::Open => self.load_project(&first),
             FileAct::Save(next) => {
@@ -1061,6 +1070,54 @@ impl App {
                 self.write_project();
                 self.pano_tab = true;
             }
+            FileAct::OfficeTemplate(paper) => {
+                if let Some(st) = self.settings.as_mut() {
+                    let t = if paper == "A1" { &mut st.p.office.template_a1 } else { &mut st.p.office.template_a3 };
+                    *t = first.to_string_lossy().into_owned();
+                }
+            }
+            FileAct::OfficeImport => match c2s::office::read_file(&first).and_then(|o| c2s::office::save_profile(&o).map(|_| o)) {
+                Ok(o) => {
+                    if let Some(st) = self.settings.as_mut() {
+                        st.profiles = c2s::office::list_profiles();
+                        st.p.office = o.clone();
+                    }
+                    self.say(format!("Imported the office \"{}\": it is now in your saved offices.", o.name), 6);
+                }
+                Err(e) => self.warn("Could not import the office", e),
+            },
+            FileAct::OfficeExport => {
+                let Some(st) = self.settings.as_ref() else { return };
+                let mut o = st.p.office.clone();
+                if let Some(base) = self.s.toml_path.as_deref().and_then(Path::parent) {
+                    for t in [&mut o.template_a3, &mut o.template_a1] {
+                        if !t.is_empty() {
+                            *t = base.join(&*t).to_string_lossy().into_owned();
+                        }
+                    }
+                }
+                let file = if first.to_string_lossy().ends_with(".toml") { first.clone() } else { first.with_file_name(c2s::office::profile_file_name(&o.name)) };
+                match c2s::office::write_file(&o, &file) {
+                    Ok(()) => self.say(format!("Exported the office to {}", file.display()), 6),
+                    Err(e) => self.warn("Could not export the office", e),
+                }
+            }
+        }
+    }
+
+    /// A project without an office gets the default one (Project settings >
+    /// Office), as an unsaved change: the file is only written on Save.
+    fn default_office(&mut self) {
+        if !self.s.state.project.office.is_empty() || self.cfg.default_office.is_empty() {
+            return;
+        }
+        let Some(o) = c2s::office::find_profile(&self.cfg.default_office) else { return };
+        match self.s.apply_office(&o) {
+            Ok(()) => {
+                self.mark_dirty();
+                self.say(format!("Office \"{}\" added to this project (your default office). Save to keep it.", o.name), 8);
+            }
+            Err(e) => self.warn("Could not add the default office", e),
         }
     }
 
@@ -1202,6 +1259,7 @@ impl App {
             );
             self.ask("Shared images folder", text, vec![("Own folder", Some(Act::OwnFolder)), ("Keep sharing", None)]);
         }
+        self.default_office();
         if self.s.state.clouds.is_empty() {
             return;
         }
@@ -1901,7 +1959,7 @@ impl App {
         let p = self.s.state.project.clone();
         let origin = [p.origin_e, p.origin_n, p.origin_elevation].map(state::fmt_origin);
         let scan = self.scan_centre;
-        self.settings = Some(Settings { p, origin, tab: 0, scan });
+        self.settings = Some(Settings { p, origin, tab: 0, scan, profiles: c2s::office::list_profiles() });
     }
 
     pub fn save_settings(&mut self) {
@@ -1932,6 +1990,19 @@ impl App {
         st.p.north_deg = old.north_deg;
         st.p.name = old.name.clone();
         st.p.output_dir = old.output_dir.clone();
+        if st.p.office != old.office {
+            // the project keeps its own copy of the office's title blocks
+            let office = std::mem::take(&mut st.p.office);
+            let keep = std::mem::replace(&mut self.s.state.project.office, old.office.clone());
+            match self.s.apply_office(&office) {
+                Ok(()) => st.p.office = std::mem::replace(&mut self.s.state.project.office, keep),
+                Err(e) => {
+                    self.s.state.project.office = keep;
+                    st.p.office = office;
+                    self.warn("Could not copy the title block", e);
+                }
+            }
+        }
         if st.p == old {
             return;
         }

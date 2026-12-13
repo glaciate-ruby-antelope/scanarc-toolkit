@@ -150,6 +150,9 @@ pub struct ProjectFields {
     /// TOML); empty = the old layout (renders in `sections`, exports beside
     /// the TOML). See `folders`.
     pub files: String,
+    /// The office making the drawings (`[office]`); title block paths
+    /// relative to the TOML. Empty = none.
+    pub office: crate::office::Office,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -176,6 +179,7 @@ impl State {
                 origin_e: None, origin_n: None, origin_elevation: None, north_deg: 0.0,
                 panoramas: String::new(),
                 files: String::new(),
+                office: Default::default(),
             },
             clouds: vec![], facades: vec![], sections: vec![], plans: vec![],
         }
@@ -355,6 +359,7 @@ pub fn load(path: &Path, today: &str) -> R<State> {
             north_deg: opt_num(p, "north_deg")?.unwrap_or(0.0),
             panoramas: text_or(p, "panoramas", ""),
             files: text_or(p, "files", ""),
+            office: crate::office::Office::from_document(&data),
         },
         clouds,
         facades: all("facades", Kind::Facade)?,
@@ -488,6 +493,7 @@ pub fn to_toml(s: &State) -> String {
         l.push(format!("files          = {}", quote(&p.files)));
     }
     l.push(String::new());
+    l.extend(p.office.toml_lines());
     for c in &s.clouds {
         l.push("[[clouds]]".into());
         l.push(format!("name = {}", quote(&c.name)));

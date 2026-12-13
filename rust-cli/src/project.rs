@@ -233,6 +233,10 @@ pub struct Project {
     /// The project's own folder ("<toml stem> Cloud Viewer"), when the TOML
     /// names one (`files = ...`): exports and panoramas go there.
     pub files_dir: Option<PathBuf>,
+    /// The office making the drawings (`[office]`; empty when absent).
+    pub office: crate::office::Office,
+    /// The TOML's folder: the office's title block paths are relative to it.
+    pub base_dir: PathBuf,
 }
 
 // ── Name rules ──────────────────────────────────────────────────────────
@@ -459,9 +463,16 @@ pub fn z0_altitude_text(p: &Project) -> Option<String> {
 /// Which bundled template `bundled_template_path(paper_size)` picks.
 pub fn bundled_template_file(paper_size: &Value) -> &'static str {
     match paper_size.as_str() {
-        Some("A1") => "ScanArc_Template_A1.svg",
-        _ => "ScanArc_Template_A3.svg",
+        Some("A1") => "Title_Block_A1.svg",
+        _ => "Title_Block_A3.svg",
     }
+}
+
+/// The title block a project's pages use: the office's own for this paper
+/// size when it has one, else the bundled one (`res` = resources folder).
+pub fn template_path(p: &Project, paper_size: &Value, res: &Path) -> PathBuf {
+    p.office.template_for(paper_size.as_str().unwrap_or(""), &p.base_dir)
+        .unwrap_or_else(|| res.join(bundled_template_file(paper_size)))
 }
 
 // ── Paths: Python `Path.resolve()` (strict=False) ───────────────────────
@@ -927,6 +938,8 @@ pub fn load_project(toml_path: &Path) -> R<Project> {
         origin_elevation: opt_f("origin_elevation")?,
         north_deg: fl("north_deg", 0.0)?,
         files_dir: proj.get("files").and_then(Value::as_str).filter(|f| !f.is_empty()).map(|f| py_resolve(&base.join(f))),
+        office: crate::office::Office::from_document(&data),
+        base_dir: base,
     })
 }
 

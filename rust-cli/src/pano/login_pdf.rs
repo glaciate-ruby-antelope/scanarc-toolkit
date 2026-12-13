@@ -1,7 +1,7 @@
 //! The one-page client login PDF for a
 //! password-protected Export > Web bundle (the client's name and address at
-//! the top left, ScanArc letterhead at the top right, export date, project
-//! code, then URL / username / password).
+//! the top left, the office's letterhead at the top right, export date,
+//! project code, then URL / username / password), in the office's language.
 //!
 //! Content and order follow `docs/TemplateWebLogin.odt`; margins are 3.5 cm left
 //! (hole punching), 2 cm elsewhere. Drawn directly with the
@@ -17,16 +17,19 @@ use crate::pano::helvetica_widths::{HELVETICA, HELVETICA_BOLD};
 /// No visually ambiguous characters (0/O, 1/l/I): the client copies this by hand.
 const PASSWORD_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
 
-const COMPANY_LINES: [&str; 6] = [
-    "ScanArc GmbH",
-    "Léo Collomb",
-    "Gäuggelistrasse 37",
-    "7000 Chur",
-    "+41 81 508 14 01",
-    "office@scan-arc.com",
-];
-const INTRO_TEXT: &str =
-    "Der Zugang zum Online-Panorama-Viewer ist durch die folgenden Anmeldedaten geschützt.";
+/// Intro, then the labels for address, user name and password.
+fn texts(language: &str) -> [&'static str; 4] {
+    match language {
+        "de" => ["Der Zugang zum Online-Panorama-Viewer ist durch die folgenden Anmeldedaten geschützt.",
+                 "Internetadresse", "Benutzername", "Passwort"],
+        "fr" => ["L'accès au visualiseur de panoramas en ligne est protégé par les identifiants suivants.",
+                 "Adresse internet", "Nom d'utilisateur", "Mot de passe"],
+        "it" => ["L'accesso al visualizzatore di panorami online è protetto dalle seguenti credenziali.",
+                 "Indirizzo internet", "Nome utente", "Password"],
+        _ => ["Access to the online panorama viewer is protected by the following login details.",
+              "Web address", "User name", "Password"],
+    }
+}
 
 /// A random 14-character client-facing password (OS randomness).
 pub fn generate_password() -> String {
@@ -114,6 +117,7 @@ impl Writer {
 /// the client's name and address lines (the project's owner; empty lines
 /// are left out), in the letterhead's font.
 pub fn login_pdf(
+    office: &crate::office::Office,
     client: &[&str],
     export_date: &str,
     project_code: &str,
@@ -134,7 +138,8 @@ pub fn login_pdf(
     for (i, line) in client.iter().enumerate() {
         w.text(left, top - 10.0 - 13.0 * i as f32, line, Font::Regular, 10.0);
     }
-    for line in COMPANY_LINES {
+    let [intro, url_label, user_label, password_label] = texts(office.language());
+    for line in office.letterhead() {
         let size = 10.0;
         let baseline = y - size; // first baseline = top - font size
         w.text(right - text_width(line, Font::Regular, size), baseline, line, Font::Regular, size);
@@ -152,7 +157,7 @@ pub fn login_pdf(
     y -= 14.4 + 18.0;
 
     // Intro: 11 pt on 12 pt leading, wrapped, spaceAfter 14.
-    for line in wrap(INTRO_TEXT, Font::Regular, 11.0, width) {
+    for line in wrap(intro, Font::Regular, 11.0, width) {
         w.text(left, y - 11.0, &line, Font::Regular, 11.0);
         y -= 12.0;
     }
@@ -163,7 +168,7 @@ pub fn login_pdf(
     let table_x = left + (width - 15.0 * CM) / 2.0;
     let value_x = table_x + 4.0 * CM;
     let rows: [(&str, &str, f32); 3] =
-        [("Internetadresse", url, 14.0), ("Benutzername", username, 13.2), ("Passwort", password, 13.2)];
+        [(url_label, url, 14.0), (user_label, username, 13.2), (password_label, password, 13.2)];
     let mut link_rect = None;
     for (i, (label, value, leading)) in rows.iter().enumerate() {
         let baseline = y - 4.0 - 11.0;
@@ -221,7 +226,10 @@ pub fn login_pdf(
     pdf.type1_font(f2)
         .base_font(Name(b"Helvetica-Bold"))
         .encoding_predefined(Name(b"WinAnsiEncoding"));
-    let title = format!("ScanArc PanoViewer – {project_code}");
+    let title = match office.name.as_str() {
+        "" => format!("Pano Viewer – {project_code}"),
+        n => format!("{n} Pano Viewer – {project_code}"),
+    };
     pdf.document_info(info).title(TextStr(&title));
     pdf.stream(content_id, &w.content.finish());
     pdf.finish()
@@ -246,10 +254,12 @@ mod tests {
 
     #[test]
     fn pdf_is_well_formed() {
-        let b = login_pdf(&["Anna Muster", "Musterweg 1", ""], "20.11.2026", "001", "https://scan-arc.com/panoviewer/x/", "scanarc", "abc");
+        let office = crate::office::Office { name: "Muster".into(), company: "Muster AG".into(), language: "fr".into(), ..Default::default() };
+        let b = login_pdf(&office, &["Anna Muster", "Musterweg 1", ""], "20.11.2026", "001", "https://example.com/pano/x/", "client", "abc");
         assert!(b.starts_with(b"%PDF-"));
         let s = String::from_utf8_lossy(&b);
-        assert!(s.contains("/URI (https://scan-arc.com/panoviewer/x/)"));
+        assert!(s.contains("/URI (https://example.com/pano/x/)"));
+        assert!(s.contains("Mot de passe") && s.contains("Muster AG"));
         assert!(s.contains("WinAnsiEncoding"));
     }
 }

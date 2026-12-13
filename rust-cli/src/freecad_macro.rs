@@ -301,9 +301,7 @@ pub fn render_macro(
     let elements: Vec<J> = layout["elements"].as_array().cloned().unwrap_or_default();
     let project_label = s(layout, "project");
     let page_template: Option<String> = proj.and_then(|p| {
-        p.page_template.as_ref().map(|ps| {
-            resources_dir.join(crate::project::bundled_template_file(ps)).to_string_lossy().into_owned()
-        })
+        p.page_template.as_ref().map(|ps| crate::project::template_path(p, ps, resources_dir).to_string_lossy().into_owned())
     });
     let tile_big_png = proj.map(|p| p.tile_big_png).unwrap_or(false);
 
@@ -539,7 +537,7 @@ pub fn render_macro(
             let n = number_repr.clone();
             let plan_nr = format!("{} {n} {name} {paper_size} {scale}", py_str(&p.project_code)).trim().replace(':', "-");
             let building = lookup(&building_by[k].1, name).cloned().unwrap_or_default();
-            let texts = vec![
+            let mut texts = vec![
                 ("ProjectName", py_repr(&p.project_title)),
                 ("ProjectStreet", py_repr(&p.project_street)),
                 ("ProjectTown", py_repr(&p.project_town)),
@@ -557,6 +555,8 @@ pub fn render_macro(
                 ("Scale", rs(&scale)),
                 ("PlanNr", rs(&plan_nr)),
             ];
+            // the office's letterhead (blank without an office)
+            texts.extend(p.office.template_texts().map(|(k, v)| (k, rs(v))));
             lines.push(format!("_toprint = _upsert_group({}, {})", rs(&format!("{base}ToPrint")), rs(&format!("{n} to print"))));
             lines.push("_nest(_level, _toprint)".into());
             if kind == "plan" {
