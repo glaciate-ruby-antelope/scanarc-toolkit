@@ -1,6 +1,6 @@
 [package]
 name = "cloud2section-gui"
-version = "0.77.0"
+version = "0.77.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "cloud2section desktop app (egui)"

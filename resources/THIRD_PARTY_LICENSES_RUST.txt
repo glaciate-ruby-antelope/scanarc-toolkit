@@ -141,7 +141,7 @@ THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR 
 Except as contained in this notice, the names of Gnome, the Gnome Foundation, and Bitstream Inc., shall not be used in advertising or otherwise to promote the sale, use or other dealings in this Font Software without prior written authorization from the Gnome Foundation or Bitstream Inc., respectively. For further information, contact: fonts at gnome dot org.
 
 ============================================================================
-Used by: ab_glyph 0.2.32 (LICENSE), ab_glyph_rasterizer 0.1.10 (LICENSE), arboard 3.7.0 (LICENSE-APACHE.txt), color 0.3.3 (LICENSE-APACHE), fdeflate 0.3.7 (LICENSE-APACHE), fearless_simd 0.4.1 (LICENSE-APACHE), half 2.7.1 (LICENSE-APACHE), image 0.25.10 (LICENSE-APACHE), linebender_resource_handle 0.1.1 (LICENSE-APACHE), miniz_oxide 0.8.9 (LICENSE-APACHE.md), miniz_oxide 0.9.1 (LICENSE-APACHE.md), naga 30.0.2 (LICENSE.APACHE), naga-types 30.0.2 (LICENSE.APACHE), owned_ttf_parser 0.25.1 (LICENSE), pin-project-lite 0.2.19 (LICENSE-APACHE), raw-window-handle 0.6.2 (LICENSE-APACHE.md), vello_common 0.2.0 (LICENSE-APACHE), vello_cpu 0.2.0 (LICENSE-APACHE), wgpu 30.0.2 (LICENSE.APACHE), wgpu-core 30.0.2 (LICENSE.APACHE), wgpu-core-deps-windows-linux-android 30.0.2 (LICENSE.APACHE), wgpu-hal 30.0.2 (LICENSE.APACHE), wgpu-naga-bridge 30.0.2 (LICENSE.APACHE), wgpu-types 30.0.2 (LICENSE.APACHE)
+Used by: ab_glyph 0.2.33 (LICENSE), ab_glyph_rasterizer 0.1.10 (LICENSE), arboard 3.7.0 (LICENSE-APACHE.txt), color 0.3.3 (LICENSE-APACHE), fdeflate 0.3.7 (LICENSE-APACHE), fearless_simd 0.4.1 (LICENSE-APACHE), half 2.7.1 (LICENSE-APACHE), image 0.25.10 (LICENSE-APACHE), linebender_resource_handle 0.1.1 (LICENSE-APACHE), miniz_oxide 0.8.9 (LICENSE-APACHE.md), miniz_oxide 0.9.1 (LICENSE-APACHE.md), naga 30.0.2 (LICENSE.APACHE), naga-types 30.0.2 (LICENSE.APACHE), owned_ttf_parser 0.25.3 (LICENSE), pin-project-lite 0.2.19 (LICENSE-APACHE), raw-window-handle 0.6.2 (LICENSE-APACHE.md), vello_common 0.2.0 (LICENSE-APACHE), vello_cpu 0.2.0 (LICENSE-APACHE), wgpu 30.0.2 (LICENSE.APACHE), wgpu-core 30.0.2 (LICENSE.APACHE), wgpu-core-deps-windows-linux-android 30.0.2 (LICENSE.APACHE), wgpu-hal 30.0.2 (LICENSE.APACHE), wgpu-naga-bridge 30.0.2 (LICENSE.APACHE), wgpu-types 30.0.2 (LICENSE.APACHE)
 ============================================================================
 
 Apache License
@@ -322,7 +322,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 ============================================================================
-Used by: accesskit 0.25.2 (Apache-2.0.txt), accesskit_atspi_common 0.21.2 (Apache-2.0.txt), accesskit_consumer 0.39.3 (Apache-2.0.txt), accesskit_unix 0.24.2 (Apache-2.0.txt), accesskit_winit 0.34.3 (Apache-2.0.txt), as-raw-xcb-connection 1.0.1 (LICENSE-APACHE), atspi 0.29.0 (LICENSE-APACHE2.txt), atspi-common 0.13.0 (LICENSE-APACHE2.txt), atspi-proxies 0.13.0 (LICENSE-APACHE2.txt), codespan-reporting 0.13.1 (LICENSE), crc32c 0.6.9 (LICENSE-APACHE), ecolor 0.37.0 (Apache-2.0.txt), eframe 0.37.0 (Apache-2.0.txt), egui 0.37.0 (Apache-2.0.txt), egui-wgpu 0.37.0 (Apache-2.0.txt), egui-winit 0.37.0 (Apache-2.0.txt), egui_glow 0.37.0 (Apache-2.0.txt), egui_system_font_provider 0.37.0 (Apache-2.0.txt), emath 0.37.0 (Apache-2.0.txt), epaint 0.37.0 (Apache-2.0.txt), kurbo 0.13.1 (LICENSE-APACHE), nohash-hasher 0.2.0 (LICENSE-APACHE), peniko 0.6.1 (LICENSE-APACHE), polycool 0.4.0 (LICENSE-APACHE), profiling 1.0.18 (Apache-2.0.txt), self_cell 1.3.0 (LICENSE-APACHE), siphasher 1.0.4 (LICENSE-APACHE), spirv 0.4.0+sdk-1.4.341.0 (Apache-2.0.txt), static_assertions 1.1.0 (LICENSE-APACHE), sys-locale 0.3.2 (LICENSE-APACHE), tinyvec 1.13.3 (LICENSE-APACHE.md), utf8_iter 1.1.0 (LICENSE-APACHE), utf_types 1.0.0 (LICENSE-APACHE), x11rb 0.13.2 (LICENSE-APACHE), x11rb-protocol 0.13.2 (LICENSE-APACHE), zune-core 0.5.4 (LICENSE-APACHE), zune-jpeg 0.5.15 (LICENSE-APACHE)
+Used by: accesskit 0.25.2 (Apache-2.0.txt), accesskit_atspi_common 0.21.2 (Apache-2.0.txt), accesskit_consumer 0.39.3 (Apache-2.0.txt), accesskit_unix 0.24.2 (Apache-2.0.txt), accesskit_winit 0.34.3 (Apache-2.0.txt), as-raw-xcb-connection 1.0.1 (LICENSE-APACHE), atspi 0.29.0 (LICENSE-APACHE2.txt), atspi-common 0.13.0 (LICENSE-APACHE2.txt), atspi-proxies 0.13.0 (LICENSE-APACHE2.txt), codespan-reporting 0.13.1 (LICENSE), crc32c 0.6.9 (LICENSE-APACHE), ecolor 0.37.0 (Apache-2.0.txt), eframe 0.37.0 (Apache-2.0.txt), egui 0.37.0 (Apache-2.0.txt), egui-wgpu 0.37.0 (Apache-2.0.txt), egui-winit 0.37.0 (Apache-2.0.txt), egui_glow 0.37.0 (Apache-2.0.txt), egui_system_font_provider 0.37.0 (Apache-2.0.txt), emath 0.37.0 (Apache-2.0.txt), epaint 0.37.0 (Apache-2.0.txt), kurbo 0.13.1 (LICENSE-APACHE), nohash-hasher 0.2.0 (LICENSE-APACHE), peniko 0.6.1 (LICENSE-APACHE), polycool 0.4.0 (LICENSE-APACHE), profiling 1.0.18 (Apache-2.0.txt), self_cell 1.3.0 (LICENSE-APACHE), siphasher 1.0.5 (LICENSE-APACHE), spirv 0.4.0+sdk-1.4.341.0 (Apache-2.0.txt), static_assertions 1.1.0 (LICENSE-APACHE), sys-locale 0.3.2 (LICENSE-APACHE), tinyvec 1.13.3 (LICENSE-APACHE.md), utf8_iter 1.1.0 (LICENSE-APACHE), utf_types 1.0.0 (LICENSE-APACHE), x11rb 0.13.2 (LICENSE-APACHE), x11rb-protocol 0.13.2 (LICENSE-APACHE), zune-core 0.5.4 (LICENSE-APACHE), zune-jpeg 0.5.15 (LICENSE-APACHE)
 ============================================================================
 
 Apache License
@@ -751,7 +751,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ============================================================================
-Used by: adler2 2.0.1 (LICENSE-MIT), allocator-api2 0.2.22 (LICENSE-MIT), async-channel 2.5.0 (LICENSE-MIT), async-executor 1.14.1 (LICENSE-MIT), async-io 2.6.0 (LICENSE-MIT), async-lock 3.5.0 (LICENSE-MIT), async-process 2.6.0 (LICENSE-MIT), async-recursion 1.2.0 (LICENSE-MIT), async-signal 0.2.15 (LICENSE-MIT), async-task 4.8.0 (LICENSE-MIT), async-trait 0.1.92 (LICENSE-MIT), atomic-waker 1.1.2 (LICENSE-MIT), blocking 1.7.0 (LICENSE-MIT), concurrent-queue 2.5.0 (LICENSE-MIT), displaydoc 0.2.7 (LICENSE-MIT), endi 1.1.1 (LICENSE-MIT), event-listener 5.4.2 (LICENSE-MIT), event-listener-strategy 0.5.4 (LICENSE-MIT), fastrand 2.5.0 (LICENSE-MIT), futures-lite 2.7.0 (LICENSE-MIT), glow 0.17.0 (LICENSE-MIT), itoa 1.0.19 (LICENSE-MIT), khronos-egl 6.0.0 (LICENSE-MIT), linux-raw-sys 0.12.1 (LICENSE-MIT), linux-raw-sys 0.4.15 (LICENSE-MIT), once_cell 1.21.4 (LICENSE-MIT), ordered-stream 0.2.0 (LICENSE-MIT), parking 2.2.1 (LICENSE-MIT), pin-project-lite 0.2.19 (LICENSE-MIT), piper 0.2.5 (LICENSE-MIT), polling 3.12.0 (LICENSE-MIT), proc-macro-crate 3.5.0 (LICENSE-MIT), proc-macro2 1.0.107 (LICENSE-MIT), quote 1.0.47 (LICENSE-MIT), rustc-hash 1.1.0 (LICENSE-MIT), rustc-hash 2.1.4 (LICENSE-MIT), rustix 0.38.44 (LICENSE-MIT), rustix 1.1.6 (LICENSE-MIT), serde 1.0.229 (LICENSE-MIT), serde_core 1.0.229 (LICENSE-MIT), serde_derive 1.0.229 (LICENSE-MIT), serde_json 1.0.157 (LICENSE-MIT), serde_repr 0.1.21 (LICENSE-MIT), smol_str 0.2.2 (LICENSE-MIT), syn 2.0.119 (LICENSE-MIT), syn 3.0.10 (LICENSE-MIT), thiserror 1.0.69 (LICENSE-MIT), thiserror 2.0.21 (LICENSE-MIT), thiserror-impl 1.0.69 (LICENSE-MIT), thiserror-impl 2.0.21 (LICENSE-MIT), unicode-ident 1.0.27 (LICENSE-MIT), x11-dl 2.21.0 (LICENSE-MIT), zbus-lockstep 0.5.2 (LICENSE-MIT), zbus-lockstep-macros 0.5.2 (LICENSE-MIT), zmij 1.0.23 (LICENSE-MIT), zvariant_utils 4.2.0 (LICENSE)
+Used by: adler2 2.0.1 (LICENSE-MIT), allocator-api2 0.2.22 (LICENSE-MIT), async-channel 2.5.0 (LICENSE-MIT), async-executor 1.14.1 (LICENSE-MIT), async-io 2.6.0 (LICENSE-MIT), async-lock 3.5.0 (LICENSE-MIT), async-process 2.6.0 (LICENSE-MIT), async-recursion 1.2.0 (LICENSE-MIT), async-signal 0.2.15 (LICENSE-MIT), async-task 4.8.0 (LICENSE-MIT), async-trait 0.1.92 (LICENSE-MIT), atomic-waker 1.1.2 (LICENSE-MIT), blocking 1.7.0 (LICENSE-MIT), concurrent-queue 2.5.0 (LICENSE-MIT), displaydoc 0.2.7 (LICENSE-MIT), endi 1.1.1 (LICENSE-MIT), event-listener 5.4.2 (LICENSE-MIT), event-listener-strategy 0.5.4 (LICENSE-MIT), fastrand 2.5.0 (LICENSE-MIT), futures-lite 2.7.0 (LICENSE-MIT), glow 0.17.0 (LICENSE-MIT), itoa 1.0.19 (LICENSE-MIT), khronos-egl 6.0.0 (LICENSE-MIT), linux-raw-sys 0.12.1 (LICENSE-MIT), linux-raw-sys 0.4.15 (LICENSE-MIT), once_cell 1.21.4 (LICENSE-MIT), ordered-stream 0.2.0 (LICENSE-MIT), parking 2.2.1 (LICENSE-MIT), pin-project-lite 0.2.19 (LICENSE-MIT), piper 0.2.5 (LICENSE-MIT), polling 3.12.0 (LICENSE-MIT), proc-macro-crate 3.5.0 (LICENSE-MIT), proc-macro2 1.0.107 (LICENSE-MIT), quote 1.0.47 (LICENSE-MIT), rustc-hash 1.1.0 (LICENSE-MIT), rustc-hash 2.1.4 (LICENSE-MIT), rustix 0.38.44 (LICENSE-MIT), rustix 1.1.6 (LICENSE-MIT), serde 1.0.230 (LICENSE-MIT), serde_core 1.0.230 (LICENSE-MIT), serde_derive 1.0.230 (LICENSE-MIT), serde_json 1.0.157 (LICENSE-MIT), serde_repr 0.1.21 (LICENSE-MIT), smol_str 0.2.2 (LICENSE-MIT), syn 2.0.119 (LICENSE-MIT), syn 3.0.10 (LICENSE-MIT), thiserror 1.0.69 (LICENSE-MIT), thiserror 2.0.21 (LICENSE-MIT), thiserror-impl 1.0.69 (LICENSE-MIT), thiserror-impl 2.0.21 (LICENSE-MIT), unicode-ident 1.0.27 (LICENSE-MIT), x11-dl 2.21.0 (LICENSE-MIT), zbus-lockstep 0.5.2 (LICENSE-MIT), zbus-lockstep-macros 0.5.2 (LICENSE-MIT), zmij 1.0.23 (LICENSE-MIT), zvariant_utils 4.2.0 (LICENSE)
 ============================================================================
 
 Permission is hereby granted, free of charge, to any
@@ -779,7 +779,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ============================================================================
-Used by: ahash 0.8.16 (LICENSE-APACHE), arrayvec 0.7.9 (LICENSE-APACHE), async-channel 2.5.0 (LICENSE-APACHE), async-executor 1.14.1 (LICENSE-APACHE), async-io 2.6.0 (LICENSE-APACHE), async-lock 3.5.0 (LICENSE-APACHE), async-process 2.6.0 (LICENSE-APACHE), async-recursion 1.2.0 (LICENSE-APACHE), async-signal 0.2.15 (LICENSE-APACHE), async-task 4.8.0 (LICENSE-APACHE), atomic-waker 1.1.2 (LICENSE-APACHE), base64 0.23.1 (LICENSE-APACHE), bitflags 2.13.2 (LICENSE-APACHE), blocking 1.7.0 (LICENSE-APACHE), cfg-if 1.0.5 (LICENSE-APACHE), concurrent-queue 2.5.0 (LICENSE-APACHE), crossbeam-deque 0.8.8 (LICENSE-APACHE), crossbeam-epoch 0.9.21 (LICENSE-APACHE), crossbeam-utils 0.8.23 (LICENSE-APACHE), displaydoc 0.2.7 (LICENSE-APACHE), either 1.19.0 (LICENSE-APACHE), equivalent 1.0.3 (LICENSE-APACHE), errno 0.3.15 (LICENSE-APACHE), euclid 0.22.14 (LICENSE-APACHE), event-listener 5.4.2 (LICENSE-APACHE), event-listener-strategy 0.5.4 (LICENSE-APACHE), fastrand 2.5.0 (LICENSE-APACHE), fixedbitset 0.5.9 (LICENSE-APACHE), flate2 1.1.11 (LICENSE-APACHE), fontique 0.11.1 (LICENSE-APACHE), form_urlencoded 1.2.3 (LICENSE-APACHE), futures-lite 2.7.0 (LICENSE-APACHE), gethostname 1.1.0 (LICENSE), glow 0.17.0 (LICENSE-APACHE), hashbrown 0.15.5 (LICENSE-APACHE), hashbrown 0.16.1 (LICENSE-APACHE), hashbrown 0.17.2 (LICENSE-APACHE), idna 1.1.0 (LICENSE-APACHE), idna_adapter 1.2.2 (LICENSE-APACHE), indexmap 2.14.2 (LICENSE-APACHE), itertools 0.15.0 (LICENSE-APACHE), khronos-egl 6.0.0 (LICENSE-APACHE), linux-raw-sys 0.12.1 (LICENSE-APACHE), linux-raw-sys 0.4.15 (LICENSE-APACHE), lock_api 0.4.14 (LICENSE-APACHE), log 0.4.35 (LICENSE-APACHE), num-traits 0.2.19 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), ordered-stream 0.2.0 (LICENSE-APACHE), parking 2.2.1 (LICENSE-APACHE), parking_lot 0.12.5 (LICENSE-APACHE), parking_lot_core 0.9.12 (LICENSE-APACHE), parlance 0.1.2 (LICENSE-APACHE), percent-encoding 2.3.2 (LICENSE-APACHE), petgraph 0.8.3 (LICENSE-APACHE), piper 0.2.5 (LICENSE-APACHE), png 0.18.1 (LICENSE-APACHE), polling 3.12.0 (LICENSE-APACHE), pollster 1.0.3 (LICENSE-APACHE), rayon 1.12.0 (LICENSE-APACHE), rayon-core 1.13.0 (LICENSE-APACHE), regex 1.13.2 (LICENSE-APACHE), regex-automata 0.4.19 (LICENSE-APACHE), regex-syntax 0.8.12 (LICENSE-APACHE), renderdoc-sys 1.1.0 (LICENSE-APACHE), roxmltree 0.21.2 (LICENSE-APACHE), rustc-hash 1.1.0 (LICENSE-APACHE), rustix 0.38.44 (LICENSE-APACHE), rustix 1.1.6 (LICENSE-APACHE), scoped-tls 1.0.1 (LICENSE-APACHE), scopeguard 1.2.0 (LICENSE-APACHE), signal-hook-registry 1.4.9 (LICENSE-APACHE), smallvec 1.16.6 (LICENSE-APACHE), smol_str 0.2.2 (LICENSE-APACHE), stable_deref_trait 1.2.1 (LICENSE-APACHE), ttf-parser 0.25.1 (LICENSE-APACHE), unicode-normalization 0.1.26 (LICENSE-APACHE), unicode-properties 0.1.5 (LICENSE-APACHE), unicode-segmentation 1.13.3 (LICENSE-APACHE), unicode-width 0.2.3 (LICENSE-APACHE), url 2.5.9 (LICENSE-APACHE), uuid 1.29.3 (LICENSE-APACHE), weezl 0.1.12 (LICENSE-APACHE), wl-clipboard-rs 0.9.5 (LICENSE-APACHE)
+Used by: ahash 0.8.17 (LICENSE-APACHE), arrayvec 0.7.9 (LICENSE-APACHE), async-channel 2.5.0 (LICENSE-APACHE), async-executor 1.14.1 (LICENSE-APACHE), async-io 2.6.0 (LICENSE-APACHE), async-lock 3.5.0 (LICENSE-APACHE), async-process 2.6.0 (LICENSE-APACHE), async-recursion 1.2.0 (LICENSE-APACHE), async-signal 0.2.15 (LICENSE-APACHE), async-task 4.8.0 (LICENSE-APACHE), atomic-waker 1.1.2 (LICENSE-APACHE), base64 0.23.1 (LICENSE-APACHE), bitflags 2.13.2 (LICENSE-APACHE), blocking 1.7.0 (LICENSE-APACHE), cfg-if 1.0.5 (LICENSE-APACHE), concurrent-queue 2.5.0 (LICENSE-APACHE), crossbeam-deque 0.8.8 (LICENSE-APACHE), crossbeam-epoch 0.9.21 (LICENSE-APACHE), crossbeam-utils 0.8.23 (LICENSE-APACHE), displaydoc 0.2.7 (LICENSE-APACHE), either 1.19.0 (LICENSE-APACHE), equivalent 1.0.3 (LICENSE-APACHE), errno 0.3.15 (LICENSE-APACHE), euclid 0.22.14 (LICENSE-APACHE), event-listener 5.4.2 (LICENSE-APACHE), event-listener-strategy 0.5.4 (LICENSE-APACHE), fastrand 2.5.0 (LICENSE-APACHE), fixedbitset 0.5.9 (LICENSE-APACHE), flate2 1.1.11 (LICENSE-APACHE), fontique 0.11.1 (LICENSE-APACHE), form_urlencoded 1.2.3 (LICENSE-APACHE), futures-lite 2.7.0 (LICENSE-APACHE), gethostname 1.1.0 (LICENSE), glow 0.17.0 (LICENSE-APACHE), hashbrown 0.15.5 (LICENSE-APACHE), hashbrown 0.16.1 (LICENSE-APACHE), hashbrown 0.17.2 (LICENSE-APACHE), idna 1.1.0 (LICENSE-APACHE), idna_adapter 1.2.2 (LICENSE-APACHE), indexmap 2.15.0 (LICENSE-APACHE), itertools 0.15.0 (LICENSE-APACHE), khronos-egl 6.0.0 (LICENSE-APACHE), linux-raw-sys 0.12.1 (LICENSE-APACHE), linux-raw-sys 0.4.15 (LICENSE-APACHE), lock_api 0.4.14 (LICENSE-APACHE), log 0.4.35 (LICENSE-APACHE), num-traits 0.2.19 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), ordered-stream 0.2.0 (LICENSE-APACHE), parking 2.2.1 (LICENSE-APACHE), parking_lot 0.12.5 (LICENSE-APACHE), parking_lot_core 0.9.12 (LICENSE-APACHE), parlance 0.1.2 (LICENSE-APACHE), percent-encoding 2.3.2 (LICENSE-APACHE), petgraph 0.8.3 (LICENSE-APACHE), piper 0.2.5 (LICENSE-APACHE), png 0.18.1 (LICENSE-APACHE), polling 3.12.0 (LICENSE-APACHE), pollster 1.0.3 (LICENSE-APACHE), rayon 1.12.0 (LICENSE-APACHE), rayon-core 1.13.0 (LICENSE-APACHE), regex 1.13.2 (LICENSE-APACHE), regex-automata 0.4.19 (LICENSE-APACHE), regex-syntax 0.8.12 (LICENSE-APACHE), renderdoc-sys 1.1.0 (LICENSE-APACHE), roxmltree 0.21.3 (LICENSE-APACHE), rustc-hash 1.1.0 (LICENSE-APACHE), rustix 0.38.44 (LICENSE-APACHE), rustix 1.1.6 (LICENSE-APACHE), scoped-tls 1.0.1 (LICENSE-APACHE), scopeguard 1.2.0 (LICENSE-APACHE), signal-hook-registry 1.4.9 (LICENSE-APACHE), smallvec 1.16.6 (LICENSE-APACHE), smol_str 0.2.2 (LICENSE-APACHE), stable_deref_trait 1.2.1 (LICENSE-APACHE), ttf-parser 0.25.1 (LICENSE-APACHE), unicode-normalization 0.1.26 (LICENSE-APACHE), unicode-properties 0.1.5 (LICENSE-APACHE), unicode-segmentation 1.14.0 (LICENSE-APACHE), unicode-width 0.2.3 (LICENSE-APACHE), url 2.5.9 (LICENSE-APACHE), uuid 1.29.3 (LICENSE-APACHE), weezl 0.1.12 (LICENSE-APACHE), wl-clipboard-rs 0.9.5 (LICENSE-APACHE)
 ============================================================================
 
 Apache License
@@ -985,7 +985,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ============================================================================
-Used by: ahash 0.8.16 (LICENSE-MIT)
+Used by: ahash 0.8.17 (LICENSE-MIT)
 ============================================================================
 
 Copyright (c) 2018 Tom Kaitchuck
@@ -1078,7 +1078,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org/>
 
 ============================================================================
-Used by: allocator-api2 0.2.22 (LICENSE-APACHE), async-trait 0.1.92 (LICENSE-APACHE), glifo 0.3.0 (LICENSE-APACHE), itoa 1.0.19 (LICENSE-APACHE), libc 0.2.191 (LICENSE-APACHE), litrs 1.1.0 (LICENSE-APACHE), pdf-writer 0.15.0 (LICENSE-APACHE), proc-macro2 1.0.107 (LICENSE-APACHE), quote 1.0.47 (LICENSE-APACHE), rustc-hash 2.1.4 (LICENSE-APACHE), ryu 1.0.23 (LICENSE-APACHE), serde 1.0.229 (LICENSE-APACHE), serde_core 1.0.229 (LICENSE-APACHE), serde_derive 1.0.229 (LICENSE-APACHE), serde_json 1.0.157 (LICENSE-APACHE), serde_repr 0.1.21 (LICENSE-APACHE), syn 2.0.119 (LICENSE-APACHE), syn 3.0.10 (LICENSE-APACHE), thiserror 1.0.69 (LICENSE-APACHE), thiserror 2.0.21 (LICENSE-APACHE), thiserror-impl 1.0.69 (LICENSE-APACHE), thiserror-impl 2.0.21 (LICENSE-APACHE), unicode-ident 1.0.27 (LICENSE-APACHE)
+Used by: allocator-api2 0.2.22 (LICENSE-APACHE), async-trait 0.1.92 (LICENSE-APACHE), glifo 0.3.0 (LICENSE-APACHE), itoa 1.0.19 (LICENSE-APACHE), libc 0.2.191 (LICENSE-APACHE), litrs 1.1.0 (LICENSE-APACHE), pdf-writer 0.15.0 (LICENSE-APACHE), proc-macro2 1.0.107 (LICENSE-APACHE), quote 1.0.47 (LICENSE-APACHE), rustc-hash 2.1.4 (LICENSE-APACHE), ryu 1.0.23 (LICENSE-APACHE), serde 1.0.230 (LICENSE-APACHE), serde_core 1.0.230 (LICENSE-APACHE), serde_derive 1.0.230 (LICENSE-APACHE), serde_json 1.0.157 (LICENSE-APACHE), serde_repr 0.1.21 (LICENSE-APACHE), syn 2.0.119 (LICENSE-APACHE), syn 3.0.10 (LICENSE-APACHE), thiserror 1.0.69 (LICENSE-APACHE), thiserror 2.0.21 (LICENSE-APACHE), thiserror-impl 1.0.69 (LICENSE-APACHE), thiserror-impl 2.0.21 (LICENSE-APACHE), unicode-ident 1.0.27 (LICENSE-APACHE)
 ============================================================================
 
 Apache License
@@ -2095,7 +2095,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ============================================================================
-Used by: block-buffer 0.10.4 (LICENSE-APACHE), block-buffer 0.12.2 (LICENSE-APACHE), const-oid 0.10.3 (LICENSE-APACHE), cpufeatures 0.2.17 (LICENSE-APACHE), cpufeatures 0.3.1 (LICENSE-APACHE), crypto-common 0.1.7 (LICENSE-APACHE), crypto-common 0.2.2 (LICENSE-APACHE), digest 0.10.7 (LICENSE-APACHE), digest 0.11.3 (LICENSE-APACHE), hybrid-array 0.4.15 (LICENSE-APACHE), sha1 0.11.0 (LICENSE-APACHE), sha2 0.10.9 (LICENSE-APACHE)
+Used by: block-buffer 0.10.4 (LICENSE-APACHE), block-buffer 0.12.2 (LICENSE-APACHE), const-oid 0.10.3 (LICENSE-APACHE), cpufeatures 0.2.17 (LICENSE-APACHE), cpufeatures 0.3.2 (LICENSE-APACHE), crypto-common 0.1.7 (LICENSE-APACHE), crypto-common 0.2.2 (LICENSE-APACHE), digest 0.10.7 (LICENSE-APACHE), digest 0.11.3 (LICENSE-APACHE), hybrid-array 0.4.16 (LICENSE-APACHE), sha1 0.11.0 (LICENSE-APACHE), sha2 0.10.9 (LICENSE-APACHE)
 ============================================================================
 
 Apache License
@@ -2481,7 +2481,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ============================================================================
-Used by: calloop-wayland-source 0.3.0 (LICENSE.txt), calloop-wayland-source 0.4.1 (LICENSE.txt)
+Used by: calloop-wayland-source 0.3.0 (LICENSE.txt), calloop-wayland-source 0.4.2 (LICENSE.txt)
 ============================================================================
 
 Copyright (c) 2023 Kirill Chibisov
@@ -2535,7 +2535,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ============================================================================
-Used by: chrono 0.4.45 (LICENSE.txt)
+Used by: chrono 0.4.46 (LICENSE.txt)
 ============================================================================
 
 Rust-chrono is dual-licensed under The MIT License [1] and
@@ -2803,7 +2803,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ============================================================================
-Used by: const-oid 0.10.3 (LICENSE-MIT), cpufeatures 0.3.1 (LICENSE-MIT)
+Used by: const-oid 0.10.3 (LICENSE-MIT), cpufeatures 0.3.2 (LICENSE-MIT)
 ============================================================================
 
 Copyright (c) 2020-2026 The RustCrypto Project Developers
@@ -5555,7 +5555,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ============================================================================
-Used by: hybrid-array 0.4.15 (LICENSE-MIT)
+Used by: hybrid-array 0.4.16 (LICENSE-MIT)
 ============================================================================
 
 Copyright (c) 2022-2026 The RustCrypto Project Developers
@@ -5932,7 +5932,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ============================================================================
-Used by: indexmap 2.14.2 (LICENSE-MIT)
+Used by: indexmap 2.15.0 (LICENSE-MIT)
 ============================================================================
 
 Copyright (c) 2016--2017
@@ -7297,7 +7297,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ============================================================================
-Used by: moxcms 0.8.1 (LICENSE-APACHE.md), pxfm 0.1.30 (LICENSE-APACHE.md)
+Used by: moxcms 0.8.2 (LICENSE-APACHE.md), pxfm 0.2.1 (LICENSE-APACHE.md)
 ============================================================================
 
 Apache License
@@ -7503,7 +7503,7 @@ Apache License
    limitations under the License.
 
 ============================================================================
-Used by: moxcms 0.8.1 (LICENSE.md), pxfm 0.1.30 (LICENSE.md)
+Used by: moxcms 0.8.2 (LICENSE.md), pxfm 0.2.1 (LICENSE.md)
 ============================================================================
 
 Copyright (c) Radzivon Bartoshyk. All rights reserved.
@@ -8641,7 +8641,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ============================================================================
-Used by: roxmltree 0.21.2 (LICENSE-MIT)
+Used by: roxmltree 0.21.3 (LICENSE-MIT)
 ============================================================================
 
 The MIT License (MIT)
@@ -9420,7 +9420,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ============================================================================
-Used by: siphasher 1.0.4 (COPYING)
+Used by: siphasher 1.0.5 (COPYING)
 ============================================================================
 
 Copyright 2012-2016 The Rust Project Developers.
@@ -9432,7 +9432,7 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 option.
 
 ============================================================================
-Used by: siphasher 1.0.4 (LICENSE-MIT)
+Used by: siphasher 1.0.5 (LICENSE-MIT)
 ============================================================================
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -9753,7 +9753,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ============================================================================
-Used by: tracing 0.1.44 (LICENSE), tracing-attributes 0.1.31 (LICENSE), tracing-core 0.1.36 (LICENSE)
+Used by: tracing 0.1.44 (LICENSE), tracing-attributes 0.1.32 (LICENSE), tracing-core 0.1.37 (LICENSE)
 ============================================================================
 
 Copyright (c) 2019 Tokio Contributors
@@ -10609,7 +10609,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 ============================================================================
-Used by: unicode-normalization 0.1.26 (LICENSE-MIT), unicode-properties 0.1.5 (LICENSE-MIT), unicode-segmentation 1.13.3 (LICENSE-MIT), unicode-width 0.2.3 (LICENSE-MIT)
+Used by: unicode-normalization 0.1.26 (LICENSE-MIT), unicode-properties 0.1.5 (LICENSE-MIT), unicode-segmentation 1.14.0 (LICENSE-MIT), unicode-width 0.2.3 (LICENSE-MIT)
 ============================================================================
 
 Copyright (c) 2015 The Rust Project Developers
