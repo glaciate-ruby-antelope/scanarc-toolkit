@@ -78,6 +78,10 @@ puts them into FreeCAD as a **ScanArc button bar** that shows in every
 workbench, and also into Macro > Macros.... Restart FreeCAD afterwards. Run
 it again after updating Cloud Viewer to get the newest tools.
 
+Shortcuts in FreeCAD: **Q** Trim, **X, L** To Draft Lines, **X, S** Surface
+to Space, **X, D** Light/Dark, **X, P** Export PDF, **X, X** Export DXF (press
+X, then the letter). Change them in FreeCAD under Tools > Customize > Keyboard.
+
 To Draft Lines turns a selected rectangle, polygon or wire into separate
 Draft lines. The idea comes from ChrisCrusoK's
 [2D-Shape to Draft-lines](https://forum.freecad.org/t/2d-shape-to-draft-lines-ref-fcb-lounge-interm-tut-part3/93252)

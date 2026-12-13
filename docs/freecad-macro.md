@@ -210,7 +210,13 @@ macro emits).
   removed between its nearest crossings with every **visible** object
   (user decision: all visible, not just the active Level; "visible" = the object's own Visibility, plus only App::Part-style GeoFeatureGroup parents -- a plain group/Level/layer's own flag is often False while its members show, and checking it once made every real drawing look empty) plus the same
   wire's own non-adjacent segments; no crossing on a side = trim to that
-  end, none at all = delete. Cutters are flattened onto the target's Z
+  end, none at all = delete. **Speed**: only the nearest crossing on each side
+  matters, so `_nearest_cuts` walks outward from the clicked edge and stops
+  there (never all edge pairs: n squared OCC sections took seconds on a
+  200-segment polyline); straight-straight crossings are computed directly
+  (`_line_hits`, matching `edge.section()` incl. touches and collinear
+  overlaps), OCC only for arcs. Checked against the old full search on 1008
+  random cases (identical results). Cutters are flattened onto the target's Z
   (plan-view crossings); containers (`Group` holders) are skipped as
   cutters since a BuildingPart's shape repeats its children. Survivors are
   NEW Draft Wires/arcs (consecutive straight segments → one wire) carrying
@@ -274,6 +280,9 @@ guessing) plus the default `<data root>/v*/Macro` folders. Rules:
   rewritten at each start): a workbench manipulator can only add to existing
   bars, not make one.
 - A new tool needs a row in `_TOOLS` and an icon; a test checks both.
+- Default shortcuts (`Accel`): Q = Trim (user's choice; Sketcher's "Q, S"/"Q, P"
+  do not block it, tested), the rest "X, ..." (no FreeCAD 26.3 shortcut starts
+  with X). Users change them in Tools > Customize > Keyboard.
 - Tested in FreeCAD 26.3 offscreen with a throw-away `FREECAD_USER_HOME`
   (data then sits directly in it, `Mod/` at its top); switching to BIM hangs
   offscreen (its welcome dialog), use Draft/PartDesign/TechDraw.

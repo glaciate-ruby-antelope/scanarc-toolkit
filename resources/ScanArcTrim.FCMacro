@@ -248,51 +248,164 @@ def _sections(edge, cutter):
     return [v.Point for v in sec.Vertexes]
 
 
-def _cut_positions(path, target, doc):
-    z = path.edges[0].valueAt(path.edges[0].FirstParameter).z
+class _Seg:
+    """One flat edge that may cut the trimmed path: a straight segment
+    (crossed analytically, fast) or an arc (crossed by OCC)."""
+    __slots__ = ("edge", "line", "x0", "y0", "x1", "y1",
+                 "xmin", "xmax", "ymin", "ymax", "index")
+
+    def __init__(self, edge, index=None):
+        self.edge = edge
+        self.index = index      # position in the path, for its own segments
+        self.line = _is_line(edge.Curve)
+        bb = edge.BoundBox
+        self.xmin, self.xmax = bb.XMin - _TOL, bb.XMax + _TOL
+        self.ymin, self.ymax = bb.YMin - _TOL, bb.YMax + _TOL
+        if self.line:
+            a, b = edge.Vertexes[0].Point, edge.Vertexes[-1].Point
+            self.x0, self.y0, self.x1, self.y1 = a.x, a.y, b.x, b.y
+
+    def near(self, o):
+        return not (o.xmin > self.xmax or o.xmax < self.xmin or
+                    o.ymin > self.ymax or o.ymax < self.ymin)
+
+
+def _line_hits(a, b, z):
+    """Where straight segments a and b meet, like edge.section(): one point
+    for a crossing or touch, the overlap's ends when they lie on one line."""
+    dx, dy = a.x1 - a.x0, a.y1 - a.y0
+    ex, ey = b.x1 - b.x0, b.y1 - b.y0
+    la, lb = math.hypot(dx, dy), math.hypot(ex, ey)
+    if la < _TOL or lb < _TOL:
+        return []
+    den = dx * ey - dy * ex
+    wx, wy = b.x0 - a.x0, b.y0 - a.y0
+    if abs(den) <= 1e-12 * la * lb:
+        # parallel: only collinear overlap counts
+        if abs(wx * dy - wy * dx) / la > _TOL:
+            return []
+        out = []
+        for (px, py), seg in (((b.x0, b.y0), a), ((b.x1, b.y1), a),
+                              ((a.x0, a.y0), b), ((a.x1, a.y1), b)):
+            sx, sy = seg.x1 - seg.x0, seg.y1 - seg.y0
+            sl = sx * sx + sy * sy
+            t = ((px - seg.x0) * sx + (py - seg.y0) * sy) / sl
+            if -_TOL / math.sqrt(sl) <= t <= 1 + _TOL / math.sqrt(sl):
+                out.append(App.Vector(px, py, z))
+        return out
+    t = (wx * ey - wy * ex) / den
+    u = (wx * dy - wy * dx) / den
+    ta, tb = _TOL / la, _TOL / lb
+    if -ta <= t <= 1 + ta and -tb <= u <= 1 + tb:
+        t = min(max(t, 0.0), 1.0)
+        return [App.Vector(a.x0 + t * dx, a.y0 + t * dy, z)]
+    return []
+
+
+def _cutter_segs(path, target, doc, z):
+    """Every flat edge that can cut the path: other visible objects near it,
+    then the path's own edges (a wire crossing itself)."""
     tbb = Part.Compound(path.edges).BoundBox
-    cuts = []
-
-    def add_cuts(i, pts):
-        e = path.edges[i]
-        for p in pts:
-            if e.distToShape(Part.Vertex(p))[0] < 10 * _TOL:
-                cuts.append(path.s_of(i, path.edge_param(i, p)))
-
+    segs = []
     for o in _cutter_objects(doc, target):
         shape, _ = _global_shape(o)
         bb = shape.BoundBox
         if bb.XMin > tbb.XMax + _TOL or bb.XMax < tbb.XMin - _TOL or \
                 bb.YMin > tbb.YMax + _TOL or bb.YMax < tbb.YMin - _TOL:
             continue
-        flat = _flatten(shape, z)
-        for i, e in enumerate(path.edges):
-            add_cuts(i, _sections(e, flat))
+        for e in _flatten(shape, z).Edges:
+            seg = _Seg(e)
+            if not (seg.xmin > tbb.XMax or seg.xmax < tbb.XMin or
+                    seg.ymin > tbb.YMax or seg.ymax < tbb.YMin):
+                segs.append(seg)
+    own = [_Seg(e, i) for i, e in enumerate(path.edges)]
+    return segs, own
 
-    # the same object's own other segments (a wire crossing itself);
-    # neighbouring segments only meet at their shared corner, not a crossing
+
+def _edge_cuts(path, i, mine, segs, own, z):
+    """Arc-length positions where path edge i is crossed, filtered and
+    wrapped like the old whole-path search (ends of an open path don't
+    count)."""
     n = len(path.edges)
-    for i in range(n):
-        for j in range(n):
-            if j == i:
-                continue
-            adjacent = abs(i - j) == 1 or (path.closed and abs(i - j) == n - 1)
-            if adjacent:
-                continue
-            add_cuts(i, _sections(path.edges[i], path.edges[j]))
-
-    cuts.sort()
-    uniq = []
-    for s in cuts:
+    e = path.edges[i]
+    pts = []
+    others = [s for s in own
+              if s.index != i and not (abs(s.index - i) == 1 or
+                                       (path.closed and abs(s.index - i) == n - 1))]
+    for s in segs + others:
+        if not mine.near(s):
+            continue
+        if mine.line and s.line:
+            pts.extend(_line_hits(mine, s, z))
+        else:
+            for p in _sections(e, s.edge):
+                if e.distToShape(Part.Vertex(p))[0] < 10 * _TOL:
+                    pts.append(p)
+    out = []
+    for p in pts:
+        c = path.s_of(i, path.edge_param(i, p))
         if path.closed:
-            s = s % path.length
-        elif s < _TOL or s > path.length - _TOL:
+            c = c % path.length
+        elif c < _TOL or c > path.length - _TOL:
             continue            # touching at the very end isn't a crossing
-        if not any(abs(s - u) < _TOL or
-                   (path.closed and abs(abs(s - u) - path.length) < _TOL)
-                   for u in uniq):
-            uniq.append(s)
-    return sorted(uniq)
+        out.append(c)
+    return out
+
+
+def _nearest_cuts(path, target, doc, s_click):
+    """The crossing just before and just after s_click (a closed path wraps
+    round), found by walking outward from the clicked edge and stopping at
+    the first crossing on each side: a click on a long polyline only looks
+    at the edges near it, not at every pair of its edges. Returns them as a
+    sorted list, which _kept_intervals reads like the full list of cuts."""
+    z = path.edges[0].valueAt(path.edges[0].FirstParameter).z
+    segs, own = _cutter_segs(path, target, doc, z)
+    n = len(path.edges)
+    ic = next(i for i in range(n)
+              if s_click <= path.starts[i] + path.lengths[i] + _TOL or i == n - 1)
+    cache = {}
+
+    def cuts_of(i):
+        if i not in cache:
+            cache[i] = _edge_cuts(path, i, own[i], segs, own, z)
+        return cache[i]
+
+    L = path.length
+    found = []
+    for step in (-1, 1):
+        best = None
+        # path length walked from the click to the far end of edge i
+        covered = (s_click - path.starts[ic]) if step < 0 else \
+            (path.starts[ic] + path.lengths[ic] - s_click)
+        for k in range(n + 1 if path.closed else n):
+            i = ic + step * k
+            if path.closed:
+                i %= n
+            elif i < 0 or i >= n:
+                break
+            for c in cuts_of(i):
+                # distance from the click going this way (wrapping if closed)
+                d = (s_click - c) if step < 0 else (c - s_click)
+                if path.closed:
+                    d %= L
+                    if d < _TOL or d > L - _TOL:
+                        continue
+                elif d <= 0:
+                    continue
+                if best is None or d < best[0]:
+                    best = (d, c)
+            if k > 0:
+                covered += path.lengths[i]
+            # every edge further on is farther away than the walk so far
+            if best is not None and best[0] <= covered + _TOL:
+                break
+        if best is not None:
+            found.append(best[1])
+    uniq = []
+    for c in sorted(found):
+        if not any(abs(c - u) < _TOL for u in uniq):
+            uniq.append(c)
+    return uniq
 
 
 def _kept_intervals(path, cuts, s_click):
@@ -434,8 +547,8 @@ def trim_at(doc, obj, point):
         raise TrimError("%s is not flat (not drawn in a horizontal plane)"
                         % obj.Label)
     path = _Path(gshape.Edges)
-    cuts = _cut_positions(path, obj, doc)
     s_click = path.s_of_point(point)
+    cuts = _nearest_cuts(path, obj, doc, s_click)
     kept = _kept_intervals(path, cuts, s_click)
 
     parents = _parents(obj)
