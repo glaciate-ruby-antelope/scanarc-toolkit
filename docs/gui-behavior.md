@@ -136,6 +136,9 @@ per (project, image) for the session. Never from the background queue.
 
 ## Files and clouds
 
+- **sections.json paths are absolute**; a PNG missing there is looked up by
+  name beside sections.json (`run::relocate_images`). Without it, opening the
+  project from another computer re-rendered everything.
 - **Missing cloud**: red row, right-click → Re-link…. `_ensure_clouds_present()`
   prompts before any cloud read and aborts if one is still missing.
 - **Cloud paths** are stored relative to the TOML; absolute only with no TOML

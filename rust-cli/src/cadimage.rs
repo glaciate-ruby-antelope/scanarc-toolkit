@@ -397,7 +397,9 @@ pub fn compute_image_tiles(img: &J, warnings: &mut Vec<String>, tile: bool) -> R
             let (nw, nh) = (geo["new_size"][0].as_u64().unwrap() as usize, geo["new_size"][1].as_u64().unwrap() as usize);
             let sidecar = src.with_file_name(format!("{}_cadview.png", stem(&src)));
             let method_ok = || read_png(&sidecar).ok().is_some_and(|(_, t)| t.iter().any(|(k, v)| k == "c2s-cadview" && v == CADVIEW_METHOD));
-            if stale(&sidecar, &src) || !method_ok() {
+            // a sidecar made under an older size limit is redone even if newer than its source
+            let size_ok = || crate::freecad_macro::png_size_mode(&sidecar).is_some_and(|(sw, sh, _)| (sw as usize, sh as usize) == (nw, nh));
+            if stale(&sidecar, &src) || !size_ok() || !method_ok() {
                 let (im, _) = read_png(&src)?;
                 write_png(&sidecar, &downsample(&im, nw, nh), Some(("c2s-cadview", CADVIEW_METHOD)))?;
             }

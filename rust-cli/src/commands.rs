@@ -63,6 +63,7 @@ fn export_paths(toml: &Path) -> R<(Project, PathBuf, String)> {
 pub fn load_layout_persist(meta_path: &Path) -> R<J> {
     let text = std::fs::read_to_string(meta_path).map_err(|e| err(e.to_string()))?;
     let mut meta: J = serde_json::from_str(&text).map_err(|e| err(e.to_string()))?;
+    crate::run::relocate_images(&mut meta, meta_path);
     let layout = crate::layout::compute_layout(&meta);
     let anchors = &layout["anchors"];
     let same = meta.get("layout").is_some_and(|l| py_eq(l, anchors));
@@ -144,7 +145,8 @@ pub fn export_ifc(toml: &Path, output: Option<&Path>) -> R<(String, Vec<String>)
 pub fn export_images(toml: &Path, output: Option<&Path>) -> R<(String, Vec<String>)> {
     let (proj, meta_path, base) = export_paths(toml)?;
     let text = std::fs::read_to_string(&meta_path).map_err(|e| err(e.to_string()))?;
-    let meta: J = serde_json::from_str(&text).map_err(|e| err(e.to_string()))?;
+    let mut meta: J = serde_json::from_str(&text).map_err(|e| err(e.to_string()))?;
+    crate::run::relocate_images(&mut meta, &meta_path);
     let out_dir = output.map(Path::to_path_buf).unwrap_or_else(|| crate::folders::images_dir(toml, proj.files_dir.as_deref(), &base));
     std::fs::create_dir_all(&out_dir).map_err(|e| err(e.to_string()))?;
     let (mut written, mut warnings) = (0, Vec::new());

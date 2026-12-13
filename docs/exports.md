@@ -90,6 +90,9 @@ Two independent CAD-compatibility ceilings apply to every rendered PNG:
   ceiling (`Image::ImagePlane` is GPU-textured Coin3D/OpenInventor
   `SoTexture2` — independent of colour mode/bytes-per-pixel; a greyscale
   render can sail past the byte budget while still exceeding this one).
+- `CAD_TEXTURE_MAX_SIDE = 16384 px` — longest side (GL_MAX_TEXTURE_SIZE);
+  a long thin section under the area budget showed white in FreeCAD.
+  A `_cadview` of the wrong size is redone even if newer than its source.
 
 Default (untiled) behaviour: an oversized image is downsampled (X-ray: BOX filter + greys snapped back to the source's own levels, so the sidecar stays small; colour: LANCZOS)
 into a single shared `<name>_cadview.png` sidecar — genuinely lossy.

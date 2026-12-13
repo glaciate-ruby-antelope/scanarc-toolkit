@@ -19,6 +19,9 @@ const MIN_SCALE: f64 = 0.15;
 
 pub const CAD_DECODE_BUDGET: u64 = 96 * 1024 * 1024;
 pub const CAD_TEXTURE_PIXEL_BUDGET: u64 = 8000 * 8000;
+/// Longest side FreeCAD's GPU texture takes (GL_MAX_TEXTURE_SIZE on common
+/// cards); a long thin section under the area budget still showed white.
+pub const CAD_TEXTURE_MAX_SIDE: u64 = 16384;
 pub const CAD_TILE_SIZE_MM: f64 = 5000.0;
 
 /// `layout._ident` (same rule as `project.name_key`).
@@ -396,7 +399,7 @@ pub fn fits_cad_budget(w: u64, h: u64, mode: &str) -> bool {
     if w == 0 || h == 0 {
         return true;
     }
-    decoded_bytes(w, h, mode) <= CAD_DECODE_BUDGET && w * h <= CAD_TEXTURE_PIXEL_BUDGET
+    decoded_bytes(w, h, mode) <= CAD_DECODE_BUDGET && w * h <= CAD_TEXTURE_PIXEL_BUDGET && w.max(h) <= CAD_TEXTURE_MAX_SIDE
 }
 
 /// Python `round(x)` (ties to even) as int.
@@ -428,7 +431,9 @@ pub fn tile_geometry(img: &J, w: u64, h: u64, mode: &str, tile: bool) -> J {
     if !tile {
         let byte_scale = (CAD_DECODE_BUDGET as f64 / decoded_bytes(w, h, mode) as f64).powf(0.5).min(1.0);
         let px_scale = (CAD_TEXTURE_PIXEL_BUDGET as f64 / (w * h) as f64).powf(0.5).min(1.0);
+        let side_scale = (CAD_TEXTURE_MAX_SIDE as f64 / w.max(h) as f64).min(1.0);
         let s = if px_scale < byte_scale { px_scale } else { byte_scale };
+        let s = s.min(side_scale);
         let nw = ((w as f64 * s) as u64).max(1);
         let nh = ((h as f64 * s) as u64).max(1);
         return json!({"mode": "downsample", "new_size": [nw, nh], "warnings": [], "tiles": []});

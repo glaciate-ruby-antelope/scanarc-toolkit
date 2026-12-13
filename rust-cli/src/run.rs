@@ -667,7 +667,29 @@ fn render_stream_group(jobs: &[&Job], cds: &[CloudDef], proj: &Project, transfor
 }
 
 fn read_json(p: &Path) -> Option<J> {
-    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+    let mut meta = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+    relocate_images(&mut meta, p);
+    Some(meta)
+}
+
+/// sections.json stores absolute PNG paths. Opened from another computer (the
+/// share mounted elsewhere) they point nowhere: then use the same file name
+/// beside sections.json, so renders are not redone and exports find them.
+pub fn relocate_images(meta: &mut J, meta_path: &Path) {
+    let Some(dir) = meta_path.parent() else { return };
+    let Some(images) = meta.get_mut("images").and_then(J::as_array_mut) else { return };
+    for img in images {
+        let Some(fp) = img.get("filepath").and_then(J::as_str).filter(|s| !s.is_empty()) else { continue };
+        let old = Path::new(fp);
+        if old.is_file() {
+            continue;
+        }
+        let Some(name) = old.file_name() else { continue };
+        let here = dir.join(name);
+        if here.is_file() {
+            img["filepath"] = json!(here.to_string_lossy());
+        }
+    }
 }
 
 /// `_unlink_render_artifacts`.

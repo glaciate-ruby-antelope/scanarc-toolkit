@@ -466,7 +466,8 @@ impl Session {
 
     fn read_meta(&self) -> Option<(PathBuf, J)> {
         let p = self.meta_path()?;
-        let v: J = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
+        let mut v: J = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
+        crate::run::relocate_images(&mut v, &p);
         v.is_object().then_some((p, v))
     }
 
@@ -770,5 +771,21 @@ mod tests {
         let (f, c) = (s.duplicate(Kind::Facade, 0).unwrap(), s.duplicate(Kind::Section, 0).unwrap());
         assert_eq!((s.state.facades[f].name.as_str(), s.state.sections[c].name.as_str()), ("Nord copy", "B - B"));
         assert!(s.duplicate(Kind::Facade, 9).is_none());
+    }
+
+    #[test]
+    fn renders_found_after_the_folder_moved() {
+        let dir = std::env::temp_dir().join(format!("c2s_relocate_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("200 Nord.png"), b"x").unwrap();
+        let meta_path = dir.join("sections.json");
+        let mut meta = json!({"images": [
+            {"filepath": "/other/computer/Renders/200 Nord.png"},
+            {"filepath": "/other/computer/Renders/300 A - A.png"},
+        ]});
+        crate::run::relocate_images(&mut meta, &meta_path);
+        assert_eq!(meta["images"][0]["filepath"], json!(dir.join("200 Nord.png").to_string_lossy()));
+        assert_eq!(meta["images"][1]["filepath"], json!("/other/computer/Renders/300 A - A.png"), "missing here too: left alone");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
