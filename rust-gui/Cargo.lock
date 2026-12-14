@@ -425,9 +425,9 @@ dependencies = [
 
 [[package]]
 name = "autocfg"
-version = "1.5.1"
+version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "base64"
@@ -557,7 +557,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "c2s"
-version = "0.80.0"
+version = "0.80.1"
 dependencies = [
  "base64",
  "c2s_core",
@@ -696,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "cloud2section-gui"
-version = "0.80.0"
+version = "0.80.1"
 dependencies = [
  "c2s",
  "eframe",
