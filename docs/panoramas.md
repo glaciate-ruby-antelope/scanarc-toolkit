@@ -60,8 +60,8 @@ panoViewer's own CLAUDE.md holds the long history behind the rules below.
 - File > Export > Export View as JPG (Ctrl+J): an egui screenshot of the view
   without the station circles, into the project's `Screenshots/YYYY-MM-DD
   NNN.jpg`. Taken one frame after the click, so the menu is not in it.
-- Station visibility slider: 0 to 30 m, the top end means all.
-- The panel has no Export buttons or station arrows: menus and Space only.
+- Station > Visibility slider: 0 to 30 m, the top end means all.
+- The panel has no Export buttons, station arrows, station name (shown on the photo) or Change button (in the menu): menus and Space only. "Open panoramas ..." shows only while there are none.
 - The Plan tab does not show the stations (user's wish: they cluttered the plan).
 - Measure results: the distance first, then Project and LV95 folded
   (desktop: CollapsingHeader; web: `<details>`). The web page shows LV95

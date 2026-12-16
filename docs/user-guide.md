@@ -112,7 +112,7 @@ More details: [reference.md](reference.md).
   Horizontal (distance between two points). The distance shows first; the
   coordinates, in project and LV95 values, are folded below. Measurements
   are always yellow; nothing else is.
-- **Station visibility** shows the blue circles of the scan positions up to
+- **Visibility** (under Station) shows the blue circles of the scan positions up to
   that distance, from 0 to 30 m; at the far right it shows them all.
 - **File > Export > Export View as JPG** (Ctrl+J) saves the photo on screen,
   without the blue circles, into the project's `Screenshots` folder.

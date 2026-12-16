@@ -8,7 +8,15 @@ source.
 
 ![The Plan view: floor plans, facades and sections placed on the scan](docs/screenshotPlanView.png)
 
-**Install** (Linux with [Flatpak](https://flatpak.org/setup/) and `flatpak-builder`; takes a while the first time):
+**Download** the latest release (the `.flatpak` file): [Releases](https://github.com/glaciate-ruby-antelope/scanarc-toolkit/releases/latest).
+Install it from the command line (Linux with [Flatpak](https://flatpak.org/setup/)):
+
+```bash
+flatpak install --user flathub org.freedesktop.Platform//26.08   # once
+flatpak install --user cloud2section-<version>.flatpak
+```
+
+**Or build it yourself** (needs `flatpak-builder`; takes a while the first time):
 
 ```bash
 git clone https://github.com/glaciate-ruby-antelope/scanarc-toolkit.git && bash scanarc-toolkit/packaging/flatpak/build-flatpak.sh

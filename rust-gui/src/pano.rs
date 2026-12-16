@@ -955,13 +955,13 @@ impl PanoView {
         } else {
             ui.weak("This project has no panoramas.");
         }
-        ui.horizontal(|ui| {
-            let label = if self.source.is_some() { "Change ..." } else { "Open panoramas ..." };
+        if self.source.is_none() {
+            // Changing the source is in the menu; the button only helps an empty tab.
             let tip = "An .e57 with photos, or one 360 .jpg of a folder of them (.jpg + .txt).\n360 jpgs are a project of their own: point clouds are not loaded with them.";
-            if ui.add(egui::Button::new(label).min_size(vec2(0.0, row))).on_hover_text(tip).clicked() {
+            if ui.add(egui::Button::new("Open panoramas ...").min_size(vec2(0.0, row))).on_hover_text(tip).clicked() {
                 out.push(PanoEv::Pick);
             }
-        });
+        }
         if let Some(imp) = &self.import {
             ui.add_space(6.0);
             let (label, f) = imp.progress.clone().unwrap_or(("Importing".into(), 0.0));
@@ -978,11 +978,8 @@ impl PanoView {
         ui.add_space(10.0);
         ui.separator();
         ui.strong("Station");
-        if let Some((p, _)) = self.here() {
-            ui.add(egui::Label::new(p.name.clone()).truncate()).on_hover_text("Space: next station, Ctrl+Space: previous");
-        }
         ui.add_space(4.0);
-        ui.label("Station visibility");
+        ui.label("Visibility");
         let mut v = self.visibility;
         ui.add(egui::Slider::new(&mut v, 0.0..=VISIBILITY_MAX).custom_formatter(|v, _| if v >= VISIBILITY_MAX { "all".into() } else { format!("{v:.0} m") }));
         self.visibility = v;
