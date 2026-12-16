@@ -1,12 +1,10 @@
 # ScanArc toolkit
 
-ScanArc toolkit turns 3D laser scans of a building into 2D images that you
+ScanArc toolkit turns point clouds scans (lidar or photogrammetry) of a buildings into 2D images that you
 trace in CAD: floor plans, facades and cut sections. It also shows the
 scanner's 360 degree photos, lets you measure in them and publishes them as
 a private website for your client. It runs on Linux and is free and open
 source.
-
-This application is optimized for the BLK360 laser scanners from Leica Geosystems and the output of Cyclone Register 360 (BLK edition).
 
 ![The Plan view: floor plans, facades and sections placed on the scan](docs/screenshotPlanView.png)
 The plan view lets you setup section lines and facades view.
