@@ -6,7 +6,10 @@ scanner's 360 degree photos, lets you measure in them and publishes them as
 a private website for your client. It runs on Linux and is free and open
 source.
 
+This application is optimized for the BLK360 laser scanners from Leica Geosystems and the output of Cyclone Register 360 (BLK edition).
+
 ![The Plan view: floor plans, facades and sections placed on the scan](docs/screenshotPlanView.png)
+The plan view lets you setup section lines and facades view.
 
 **Download** the latest release: [Releases](https://github.com/glaciate-ruby-antelope/scanarc-toolkit/releases/latest).
 Two files, pick one:
@@ -54,18 +57,24 @@ git clone https://github.com/glaciate-ruby-antelope/scanarc-toolkit.git && bash 
 - **Useful tools.** A ScanArc button bar with click to Trim, convert to Draft Lines, Surface
   to Space (for adding surfaces and schedule to door, windows and rooms), Light/Dark converter for switching theme, Export PDF and Export DXF.
 
-Tested with point clouds of about **200 million points on a computer with
+## Requirements
+
+Tested with point clouds of about **300 million points on a computer with
 32 GB of RAM**. Bigger `.e57` files are read in pieces, so they need more
 time rather than more memory; very big `.las`/`.laz` files may not fit.
 
-More screenshots: the side view for floor heights, the 360 degree photos
-with measuring, and turning the scan to the building's axes.
+---
 
 ![The Elevation view: floor plan heights and cut line](docs/screenshotElevationView.png)
+In the elevation view choose the height of each floor and set separate regions for half levels floors.
 
 ![The Panorama view: 360 degree photos with measurements](docs/screenshotPanoramaView.png)
+View panorama images from .e57 or directly as jpg, if the position for each scan is provided they will be overlayed as blue dots.
 
 ![Aligning the scan to the building's axes](docs/screenshotAlignement.png)
+Rotate the scan for orthogonal orientation. The north signs are automatically updated.
+
+---
 
 **Install and use:** see the [user guide](docs/user-guide.md). Details of
 the project file and the FreeCAD macro: [reference](docs/reference.md).
