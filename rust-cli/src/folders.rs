@@ -1,4 +1,4 @@
-//! The project's own folder: "<toml stem> Cloud Viewer" next to the .toml,
+//! The project's own folder: "<toml stem> ScanArc toolkit" next to the .toml,
 //! one subfolder per kind of output. Only the .toml (and the app's hidden
 //! autosave) stay beside it.
 //!
@@ -20,9 +20,9 @@ pub const PANORAMAS: &str = "Panoramas";
 pub const SCREENSHOTS: &str = "Screenshots";
 pub const WEB: &str = "Web";
 
-/// "<toml stem> Cloud Viewer".
+/// "<toml stem> ScanArc toolkit".
 pub fn folder_name(toml: &Path) -> String {
-    format!("{} Cloud Viewer", toml.file_stem().unwrap_or_default().to_string_lossy())
+    format!("{} ScanArc toolkit", toml.file_stem().unwrap_or_default().to_string_lossy())
 }
 
 /// `files/<sub>`, or None in the old layout.
@@ -86,7 +86,7 @@ fn repoint_meta(meta: &Path, old: &Path, new: &Path) -> Result<(), String> {
     std::fs::write(meta, dumps_indent2(&data)).map_err(|e| e.to_string())
 }
 
-/// Move an old project's generated files into "<stem> Cloud Viewer" and set
+/// Move an old project's generated files into "<stem> ScanArc toolkit" and set
 /// `files` / `output_dir`. Only files the app made are moved, by rename,
 /// never overwriting: renders (`output_dir`), the macro, DXF, IFC, image
 /// exports, the converted .e57 panoramas and their screenshots. Never the
@@ -171,7 +171,7 @@ mod tests {
         st.project.name = "My House".into();
         st.project.output_dir = "sections".into();
         let log = migrate(&mut st, &toml, Some(&base.join("scan.e57")), false);
-        let root = base.join("My House Cloud Viewer");
+        let root = base.join("My House ScanArc toolkit");
         assert!(root.join("Renders/200 Nord.png").is_file(), "{log:?}");
         assert!(root.join("CAD/My_House.FCMacro").is_file());
         assert!(root.join("Panoramas/scan (converted)").is_dir());
@@ -179,8 +179,8 @@ mod tests {
         // never the user's work or sources
         assert!(base.join("My_House.FCStd").is_file());
         assert!(base.join("scan.e57").is_file());
-        assert_eq!(st.project.files, "My House Cloud Viewer");
-        assert_eq!(st.project.output_dir, "My House Cloud Viewer/Renders");
+        assert_eq!(st.project.files, "My House ScanArc toolkit");
+        assert_eq!(st.project.output_dir, "My House ScanArc toolkit/Renders");
         let m = std::fs::read_to_string(root.join("Renders/sections.json")).unwrap();
         assert!(m.contains(&root.join("Renders/200 Nord.png").display().to_string()), "{m}");
         // a second run finds nothing more to do

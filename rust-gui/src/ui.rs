@@ -336,6 +336,20 @@ impl App {
             if !self.pano_tab && hit(Modifiers::NONE, K::Delete) {
                 self.ask_delete();
             }
+            // Ctrl+C / Ctrl+V reach egui as clipboard events, not keys
+            if !self.pano_tab {
+                let (copy, paste) = ctx.input(|i| {
+                    let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+                    let paste = i.events.iter().find_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None });
+                    (copy, paste)
+                });
+                if copy {
+                    self.copy_selected();
+                }
+                if paste.is_some_and(|t| self.clipboard_is(&t)) {
+                    self.paste();
+                }
+            }
             if hit(Modifiers::NONE, K::Escape) {
                 self.top.cancel_draw();
                 self.side.cancel_draw();
@@ -422,6 +436,17 @@ impl App {
                 if item(ui, self.can_redo(), "Redo", "Ctrl+Shift+Z") {
                     self.redo();
                 }
+                ui.separator();
+                let has_item = self.sel.iter().any(|k| matches!(k, Key::Item(..)));
+                if item(ui, has_item, "Copy", "Ctrl+C") {
+                    self.copy_selected();
+                }
+                if item(ui, !self.clipboard.is_empty(), "Paste", "Ctrl+V") {
+                    self.paste();
+                }
+                if item(ui, has_item, "Duplicate", "") {
+                    self.duplicate_selected();
+                }
             });
             ui.menu_button("Process", |ui| {
                 ui.set_min_width(240.0);
@@ -495,7 +520,7 @@ impl App {
                     }
                 });
                 ui.separator();
-                if item(ui, true, "About Cloud Viewer", "") {
+                if item(ui, true, "About ScanArc toolkit", "") {
                     self.show_about = true;
                 }
             });
@@ -811,6 +836,12 @@ impl App {
             if matches!(key, Key::Item(..)) && ui.button("Duplicate").clicked() {
                 self.duplicate_selected();
             }
+            if matches!(key, Key::Item(..)) && ui.add(Button::new("Copy").shortcut_text("Ctrl+C")).clicked() {
+                self.copy_selected();
+            }
+            if !self.clipboard.is_empty() && ui.add(Button::new("Paste").shortcut_text("Ctrl+V")).clicked() {
+                self.paste();
+            }
             if ui.button("Remove").clicked() {
                 self.ask_delete();
             }
@@ -1023,8 +1054,8 @@ impl App {
             return;
         }
         egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
-            let stations = self.pano.stations_xy();
-            let scene = Scene { state: &self.s.state, selected: self.primary(), regions_of: self.selected_plan(), dark: self.dark(), stations: &stations, loading: self.loader.is_some() };
+            let scene = Scene { state: &self.s.state, selected: self.primary(), regions_of: self.selected_plan(), dark: self.dark(),
+                north_deg: self.s.state.project.north_deg, loading: self.loader.is_some() };
             if locked {
                 ui.disable();
             }
@@ -1080,9 +1111,9 @@ impl App {
         self.show_info = open;
 
         let mut open = self.show_about;
-        Window::new("About Cloud Viewer").open(&mut open).default_pos(centre(340.0, 260.0)).resizable(false).collapsible(false).show(ctx, |ui| {
+        Window::new("About ScanArc toolkit").open(&mut open).default_pos(centre(340.0, 260.0)).resizable(false).collapsible(false).show(ctx, |ui| {
             ui.vertical_centered(|ui| {
-                ui.heading("Cloud Viewer");
+                ui.heading("ScanArc toolkit");
                 ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                 ui.add_space(8.0);
                 ui.label("Orthographic sections, plans and\n360 degree panoramas from LiDAR scans, for FreeCAD.\n\nCoordinate system: metres, Z-up.");

@@ -356,7 +356,7 @@ pub fn write_dxf(layout: &J, dxf_path: &Path, proj: Option<&Project>, res: &Path
     let mut warnings = Vec::new();
     let mut doc = Doc::new(res)?;
     let origin_lines = proj.map(origin_text_lines).unwrap_or_default();
-    let z0_text = proj.and_then(z0_altitude_text);
+    let z0_text = proj.and_then(|p| z0_altitude_text(p, layout["zero_z_m"].as_f64().unwrap_or(0.0)));
     let text_h = TEXT_EM_PRINT_MM * scale_denom(proj) as f64;
     let tile = proj.map(|p| p.tile_big_png).unwrap_or(false);
     let elements: Vec<J> = layout["elements"].as_array().cloned().unwrap_or_default();
@@ -394,7 +394,7 @@ pub fn write_dxf_split(layout: &J, out_dir: &Path, proj: Option<&Project>, res: 
     let elements: Vec<J> = layout["elements"].as_array().cloned().unwrap_or_default();
     let layers = layer_names(&elements);
     let origin_lines = proj.map(origin_text_lines).unwrap_or_default();
-    let z0_text = proj.and_then(z0_altitude_text);
+    let z0_text = proj.and_then(|p| z0_altitude_text(p, layout["zero_z_m"].as_f64().unwrap_or(0.0)));
     let text_h = TEXT_EM_PRINT_MM * scale_denom(proj) as f64;
     let tile = proj.map(|p| p.tile_big_png).unwrap_or(false);
     let (arm, cross) = (num(&layout["arm"]), num(&layout["cross_offset"]));

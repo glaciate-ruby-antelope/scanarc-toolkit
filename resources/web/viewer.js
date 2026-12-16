@@ -393,7 +393,7 @@ function showResultBoxes(points) {
   globalResultBox.hidden = !hasLv95;
   for (const { label, abs } of points) {
     if (label) addPointLabel(localRows, label);
-    // Project coordinates: Cloud Viewer's export adds `north` (degrees
+    // Project coordinates: ScanArc toolkit's export adds `north` (degrees
     // clockwise from project +Y), the drawings' rotation.
     const r = -(zero.north || 0) * Math.PI / 180;
     const dx = abs.x - zero.e, dy = abs.y - zero.n;

@@ -499,11 +499,6 @@ impl PanoView {
         self.panos().iter().filter_map(|p| p.position).map(|q| { let v = self.frame.to_project(q); [v[0], v[1]] }).collect()
     }
 
-    /// Index (into `panos`) of the n-th station that has a position.
-    pub fn positioned(&self, n: usize) -> Option<usize> {
-        self.panos().iter().enumerate().filter(|(_, p)| p.position.is_some()).nth(n).map(|t| t.0)
-    }
-
     fn open_now(&mut self, src: &Path, waiting: bool, origin: [Option<f64>; 3], north: f64) {
         match source::open(src, self.dirs.as_ref().map(|d| d.0.as_path())) {
             Ok(o) => {

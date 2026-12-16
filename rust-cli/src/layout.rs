@@ -16,6 +16,11 @@ const GAP_PLAN_MM: f64 = 3000.0;
 const DATUM_ARM_MM: f64 = 2000.0;
 const REF_SIZE_MM: f64 = 30000.0;
 const MIN_SCALE: f64 = 0.15;
+/// Facades and sections whose images all lie further than this (m) from
+/// height 0 (absolute altitudes: a georeferenced cloud with no local zero
+/// altitude) get a raised zero line, or they would sit hundreds of metres
+/// above the plans.
+const FAR_HEIGHT_M: f64 = 100.0;
 
 pub const CAD_DECODE_BUDGET: u64 = 96 * 1024 * 1024;
 pub const CAD_TEXTURE_PIXEL_BUDGET: u64 = 8000 * 8000;
@@ -249,6 +254,17 @@ pub fn compute_layout(meta: &J) -> J {
         });
     }
 
+    // the height (m) the Z0 line stands for: 0, or the lowest whole metre of
+    // the images when they are all far from 0; pinned like the other anchors
+    let zero_z = match py_num(anchors_in.get("zero_z_m")) {
+        Some(z) => z,
+        None if !verts.is_empty() => {
+            let lowest = pymin(verts.iter().map(|e| e.v_min));
+            if lowest.abs() > FAR_HEIGHT_M { lowest.floor() } else { 0.0 }
+        }
+        None => 0.0,
+    };
+    let zero_mm = zero_z * 1000.0;
     let (mut datum_zero_y, mut image_zero, mut z0_x1, mut z0_x2, mut z0_y) = (0.0, 0.0, 0.0, 0.0, 0.0);
     let stored_dzy = py_num(anchors_in.get("datum_zero_y"));
     let stored_iz = py_num(anchors_in.get("image_zero"));
@@ -262,7 +278,7 @@ pub fn compute_layout(meta: &J) -> J {
         let global_v_hi = pymax(verts.iter().map(|e| e.v_hi));
         datum_zero_y = band1_top + gap_plan - global_v_lo;
         let band2_top = datum_zero_y + global_v_hi;
-        let global_img_lo = pymin([0.0, pymin(verts.iter().map(|e| e.v_min * 1000.0))]);
+        let global_img_lo = pymin([0.0, pymin(verts.iter().map(|e| e.v_min * 1000.0 - zero_mm))]);
         image_zero = band2_top + gap_plan - global_img_lo;
     }
 
@@ -321,7 +337,7 @@ pub fn compute_layout(meta: &J) -> J {
             let e = vi.next().unwrap();
             let fp1_x = e.fp1_x;
             cx = json!(fp1_x + (e.u_min + e.u_max) / 2.0 * 1000.0);
-            cy = add_raw(image_zero, &e.cz);
+            cy = if zero_mm == 0.0 { add_raw(image_zero, &e.cz) } else { json!(image_zero - zero_mm + num(&e.cz)) };
             da = (fp1_x + e.ua * 1000.0, datum_zero_y + e.pa * 1000.0);
             db = (fp1_x + e.ub * 1000.0, datum_zero_y + e.pb * 1000.0);
             section_line = line_json(
@@ -365,6 +381,9 @@ pub fn compute_layout(meta: &J) -> J {
         anchors_out.insert("datum_zero_y".into(), json!(datum_zero_y));
         anchors_out.insert("image_zero".into(), json!(image_zero));
     }
+    if zero_z != 0.0 {
+        anchors_out.insert("zero_z_m".into(), json!(zero_z));
+    }
     let present: std::collections::HashSet<String> = verts.iter().map(col_key).collect();
     let mut cols_out: Map<String, J> = stored_cols
         .iter()
@@ -378,10 +397,14 @@ pub fn compute_layout(meta: &J) -> J {
         anchors_out.insert("columns".into(), J::Object(cols_out));
     }
 
-    json!({
+    let mut out = json!({
         "project": proj_name, "elements": elements, "z0_line": z0_line,
         "arm": arm, "cross_offset": cross_offset, "anchors": anchors_out,
-    })
+    });
+    if zero_z != 0.0 {
+        out["zero_z_m"] = json!(zero_z);
+    }
+    out
 }
 
 // ── CAD tile grid (geometry of compute_image_tiles; no file I/O) ─────────
@@ -507,4 +530,42 @@ pub fn tile_geometry(img: &J, w: u64, h: u64, mode: &str, tile: bool) -> J {
         tile_m()
     ));
     json!({"mode": "tiles", "warnings": warnings, "tiles": tiles})
+}
+
+#[cfg(test)]
+mod far_heights {
+    use super::*;
+
+    fn meta(z: f64, layout: Option<J>) -> J {
+        let facade = json!({"type": "facade", "name": "Nord", "filepath": "/x/Nord.png", "p1_xy": [0.0, 0.0], "p2_xy": [10.0, 0.0],
+            "u_min_m": 0.0, "u_max_m": 10.0, "v_min_m": z, "center_mm": [5000.0, 0.0, (z + 4.0) * 1000.0], "xsize_mm": 10000.0, "ysize_mm": 8000.0});
+        let plan = json!({"type": "plan", "name": "EG", "filepath": "/x/EG.png", "center_mm": [5000.0, 5000.0, (z + 1.0) * 1000.0],
+            "xsize_mm": 10000.0, "ysize_mm": 10000.0});
+        let mut m = json!({"images": [plan, facade]});
+        if let Some(l) = layout {
+            m["layout"] = l;
+        }
+        m
+    }
+
+    fn facade_y(l: &J) -> f64 {
+        num(&l["elements"][1]["image"]["cy"])
+    }
+
+    /// Absolute altitudes (no local zero altitude): the facade sits just
+    /// above its zero line, as with local heights, not 694 m above it.
+    #[test]
+    fn facades_at_absolute_altitudes_sit_by_the_plans() {
+        let local = compute_layout(&meta(0.0, None));
+        let high = compute_layout(&meta(694.3, None));
+        assert!(local.get("zero_z_m").is_none());
+        assert_eq!(high["zero_z_m"], json!(694.0));
+        assert_eq!(high["anchors"]["zero_z_m"], json!(694.0));
+        let z0 = num(&high["z0_line"]["y1"]);
+        assert!((facade_y(&high) - z0 - 4300.0).abs() < 1e-6, "{} {z0}", facade_y(&high));
+        assert!((facade_y(&local) - num(&local["z0_line"]["y1"]) - 4000.0).abs() < 1e-6);
+        // pinned: a later render lower down does not move the zero line
+        let again = compute_layout(&meta(690.0, Some(high["anchors"].clone())));
+        assert_eq!(again["zero_z_m"], json!(694.0));
+    }
 }

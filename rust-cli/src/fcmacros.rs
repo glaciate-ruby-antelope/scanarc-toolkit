@@ -4,7 +4,7 @@
 //! in each FreeCAD version's data folder. Macro folders come from FreeCAD's
 //! own setting (`MacroPath` in each user.cfg) plus its default folders.
 //! Every path is built from $HOME: inside the Flatpak the XDG variables point
-//! at Cloud Viewer's own sandbox, not at FreeCAD's folders.
+//! at ScanArc toolkit's own sandbox, not at FreeCAD's folders.
 
 use std::collections::BTreeSet;
 use std::fs;

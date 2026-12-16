@@ -230,7 +230,7 @@ pub struct Project {
     pub origin_n: Option<f64>,
     pub origin_elevation: Option<f64>,
     pub north_deg: f64,
-    /// The project's own folder ("<toml stem> Cloud Viewer"), when the TOML
+    /// The project's own folder ("<toml stem> ScanArc toolkit"), when the TOML
     /// names one (`files = ...`): exports and panoramas go there.
     pub files_dir: Option<PathBuf>,
     /// The office making the drawings (`[office]`; empty when absent).
@@ -456,8 +456,17 @@ pub fn origin_text_lines(p: &Project) -> Vec<String> {
     lines
 }
 
-pub fn z0_altitude_text(p: &Project) -> Option<String> {
-    p.origin_elevation.map(|a| format!("+/- 0.00 = {} m ü. M.", fmt_elevation(a)))
+/// The Z0 line's text. `zero_z`: the height (m) the line stands for
+/// (`layout`'s `zero_z_m`, 0 unless the heights are absolute altitudes).
+pub fn z0_altitude_text(p: &Project, zero_z: f64) -> Option<String> {
+    if zero_z == 0.0 {
+        return p.origin_elevation.map(|a| format!("+/- 0.00 = {} m ü. M.", fmt_elevation(a)));
+    }
+    let level = format!("{:+.2}", zero_z);
+    Some(match p.origin_elevation {
+        Some(a) => format!("{level} = {} m ü. M.", fmt_elevation(a + zero_z)),
+        None => format!("{level} m"),
+    })
 }
 
 /// Which bundled template `bundled_template_path(paper_size)` picks.
@@ -1045,7 +1054,7 @@ pub fn dump(p: &Project) -> J {
         "drawing_numbers": J::Object(compute_drawing_numbers(p)),
         "duplicate_names": duplicate_names(&named),
         "origin_text_lines": origin_text_lines(p),
-        "z0_altitude_text": z0_altitude_text(p),
+        "z0_altitude_text": z0_altitude_text(p, 0.0),
         "transform_georef": t(true), "transform_local": t(false),
         "wgs84": wgs,
     })

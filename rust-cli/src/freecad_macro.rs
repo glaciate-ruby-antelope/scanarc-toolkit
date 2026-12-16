@@ -353,7 +353,7 @@ pub fn render_macro(
     };
     let (dvx, dvy) = if paper_size == "A1" { (390.5, 297.0) } else { (180.0, 150.0) };
     let origin_lines = proj.map(origin_text_lines).unwrap_or_default();
-    let z0_text = proj.and_then(z0_altitude_text);
+    let z0_text = proj.and_then(|p| z0_altitude_text(p, layout["zero_z_m"].as_f64().unwrap_or(0.0)));
 
     let header = HEADER
         .replace("{datum_r}", &f1(num(&layout["arm"])))

@@ -16,8 +16,9 @@ const HANDLE: f32 = 10.0;
 const GRAB: f32 = 9.0;
 const PAN_START: f32 = 8.0;
 const ALIGN_R: f64 = 280.0;
-/// Radius of a panorama station dot on the Plan View.
-const STATION_R: f32 = 5.0;
+/// North sign on the Plan View: radius and margin from the corner (px).
+const NORTH_R: f32 = 18.0;
+const NORTH_MARGIN: f32 = 16.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub enum Key {
@@ -53,8 +54,6 @@ pub enum Ev {
     Drawn { what: Draw, p1: P, p2: P },
     DrawnPlan { z_bottom: f64, z_top: f64 },
     Align(f64),
-    /// a panorama station was clicked (its number among `Scene::stations`)
-    Station(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -113,8 +112,8 @@ pub struct Scene<'a> {
     /// plan whose regions are shown
     pub regions_of: Option<usize>,
     pub dark: bool,
-    /// panorama stations (project XY), shown on the Plan View
-    pub stations: &'a [[f64; 2]],
+    /// true north, degrees clockwise from project +Y (the plan's north sign)
+    pub north_deg: f64,
     /// the preview is being read: say so instead of "Add a point cloud"
     pub loading: bool,
 }
@@ -627,23 +626,10 @@ impl Canvas {
                 self.begin_drag(sc, rect, at, key, part.unwrap_or(Part::Body));
             }
             None => {
-                if let Some(i) = self.station_at(sc, rect, at) {
-                    out.push(Ev::Station(i));
-                    return;
-                }
                 self.left_from = Some(at);
                 self.panning = shift;
             }
         }
-    }
-
-    fn station_at(&self, sc: &Scene, rect: Rect, at: Pos2) -> Option<usize> {
-        let xf = self.xf.filter(|_| self.view == View::Top)?;
-        sc.stations.iter().enumerate()
-            .map(|(i, p)| (i, (self.screen(rect, xf.to_scene(*p)) - at).length()))
-            .filter(|(_, d)| *d <= STATION_R + 3.0)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|t| t.0)
     }
 
     fn moving(&mut self, sc: &Scene, rect: Rect, at: Pos2, shift: bool, delta: Vec2, out: &mut Vec<Ev>) {
@@ -679,7 +665,6 @@ impl Canvas {
             match self.hit(sc, rect, at) {
                 Some((_, None)) | Some((_, Some(Part::Rotate))) => CursorIcon::PointingHand,
                 Some((_, Some(Part::Body))) => CursorIcon::Default,
-                None if self.station_at(sc, rect, at).is_some() => CursorIcon::PointingHand,
                 None => CursorIcon::Default,
                 Some((_, Some(Part::Cut))) => CursorIcon::ResizeVertical,
                 Some(_) => CursorIcon::AllScroll,
@@ -707,13 +692,9 @@ impl Canvas {
         for key in self.keys(sc) {
             self.paint_item(painter, rect, sc, xf, key);
         }
-        if self.view == View::Top && self.align.is_none() {
-            for p in sc.stations {
-                let c = self.screen(rect, xf.to_scene(*p));
-                // a white disc with a blue ring: a place to go, never mistaken
-                // for the selection (solid blue) - docs/ui-review.md
-                painter.circle(c, STATION_R, Color32::WHITE, egui::Stroke::new(2.0, crate::style::ACCENT));
-            }
+        if self.view == View::Top {
+            // while aligning, north turns with the preview
+            self.paint_north(painter, rect, sc.dark, self.align.unwrap_or(sc.north_deg));
         }
         if let Some(a) = self.align {
             self.paint_align(painter, rect, xf, a);
@@ -843,6 +824,22 @@ impl Canvas {
     }
 
     /// A fixed 1 m grid to judge the rotation against, and the handle.
+    /// A north sign in the top right corner, fixed on screen: a circle, an
+    /// arrow towards true north and an "N" at its tip.
+    fn paint_north(&self, painter: &Painter, rect: Rect, dark: bool, north_deg: f64) {
+        let ink = if dark { Color32::from_gray(235) } else { Color32::from_gray(10) };
+        let c = pos2(rect.right() - NORTH_MARGIN - NORTH_R, rect.top() + NORTH_MARGIN + NORTH_R + 14.0);
+        let o = g::align_offset(north_deg, 1.0);
+        let up = vec2(o[0] as f32, o[1] as f32);
+        let side = vec2(-up.y, up.x);
+        painter.circle(c, NORTH_R, Color32::TRANSPARENT, Stroke::new(1.0, ink));
+        let tip = c + up * NORTH_R;
+        let tail = c - up * NORTH_R;
+        painter.add(Shape::convex_polygon(vec![tip, c - up * (NORTH_R * 0.45) + side * (NORTH_R * 0.42), c - up * (NORTH_R * 0.45) - side * (NORTH_R * 0.42)], ink, Stroke::NONE));
+        painter.line_segment([c, tail], Stroke::new(1.0, ink));
+        painter.text(c + up * (NORTH_R + 9.0), Align2::CENTER_CENTER, "N", FontId::new(13.0, egui::FontFamily::Name("bold".into())), ink);
+    }
+
     fn paint_align(&self, painter: &Painter, rect: Rect, xf: &Xf, angle: f64) {
         let (a, b) = (xf.to_world(self.scene(rect, rect.left_top())), xf.to_world(self.scene(rect, rect.right_bottom())));
         let grid = Stroke::new(1.0, rgba(0, 160, 255, 90));

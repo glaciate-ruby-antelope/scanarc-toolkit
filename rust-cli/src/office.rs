@@ -215,7 +215,7 @@ pub fn write_file(office: &Office, file: &Path) -> Result<(), String> {
         *t = rel.to_string_lossy().into_owned();
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let head = "# Cloud Viewer office profile: letterhead, panorama web hosting, title blocks.\n";
+    let head = "# ScanArc toolkit office profile: letterhead, panorama web hosting, title blocks.\n";
     std::fs::write(file, format!("{head}{}", o.toml_lines().join("\n"))).map_err(|e| format!("{}: {e}", file.display()))
 }
 
@@ -300,8 +300,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&back.template_a3).unwrap(), "<svg/>");
         let proj = root.join("proj");
         let mut p = back.clone();
-        localize_templates(&mut p, &proj, &proj.join("P Cloud Viewer")).unwrap();
-        assert_eq!(p.template_a3, "P Cloud Viewer/Office/Title_A3.svg");
+        localize_templates(&mut p, &proj, &proj.join("P ScanArc toolkit")).unwrap();
+        assert_eq!(p.template_a3, "P ScanArc toolkit/Office/Title_A3.svg");
         assert!(proj.join(&p.template_a3).is_file());
         assert!(back.same_details(&p));
         let _ = std::fs::remove_dir_all(&root);

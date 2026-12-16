@@ -6,8 +6,8 @@
 # after Tom's FreeCAD Draft intermediate course by FCB Lounge, part 3. This
 # file is a new implementation for the ScanArc tools, not a copy of his code.
 #
-# Part of Cloud Viewer (AGPL-3.0-or-later). Installed with the ScanArc button
-# bar (Cloud Viewer: File > Update FreeCAD Tools...), or run it from
+# Part of ScanArc toolkit (AGPL-3.0-or-later). Installed with the ScanArc button
+# bar (ScanArc toolkit: File > Update FreeCAD Tools...), or run it from
 # Macro > Macros... > Execute.
 #
 # What it does: select one or more Draft rectangles, polygons, wires,

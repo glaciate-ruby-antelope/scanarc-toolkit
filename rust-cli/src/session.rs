@@ -122,7 +122,7 @@ impl Session {
         }
     }
 
-    /// The project's own folder ("<stem> Cloud Viewer"), when it has one.
+    /// The project's own folder ("<stem> ScanArc toolkit"), when it has one.
     /// Use `office` for this project, copying its title blocks into the
     /// project's folder (or beside the TOML) so the project carries them.
     pub fn apply_office(&mut self, office: &crate::office::Office) -> Result<(), String> {
@@ -187,7 +187,7 @@ impl Session {
         };
         let free_name = |n: &str| !n.is_empty() && !others.iter().any(|o| o.base == n.replace(' ', "_"));
         let stem = stem(&toml);
-        // its own folder "<stem> Cloud Viewer" next to the TOML (`folders`)
+        // its own folder "<stem> ScanArc toolkit" next to the TOML (`folders`)
         crate::folders::adopt(&mut self.state, &toml);
         let p = &mut self.state.project;
         if !free_dir(&p.output_dir) {
@@ -385,7 +385,11 @@ impl Session {
         if !old_id.is_empty() && old_id != new_id && !self.ids().contains(&old_id) {
             self.discard(&old_id);
         }
-        if self.name_conflicts(kind, index, &name).is_empty() {
+        // "Include layout" alone changes only the image's file number, which
+        // renumber() renames in place: no new render.
+        let mut same_render = self.state.items(kind)[index].clone();
+        same_render.include_layout = old_include;
+        if self.name_conflicts(kind, index, &name).is_empty() && (same_render != unchanged || old_id != new_id) {
             self.enqueue(&new_id);
         }
         if include != old_include {
@@ -407,7 +411,13 @@ impl Session {
     /// take the next letter, others "<name> copy" (then "copy 2"...), a name
     /// no element uses. A fixed drawing number is not copied.
     pub fn duplicate(&mut self, kind: Kind, index: usize) -> Option<usize> {
-        let src = self.state.items(kind).get(index)?;
+        let src = self.state.items(kind).get(index)?.clone();
+        Some(self.paste(kind, &src))
+    }
+
+    /// Add a copy of `src` (copied earlier, maybe since changed or deleted)
+    /// exactly as [`Session::duplicate`] does; returns its index.
+    pub fn paste(&mut self, kind: Kind, src: &Element) -> usize {
         let base = format!("{} copy", src.name.trim());
         let mut e = src.copy();
         (e.name, e.drawing_number) = (String::new(), None);
@@ -424,7 +434,7 @@ impl Session {
         self.state.items_mut(kind)[i].name = name;
         let id = self.id_of(kind, i);
         self.enqueue(&id);
-        Some(i)
+        i
     }
 
     /// Move an element within its list; returns its new position.

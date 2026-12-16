@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=Cloud Viewer
+Name=ScanArc toolkit
 Comment=Sections, plans and panoramas from LiDAR scans, for FreeCAD
 Exec=cloud2section-ui %f
 Icon=com.scanarc.Cloud2Section

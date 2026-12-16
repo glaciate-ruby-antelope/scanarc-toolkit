@@ -24,7 +24,9 @@ below has to survive the port. "Why" lines come from real bugs.
   (egui memory is not persisted).
 - Middle, tabs on top: **Plan** (top/XY), **Elevation** (side/XZ),
   **Panorama** (docs/panoramas.md). No station list: stations are
-  reached by their blue circles, Space, or the dots on the Plan tab.
+  reached by their blue circles or Space. The Plan tab shows no stations
+  (user's wish), but a north sign in its top right corner: true north from
+  `north_deg`, turning with the preview while aligning.
 - A canvas that changes size (Parameters panel opening on select, window
   resize) keeps its drawing in place, anchored top left; only Fit re-centres.
 - Colours (docs/ui-review.md): selection and progress blue (`style::ACCENT`),
@@ -65,7 +67,7 @@ below has to survive the port. "Why" lines come from real bugs.
   shows, so a chooser that never appears cannot lock the app.
 - Splitter styles are set on each QSplitter, never on QMainWindow: a style
   sheet on an ancestor breaks the grey placeholder palettes.
-- Window title: "Cloud Viewer - <name>.toml". Geometry kept in QSettings;
+- Window title: "ScanArc toolkit - <name>.toml". Geometry kept in QSettings;
   1400×860 on first run.
 
 ## Menus
@@ -73,7 +75,8 @@ below has to survive the port. "Why" lines come from real bugs.
 - **File**: New / Open / Save / Save As / Close Project / Add Cloud…
   (Ctrl+Shift+O) / Project settings… (Ctrl+I) / **Export ▸** (DXF… / IFC… /
   FreeCAD Macro Ctrl+E / Images… / Web… / View as JPG Ctrl+J) / Update FreeCAD Tools… / Quit
-- **Edit**: Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z)
+- **Edit**: Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z) / Copy (Ctrl+C) / Paste
+  (Ctrl+V) / Duplicate
 - **Process**: Process all (Ctrl+R, `--jobs 0`) / Process selected
   (Ctrl+Shift+R, sequential) / Regenerate Preview / Align to Building Axes…
 - **Window**: Show Log (Ctrl+L) / Project Information / Appearance (Follow
@@ -279,6 +282,9 @@ per (project, image) for the session. Never from the background queue.
   `--no-macro`: the macro is only written by Export or the plain CLI.
 - On load, stale elements are enqueued. Geometry tolerance is 1e-4 m, not
   tighter: the TOML has four decimals.
+- "Include layout" alone never re-renders: only the image's number changes,
+  and `Session::renumber` renames the PNG in place (after the running render,
+  if one runs).
 - Rename is metadata-only when possible (PNG, sections.json, layout column);
   otherwise re-render.
 - Replaced PNGs and their sidecars are deleted by `cli._cleanup_replaced_pngs`
@@ -297,6 +303,12 @@ per (project, image) for the session. Never from the background queue.
   FreeCAD follows names). Sections take the next letter; others get
   "<name> copy", a name no element uses even on another building. A fixed
   `drawing_number` is not copied.
+- Ctrl+C / Ctrl+V (also in the right-click menu) copy the selected elements
+  as they are then and paste them exactly like Duplicate (`Session::paste`).
+  egui delivers these as `Event::Copy`/`Event::Paste`, not keys. Ctrl+C puts
+  "ScanArc toolkit elements: <names>" on the system clipboard; Ctrl+V pastes
+  only while that text is still there, so text copied elsewhere since never
+  pastes old elements.
 - No "Generate" button: the queue and staleness check converge by themselves.
 
 ## Duplicate element names

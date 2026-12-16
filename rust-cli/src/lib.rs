@@ -1,4 +1,4 @@
-//! c2s: the command line of Cloud Viewer (cloud2section) and the desktop
+//! c2s: the command line of ScanArc toolkit (cloud2section) and the desktop
 //! app's UI-free core. Each module was proven against the old Python app
 //! (tag `last-python`, tests/test_rust_cli_*.py); the recorded cases in
 //! `tests/golden.rs` now keep it that way.

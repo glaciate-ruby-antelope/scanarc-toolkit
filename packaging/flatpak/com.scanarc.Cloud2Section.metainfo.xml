@@ -4,7 +4,7 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>AGPL-3.0-or-later</project_license>
 
-  <name>Cloud Viewer</name>
+  <name>ScanArc toolkit</name>
   <summary>Sections, plans and 360 degree panoramas from LiDAR scans, for FreeCAD</summary>
 
   <developer id="com.scanarc">
@@ -15,7 +15,7 @@
 
   <description>
     <p>
-      Cloud Viewer reads a LiDAR point cloud (LAS, LAZ, or E57) and produces PNG
+      ScanArc toolkit reads a LiDAR point cloud (LAS, LAZ, or E57) and produces PNG
       X-ray images of facades, cut sections, and floor plans, positioned in 3D
       space for architectural survey workflows.
     </p>

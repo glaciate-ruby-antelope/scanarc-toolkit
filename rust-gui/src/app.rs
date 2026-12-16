@@ -356,6 +356,8 @@ pub struct App {
     /// last duplicate-name warning shown (one per name)
     dup_warned: Option<(Key, String)>,
     pub tree_drag: Option<(Kind, usize)>,
+    /// elements copied with Ctrl+C, as they were then
+    pub clipboard: Vec<(Kind, Element)>,
     /// element list filter text
     pub filter: String,
     /// the local zero is far from the scan: rendering makes no sense
@@ -379,7 +381,7 @@ impl App {
             counts: Counts::default(), loader: None, job: None, queue_at: None, shadow: None, run_launch_dirty: BTreeSet::new(),
             pending_export: None, tiling_declined: HashSet::new(), log: Log::default(), pending_generate: None, finished: VecDeque::new(), idle_since: Some(Instant::now()), unseen_failure: false, show_activity: false, paused: false, load_since: Instant::now(), import_since: Instant::now(), status: None, dialogs: VecDeque::new(), file_rx: None,
             file_dialog: system_file_dialog(ctx, None), cli: Cli::this_program(), cfg, system_theme, show_log: false, show_info: false,
-            show_about: false, show_licences: false, settings: None, align_start: 0.0, scan_centre: None, font_applied: None, frame_theme: None, renaming: None, dup_warned: None, tree_drag: None, filter: String::new(),
+            show_about: false, show_licences: false, settings: None, align_start: 0.0, scan_centre: None, font_applied: None, frame_theme: None, renaming: None, dup_warned: None, tree_drag: None, clipboard: Vec::new(), filter: String::new(),
             bad_zero: false, quitting: false, extras: None, title: String::new(),
             pano_tab: false, pano: Default::default(), web: None,
         }
@@ -700,6 +702,41 @@ impl App {
         }
     }
 
+    /// Ctrl+C: remember the selected elements as they are now. The system
+    /// clipboard gets their names, so Ctrl+V pastes them only while nothing
+    /// else has been copied since.
+    pub fn copy_selected(&mut self) {
+        let mut items: Vec<(Kind, usize)> = self.sel.iter().filter_map(|k| if let Key::Item(k, i) = k { Some((*k, *i)) } else { None }).collect();
+        items.sort();
+        items.dedup();
+        self.clipboard = items.into_iter().filter_map(|(k, i)| Some((k, self.s.state.items(k).get(i)?.clone()))).collect();
+        if !self.clipboard.is_empty() {
+            self.ctx.copy_text(self.clipboard_text());
+            let n = self.clipboard.len();
+            self.say(format!("Copied {n} element{}. Ctrl+V pastes a copy.", if n == 1 { "" } else { "s" }), 3);
+        }
+    }
+
+    /// Does the system clipboard still hold what Ctrl+C put there?
+    pub fn clipboard_is(&self, text: &str) -> bool {
+        !self.clipboard.is_empty() && text.trim() == self.clipboard_text()
+    }
+
+    fn clipboard_text(&self) -> String {
+        let names: Vec<&str> = self.clipboard.iter().map(|(_, e)| e.name.as_str()).collect();
+        format!("ScanArc toolkit elements: {}", names.join(", "))
+    }
+
+    /// Ctrl+V: add copies of the copied elements, named as Duplicate names them.
+    pub fn paste(&mut self) {
+        let copies: Vec<Key> = self.clipboard.clone().iter().map(|(k, e)| Key::Item(*k, self.s.paste(*k, e))).collect();
+        if let Some(&first) = copies.first() {
+            self.mark_dirty();
+            self.select(first, false);
+            self.sel = copies;
+        }
+    }
+
     pub fn reorder(&mut self, kind: Kind, from: usize, to: usize) {
         if to == from || to == from + 1 {
             return;
@@ -759,12 +796,6 @@ impl App {
                     (e.w_front, e.w_back) = (Some(front), Some(back));
                 }
             }),
-            Ev::Station(n) => {
-                if let Some(i) = self.pano.positioned(n) {
-                    self.pano.go(i);
-                    self.pano_tab = true;
-                }
-            }
             Ev::PlanZ { index, z_bottom, z_top } => self.edit(Kind::Plan, index, |e| (e.z_bottom, e.z_top) = (z_bottom, z_top)),
             Ev::Region { plan, index, p1, p2, angle } => {
                 self.edit_region(plan, index, |r| (r.p1, r.p2, r.angle_deg) = (p1, p2, angle))
@@ -1195,7 +1226,7 @@ impl App {
     }
 
     /// An old project (renders in `sections`, exports beside the TOML, converted
-    /// panoramas beside the .e57) moves into "<stem> Cloud Viewer" once, on
+    /// panoramas beside the .e57) moves into "<stem> ScanArc toolkit" once, on
     /// save, while nothing is writing into those folders.
     fn migrate_folders(&mut self) {
         let Some(toml) = self.s.toml_path.clone() else { return };
@@ -1731,7 +1762,7 @@ impl App {
         let (dirs, mods) = (c2s::fcmacros::macro_dirs(&home), c2s::fcmacros::mod_dirs(&home));
         let names: Vec<String> = c2s::fcmacros::bundled(&c2s::commands::resources_dir()).into_iter().map(|t| t.0).collect();
         if names.is_empty() {
-            return self.warn("Update FreeCAD Tools", "The ScanArc tools were not found inside Cloud Viewer. Please reinstall it.");
+            return self.warn("Update FreeCAD Tools", "The ScanArc tools were not found inside the ScanArc toolkit. Please reinstall it.");
         }
         if dirs.is_empty() && mods.is_empty() {
             return self.warn("Update FreeCAD Tools", "FreeCAD was not found.\n\nStart FreeCAD once so it makes its folders, then try again.");
@@ -2141,8 +2172,8 @@ impl App {
             self.ctx.request_repaint_after(t.saturating_duration_since(now));
         }
         let title = match &self.s.toml_path {
-            Some(p) => format!("Cloud Viewer - {}", state::file_name(p)),
-            None => "Cloud Viewer".into(),
+            Some(p) => format!("ScanArc toolkit - {}", state::file_name(p)),
+            None => "ScanArc toolkit".into(),
         };
         if title != self.title {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

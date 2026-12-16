@@ -146,7 +146,7 @@ pub struct ProjectFields {
     /// Panorama source (a folder of jpg/txt, a converted folder or an .e57),
     /// stored like a cloud path; empty = none.
     pub panoramas: String,
-    /// The project's own folder ("<toml stem> Cloud Viewer", relative to the
+    /// The project's own folder ("<toml stem> ScanArc toolkit", relative to the
     /// TOML); empty = the old layout (renders in `sections`, exports beside
     /// the TOML). See `folders`.
     pub files: String,

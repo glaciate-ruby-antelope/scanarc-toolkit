@@ -468,18 +468,18 @@ fn save_as_never_touches_the_original() {
     h.state_mut().act(Act::SaveAs);
     h.run_steps(3);
     assert_eq!(h.state().s.toml_path, Some(dir.path().join("Copy.toml")));
-    assert_eq!(h.state().s.state.project.output_dir, "Copy Cloud Viewer/Renders");
-    assert_eq!(h.state().s.state.project.files, "Copy Cloud Viewer");
+    assert_eq!(h.state().s.state.project.output_dir, "Copy ScanArc toolkit/Renders");
+    assert_eq!(h.state().s.state.project.files, "Copy ScanArc toolkit");
     assert_eq!(h.state().s.state.project.name, "Copy");
     until(&mut h, 60, "copy", idle);
     assert!(h.state().s.stale_names().is_empty());
     h.state_mut().export(c2s_gui::app::Export::Macro);
-    until(&mut h, 60, "macro", |a| idle(a) && dir.path().join("Copy Cloud Viewer/CAD/Copy.FCMacro").is_file());
+    until(&mut h, 60, "macro", |a| idle(a) && dir.path().join("Copy ScanArc toolkit/CAD/Copy.FCMacro").is_file());
     // undo takes back the edit, not the new folder
     h.state_mut().undo();
     assert_eq!(h.state().s.state.plans[0].z_bottom, 5.0);
-    assert_eq!(h.state().s.state.project.output_dir, "Copy Cloud Viewer/Renders");
-    assert_eq!(h.state().s.state.project.files, "Copy Cloud Viewer");
+    assert_eq!(h.state().s.state.project.output_dir, "Copy ScanArc toolkit/Renders");
+    assert_eq!(h.state().s.state.project.files, "Copy ScanArc toolkit");
     h.state_mut().act(Act::Save(None));
     until(&mut h, 60, "undone", idle);
     let now = (files(&dir.path().join("sections")), std::fs::read(&toml).unwrap(), std::fs::read(dir.path().join("House.FCMacro")).unwrap());
@@ -489,7 +489,7 @@ fn save_as_never_touches_the_original() {
     choose(&mut h, &dir.path().join("Copy.toml"));
     h.state_mut().act(Act::SaveAs);
     h.run_steps(3);
-    assert_eq!(h.state().s.state.project.output_dir, "Copy Cloud Viewer/Renders");
+    assert_eq!(h.state().s.state.project.output_dir, "Copy ScanArc toolkit/Renders");
 
     // a copy in another folder finds its clouds
     let other = dir.path().join("other");
@@ -498,13 +498,13 @@ fn save_as_never_touches_the_original() {
     h.state_mut().act(Act::SaveAs);
     h.run_steps(3);
     assert!(h.state().s.missing_clouds().is_empty());
-    assert_eq!(h.state().s.output_dir(), Some(other.join("Copy Cloud Viewer/Renders")));
+    assert_eq!(h.state().s.output_dir(), Some(other.join("Copy ScanArc toolkit/Renders")));
 
     // a new project beside them
     choose(&mut h, &dir.path().join("New.toml"));
     h.state_mut().act(Act::New);
     h.run_steps(3);
-    assert_eq!(h.state().s.state.project.output_dir, "New Cloud Viewer/Renders");
+    assert_eq!(h.state().s.state.project.output_dir, "New ScanArc toolkit/Renders");
 }
 
 /// Two project files that already share a folder: the second is asked first.
@@ -527,15 +527,15 @@ fn a_shared_images_folder_is_noticed() {
     h.get_by_label("Own folder").click();
     h.run_steps(3);
     let p = &h.state().s.state.project;
-    assert_eq!((p.output_dir.as_str(), p.name.as_str()), ("b Cloud Viewer/Renders", "b"));
-    assert!(std::fs::read_to_string(&b).unwrap().contains("b Cloud Viewer/Renders"));
+    assert_eq!((p.output_dir.as_str(), p.name.as_str()), ("b ScanArc toolkit/Renders", "b"));
+    assert!(std::fs::read_to_string(&b).unwrap().contains("b ScanArc toolkit/Renders"));
     h.state_mut().load_project(&b);
     h.run_steps(3);
     assert!(h.state().dialogs.is_empty());
 }
 
 /// An old project (renders in `sections`, macro beside the TOML) moves into
-/// "<stem> Cloud Viewer" on its next save; the .FCStd stays.
+/// "<stem> ScanArc toolkit" on its next save; the .FCStd stays.
 #[test]
 fn an_old_project_moves_into_its_folder_on_save() {
     let dir = tempfile::tempdir().unwrap();
@@ -550,13 +550,36 @@ fn an_old_project_moves_into_its_folder_on_save() {
     h.run_steps(3);
     h.state_mut().act(Act::Save(None));
     h.run_steps(3);
-    let root = dir.path().join("Haus Cloud Viewer");
+    let root = dir.path().join("Haus ScanArc toolkit");
     assert!(root.join("Renders/200 Nord.png").is_file());
     assert!(root.join("CAD/Haus.FCMacro").is_file());
     assert!(dir.path().join("Haus.FCStd").is_file(), "the traced drawing stays");
     let text = std::fs::read_to_string(&toml).unwrap();
-    assert!(text.contains("Haus Cloud Viewer/Renders") && text.contains("files"), "{text}");
+    assert!(text.contains("Haus ScanArc toolkit/Renders") && text.contains("files"), "{text}");
     assert_eq!(h.state().dialogs.front().map(|d| d.title.as_str()), Some("Project files moved"));
+}
+
+/// Projects from before the rename keep their "<stem> Cloud Viewer" folder:
+/// the TOML stores its name, nothing moves on save.
+#[test]
+fn a_folder_from_before_the_rename_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let toml = dir.path().join("Haus.toml");
+    std::fs::write(&toml, "[project]\nname = 'Haus'\nfiles = 'Haus Cloud Viewer'\noutput_dir = 'Haus Cloud Viewer/Renders'\n").unwrap();
+    let old = dir.path().join("Haus Cloud Viewer");
+    std::fs::create_dir_all(old.join("Renders")).unwrap();
+    std::fs::write(old.join("Renders/200 Nord.png"), "png").unwrap();
+    let mut h = harness();
+    h.state_mut().load_project(&toml);
+    h.run_steps(3);
+    h.state_mut().s.state.project.drawn_by = "LC".into();
+    h.state_mut().act(Act::Save(None));
+    h.run_steps(3);
+    assert!(old.join("Renders/200 Nord.png").is_file());
+    assert!(!dir.path().join("Haus ScanArc toolkit").exists());
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(text.contains("'Haus Cloud Viewer'") && text.contains("Haus Cloud Viewer/Renders"), "{text}");
+    assert!(h.state().dialogs.is_empty());
 }
 
 /// One indicator, the same words however a render started; Process asked
@@ -676,6 +699,52 @@ fn duplicate_from_the_right_click_menu() {
 }
 
 #[test]
+fn copy_and_paste_with_the_keyboard() {
+    let mut h = harness();
+    h.run_steps(2);
+    let mut e = c2s::state::Element::new("Nord");
+    (e.p1, e.p2) = ([0.0, 0.0], [5.0, 0.0]);
+    h.state_mut().s.add(Kind::Facade, e);
+    h.state_mut().select(Key::Item(Kind::Facade, 0), false);
+    h.run_steps(3);
+    h.event(egui::Event::Copy);
+    h.run_steps(3);
+    // copied as it was: a later change is not pasted
+    h.state_mut().s.state.facades[0].p2 = [9.0, 0.0];
+    // something else copied since: nothing is pasted
+    h.event(egui::Event::Paste("other text".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().s.state.facades.len(), 1);
+    h.event(egui::Event::Paste("ScanArc toolkit elements: Nord".into()));
+    h.run_steps(3);
+    let f = &h.state().s.state.facades;
+    assert_eq!(f.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Nord", "Nord copy"]);
+    assert_eq!(f[1].p2, [5.0, 0.0]);
+    assert_eq!(h.state().primary(), Some(Key::Item(Kind::Facade, 1)));
+    assert!(h.state().s.dirty.contains("Nord copy") && h.state().unsaved);
+    // pasting again makes another copy
+    h.event(egui::Event::Paste("ScanArc toolkit elements: Nord".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().s.state.facades[2].name, "Nord copy 2");
+}
+
+#[test]
+fn include_layout_alone_does_not_render_again() {
+    let mut h = harness();
+    h.run_steps(2);
+    let mut e = c2s::state::Element::new("Nord");
+    (e.p1, e.p2) = ([0.0, 0.0], [5.0, 0.0]);
+    h.state_mut().s.add(Kind::Facade, e);
+    h.state_mut().s.dirty.clear();
+    h.state_mut().select(Key::Item(Kind::Facade, 0), false);
+    h.run_steps(3);
+    h.state_mut().s.edit(Kind::Facade, 0, |e| e.include_layout = true);
+    assert!(h.state().s.dirty.is_empty());
+    h.state_mut().s.edit(Kind::Facade, 0, |e| e.p2 = [6.0, 0.0]);
+    assert!(h.state().s.dirty.contains("Nord"));
+}
+
+#[test]
 fn an_old_plan_gets_its_cut_line_from_one_click() {
     if roof().is_none() {
         return;
@@ -763,13 +832,13 @@ fn closing_during_a_render_only_asks_about_unsaved_edits() {
 fn activity_summary_questions_and_tab_keys() {
     let mut h = harness();
     h.state_mut().finish_note("Rendering done", true);
-    h.state_mut().finish_at("Exported FreeCAD macro", true, Some("PLO Cloud Viewer/CAD/PLO.FCMacro".into()));
-    h.state_mut().finish_at("Exported the website", true, Some("PLO Cloud Viewer/Web/2026-12-02_PLO".into()));
+    h.state_mut().finish_at("Exported FreeCAD macro", true, Some("PLO ScanArc toolkit/CAD/PLO.FCMacro".into()));
+    h.state_mut().finish_at("Exported the website", true, Some("PLO ScanArc toolkit/Web/2026-12-02_PLO".into()));
     h.state_mut().show_activity = true;
     h.run_steps(3);
     assert_eq!(h.state().activity_text().map(|t| t.0).as_deref(), Some("Exported the website"));
     h.get_by_label("All done.");
-    h.get_by_label("PLO Cloud Viewer/CAD/PLO.FCMacro");
+    h.get_by_label("PLO ScanArc toolkit/CAD/PLO.FCMacro");
     shot(&mut h, "14_activity_done");
     h.state_mut().show_activity = false;
     // a click beside the question leaves it open

@@ -1,6 +1,6 @@
 # ScanArc tools: the commands behind the ScanArc button bar (see InitGui.py).
 #
-# Licence: AGPL-3.0-or-later (part of Cloud Viewer).
+# Licence: AGPL-3.0-or-later (part of ScanArc toolkit).
 
 import os
 

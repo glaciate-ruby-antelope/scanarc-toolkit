@@ -20,7 +20,7 @@
 use std::io::Read;
 
 const HELP: &str = "\
-Cloud Viewer (command cloud2section): orthographic images of facades, sections
+ScanArc toolkit (command cloud2section): orthographic images of facades, sections
 and plans from point clouds, and their 360 degree panoramas
 
 Usage:

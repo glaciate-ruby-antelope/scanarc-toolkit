@@ -29,8 +29,8 @@ The app writes the project file for you. You can also edit it by hand:
 [project]
 name       = "My House"
 cell_size  = 0.005     # metres per pixel (the app offers 2 to 10 mm)
-files      = "My House Cloud Viewer"   # the project's folder (set by the app)
-output_dir = "My House Cloud Viewer/Renders"
+files      = "My House ScanArc toolkit"   # the project's folder (set by the app)
+output_dir = "My House ScanArc toolkit/Renders"
 # panoramas = "scan.e57"   # 360 photos: an .e57, or a folder of 360 jpgs
 
 [[clouds]]
@@ -66,7 +66,7 @@ server_path = "/var/www/panoramas"   # the same folder on the server
 user        = "client"               # login name
 
 [office.templates]        # own title blocks, relative to the project file
-A3 = "My House Cloud Viewer/Office/Title_A3.svg"
+A3 = "My House ScanArc toolkit/Office/Title_A3.svg"
 ```
 
 An own title block is an SVG like the built-in `Title_Block_A3.svg`: text

@@ -31,6 +31,14 @@ elements no longer re-flows existing columns, only new ones follow list
 order. Escape hatch: delete the `"layout"` key to re-flow from scratch (a
 meta without the key computes exactly as before this feature existed).
 
+**Absolute heights** (`zero_z_m`): when every facade/section image lies
+over 100 m from height 0 (a georeferenced cloud whose local zero altitude
+is blank or 0), the Z0 line stands for the lowest whole metre of them
+instead of 0, and the Z0 text says so ("+692.00 = 692 m ü. M."). Without it
+facades sat hundreds of metres above the plans. Pinned in the anchors like
+the rest; absent (and nothing changes) when it is 0. Per-element DXFs use
+the same line.
+
 ## Three emitters consume a `Layout`
 
 - **`freecad_macro.render_macro(layout, warnings=None)`** — the `.FCMacro`

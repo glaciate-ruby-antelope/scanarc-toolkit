@@ -1,4 +1,4 @@
-# Cloud Viewer (formerly cloud2section)
+# ScanArc toolkit (formerly Cloud Viewer, cloud2section)
 
 Turns aligned point clouds (LAS, LAZ, E57) into orthographic X-ray or
 surface PNGs of facades, cut sections and floor plans, for architectural
@@ -12,7 +12,8 @@ v0.71.0; the git tag `last-python` is the last state with it. Only the FreeCAD
 macros stay Python, because they run inside FreeCAD. All output is plain
 text, no symbols (user's wish).
 
-The name shown is "Cloud Viewer"; the command (`cloud2section`), crate
+The name shown is "ScanArc toolkit" (user's spelling, lowercase "toolkit");
+the repository folder, `~/.config/cloud-viewer/`, the command (`cloud2section`), crate
 names, the Flatpak ID `com.scanarc.Cloud2Section`, `C2SKey` and the macro's
 "cloud2section" names stay: renaming them would lose settings or break
 re-running the macro on existing FreeCAD documents.
@@ -39,9 +40,13 @@ touching that area: they hold rules that came from real bugs.
 When adding to these notes, keep it short and plain: the rule, and one line
 on why. No change history (git has it).
 
-**User documentation (GitHub):** `README.md` (what it does, install, first
-steps, the window, files, command line) and `docs/reference.md` (project
-file, looks, FreeCAD macro). Update them in the same commit whenever a
+**User documentation (GitHub):** `README.md` stays compact (user's wish):
+one paragraph, `docs/screenshotPlanView.png`, the one-line install, how it
+works, what you get in FreeCAD, the 200M points / 32 GB figure, the other
+`docs/screenshot*.png` lower down (never a client project), the vibe-coding
+disclaimer, licence. Everything else goes in `docs/user-guide.md` (install,
+first steps, the window, 360 photos, office, files, command line) and
+`docs/reference.md` (project file, looks, FreeCAD macro). Update them in the same commit whenever a
 feature, menu name, folder or command is added, renamed or removed. Simple
 words, short sentences, for non-programmers; no screenshots of client
 projects (the repository will be public).
@@ -133,7 +138,7 @@ n_voxel_layers = 64
 # [office] name/company/contact/address1/address2/phone/email/website/language,
 #   [office.web] url/server_path/user, [office.templates] A3/A1 (rust-cli/src/office.rs):
 #   who makes the drawings; GUI profiles live in ~/.config/cloud2section/offices
-# files = "My House Cloud Viewer"  # the project's own folder (written by the app)
+# files = "My House ScanArc toolkit"  # the project's own folder (written by the app)
 
 [[clouds]]                  # every render uses ALL clouds unless it lists some
 name = "lidar"              # auto names are the filename incl. extension
@@ -175,11 +180,12 @@ render_mode = "surface"
 - A project mixing a georeferenced (LV95) cloud with a local one is refused,
   and so is a georeferenced cloud without `origin_e`/`origin_n`.
 
-**Project folder**: `MyProject.toml` beside one folder `MyProject Cloud Viewer/`
+**Project folder**: `MyProject.toml` beside one folder `MyProject ScanArc toolkit/`
 holding everything the app makes: `Renders/` (PNGs, sections.json),
 `CAD/` (.FCMacro, .dxf, .ifc), `Images/`, `Panoramas/` (converted .e57
 photos), `Screenshots/`, `Web/` (rust-cli/src/folders.rs). The TOML key
-`files = "MyProject Cloud Viewer"` switches it on; the app writes it for new
+`files = "MyProject ScanArc toolkit"` switches it on (projects from before
+the rename keep "... Cloud Viewer": the key stores the name); the app writes it for new
 projects and moves an old project (renders in `sections/`, exports beside
 the TOML) into it on its next save, never the clouds or the .FCStd. Without
 the key the old layout stays (the recorded tests rely on it). The macro
@@ -240,7 +246,7 @@ and credited. Explain in plain language.
   entry in `gen_licenses.py`'s `EMBEDDED`.
 - **Licence** is AGPL-3.0-or-later: never relicense to something permissive.
 - **Version**: `rust-gui/Cargo.toml` and `rust-cli/Cargo.toml`, currently
-  **0.80.1**, always equal (then build once without `--locked`).
+  **0.81.0**, always equal (then build once without `--locked`).
 
 ## Roadmap (decided, not built)
 

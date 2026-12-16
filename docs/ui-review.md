@@ -65,10 +65,9 @@ tools.
 4. **Done.** The web page matches the app: one simple panel (Station,
    Measure, Export), no list of scans, the station name at the top left of
    the view, the same blue for the active tool, a visible keyboard focus.
-5. **Done: one meaning per colour.** The station dots on the Plan tab
-   use the same blue as a selected element, so they compete. Draw stations
-   as small white discs with a thin blue ring, and keep solid blue for the
-   selection.
+5. **Done: one meaning per colour.** Stations are small white discs with
+   a thin blue ring; solid blue stays for the selection. (The Plan tab no
+   longer shows stations at all.)
 6. **Done: measurements in survey yellow everywhere.** The web page
    already draws measured points in yellow; use the same yellow for the
    desktop crosshairs and lines, and a small yellow mark next to the
