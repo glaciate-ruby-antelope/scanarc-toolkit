@@ -1,4 +1,4 @@
-//! A Cyclone `.e57` -> a PanoViewer project folder
+//! A Cyclone `.e57` -> a panorama folder
 //! (`<stem> (converted)/`) of native tile manifests plus range images.
 //!
 //! **Do not re-derive any rotation convention here.** Every constant below has

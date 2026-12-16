@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only report: is anything cloud2section is built on out of date?
+"""Read-only report: is anything ScanArc toolkit is built on out of date?
 
     python3 tools/check_updates.py
 
@@ -70,7 +70,7 @@ def check_rust() -> list[str]:
 
 def main() -> None:
     age_days = int((time.time() - LOCK.stat().st_mtime) / 86400)
-    print(f"cloud2section update check  (libraries last changed {age_days} day(s) ago)")
+    print(f"ScanArc toolkit update check  (libraries last changed {age_days} day(s) ago)")
     sections = [("Rust (engine, c2s, desktop app)", check_rust()), ("Flatpak runtime", check_runtime())]
     total = 0
     for title, items in sections:

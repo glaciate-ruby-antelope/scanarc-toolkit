@@ -1,4 +1,4 @@
-//! cloud2section desktop app. `app` holds the behaviour, `ui` draws it; the
+//! ScanArc toolkit desktop app. `app` holds the behaviour, `ui` draws it; the
 //! project logic itself lives in the `c2s` crate (state, session, preview).
 
 pub mod app;

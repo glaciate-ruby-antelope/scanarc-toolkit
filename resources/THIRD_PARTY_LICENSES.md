@@ -1,6 +1,6 @@
-# Third-party software used by cloud2section
+# Third-party software used by ScanArc toolkit
 
-cloud2section itself is free software under the **AGPL-3.0-or-later**
+ScanArc toolkit itself is free software under the **AGPL-3.0-or-later**
 (see `LICENSE`). It is built on the open-source crates below, with
 thanks to their authors. All of these licences are compatible with
 distributing the combined application under the AGPL-3.0.

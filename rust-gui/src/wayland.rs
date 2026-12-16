@@ -44,7 +44,7 @@ impl Extras {
         let (flag, ctx, src) = (stop.clone(), cc.egui_ctx.clone(), source.clone());
         let thread = std::thread::spawn(move || {
             if let Err(e) = listen(display, tx, ctx, src, &flag) {
-                eprintln!("cloud2section: no pinch zoom / file drop on this desktop ({e})");
+                eprintln!("ScanArc toolkit: no pinch zoom / file drop on this desktop ({e})");
             }
         });
         Some(Extras { rx, source, stop, thread: Some(thread) })

@@ -774,7 +774,7 @@ fn cleanup_replaced(meta_path: &Path, images: &[J], out_dir: &Path) {
 /// `cloud2section run`.
 pub fn run(toml: &Path, only: &[String], jobs: i64, no_macro: bool, res_dir: &Path) -> R<()> {
     let tname = toml.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    println!("\ncloud2section :: {tname}");
+    println!("\nScanArc toolkit :: {tname}");
     println!("{}", "-".repeat(52));
     let proj = load_project(toml).map_err(|e| click_err(e.to_string()))?;
     std::fs::create_dir_all(&proj.output_dir).map_err(|e| click_err(e.to_string()))?;

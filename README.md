@@ -16,13 +16,13 @@ Two files, pick one:
 
 - `ScanArc-toolkit-<version>-x86_64.AppImage`: nothing to install. Right-click it,
   Properties, allow it to run as a program, then double-click it.
-- `cloud2section-<version>.flatpak`: double-click it to install it (Linux with
+- `ScanArc-toolkit-<version>.flatpak`: double-click it to install it (Linux with
   [Flatpak](https://flatpak.org/setup/)); it then sits in your app menu.
 
 To update, do the same with a newer release. The Flatpak from the command line:
 
 ```bash
-flatpak install --user cloud2section-<version>.flatpak
+flatpak install --user ScanArc-toolkit-<version>.flatpak
 ```
 
 **Or build it yourself** (needs `flatpak-builder`; takes a while the first time):

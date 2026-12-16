@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cloud2section -- turn selected shapes into separate Draft lines.
+# ScanArc toolkit -- turn selected shapes into separate Draft lines.
 #
 # Idea: "2D-Shape to Draft-lines" by ChrisCrusoK on the FreeCAD forum
 # (https://forum.freecad.org/t/2d-shape-to-draft-lines-ref-fcb-lounge-interm-tut-part3/93252),

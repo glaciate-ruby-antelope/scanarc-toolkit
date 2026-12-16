@@ -23,7 +23,7 @@ needs from Flathub. To update, download a newer release and double-click
 it again (there are no automatic updates yet). From the command line:
 
 ```bash
-flatpak install --user cloud2section-<version>.flatpak
+flatpak install --user ScanArc-toolkit-<version>.flatpak
 ```
 
 **Or build it yourself:**
@@ -34,7 +34,7 @@ bash packaging/flatpak/build-flatpak.sh   # builds and installs it
 ```
 
 The app then appears in your desktop's menu as **ScanArc toolkit**. The
-build also leaves a file `cloud2section-<version>.flatpak`; copy it to
+build also leaves a file `ScanArc-toolkit-<version>.flatpak`; copy it to
 another computer and double-click it there.
 
 ## Getting started

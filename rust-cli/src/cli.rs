@@ -414,7 +414,7 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("--version" | "-V") => {
-            println!("cloud2section {}", env!("CARGO_PKG_VERSION"));
+            println!("ScanArc toolkit {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         _ => {

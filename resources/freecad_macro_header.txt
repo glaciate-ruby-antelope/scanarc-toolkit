@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cloud2section — FreeCAD BIM import macro
+# ScanArc toolkit — FreeCAD BIM import macro
 # Generated automatically — do not edit.
 # Regenerate:  cloud2section run <project.toml>
 #
@@ -37,7 +37,7 @@ try:
 except Exception as exc:                      # pragma: no cover - runs in FreeCAD
     Arch = None
     FreeCAD.Console.PrintError(
-        "[cloud2section] Arch/BIM workbench not available: %s\n"
+        "[ScanArc] Arch/BIM workbench not available: %s\n"
         "  Enable the BIM workbench, then re-run this macro.\n" % exc)
 
 doc = FreeCAD.activeDocument()
@@ -74,7 +74,7 @@ class _Progress:
             dlg = widgets.QProgressDialog(
                 "Preparing…", "", 0, total, FreeCADGui.getMainWindow())
             dlg.setCancelButton(None)
-            dlg.setWindowTitle("cloud2section: import")
+            dlg.setWindowTitle("ScanArc toolkit: import")
             dlg.setMinimumDuration(0)
             dlg.setAutoClose(False)
             dlg.setAutoReset(False)
@@ -171,14 +171,14 @@ def _set_str_props(obj, values):
     property with that name already exists (e.g. Arch::Site's native Address/
     PostalCode/City, Arch::Building's native BuildingName) and only creating a
     new custom cloud2section-namespaced property when nothing already fits.
-    Write-only decoration either way: cloud2section is still the source of
+    Write-only decoration either way: ScanArc toolkit is still the source of
     truth, values are stamped from Python at generation time and never read
     back -- this just makes them inspectable in FreeCAD's own property editor,
     using the standard IFC/Arch field when one exists instead of a duplicate."""
     for pname, pval in values.items():
         if pname not in obj.PropertiesList:
             obj.addProperty("App::PropertyString", pname, "cloud2section",
-                             "cloud2section metadata (reference only).")
+                             "ScanArc toolkit metadata (reference only).")
         try:
             setattr(obj, pname, pval or "")
         except Exception:
@@ -231,7 +231,7 @@ def _upsert_level(key, label, legacy_label, storey=False, plan_number=None, plan
         _set_str_props(obj, {"PlanName": plan_name})
         if "PlanNumber" not in obj.PropertiesList:
             obj.addProperty("App::PropertyInteger", "PlanNumber", "cloud2section",
-                             "cloud2section metadata (reference only).")
+                             "ScanArc toolkit metadata (reference only).")
         try:
             obj.PlanNumber = plan_number or 0
         except Exception:
@@ -305,7 +305,7 @@ def _upsert_plane(name, label, filepath, cx_mm, cy_mm, cz_mm,
                   xsize_mm, ysize_mm, alpha_deg=0.0):
     filepath = _resolve_path(filepath)
     if not os.path.isfile(filepath):
-        FreeCAD.Console.PrintError(f"[cloud2section] Image not found: {filepath}\n")
+        FreeCAD.Console.PrintError(f"[ScanArc] Image not found: {filepath}\n")
         return None
     obj = _get_obj(name)
     if obj is None:
@@ -554,7 +554,7 @@ def _upsert_layer(label, line_color=(0.0, 0.0, 0.0), line_width=2.0, draw_style=
     make_layer = getattr(Draft, "make_layer", None) or getattr(Draft, "makeLayer", None)
     if make_layer is None:
         FreeCAD.Console.PrintError(
-            "[cloud2section] This FreeCAD's Draft workbench has no "
+            "[ScanArc] This FreeCAD's Draft workbench has no "
             "make_layer()/makeLayer() -- skipping layer '%s'.\n" % label)
         return None
     return make_layer(name=label, line_color=line_color, line_width=line_width,
@@ -594,7 +594,7 @@ def _upsert_page(name, label, template_path, editable_texts):
         tmpl.EditableTexts = current
     except Exception as exc:
         FreeCAD.Console.PrintError(
-            f"[cloud2section] Could not set template fields on {label}: {exc}\n")
+            f"[ScanArc] Could not set template fields on {label}: {exc}\n")
     return page
 
 
@@ -653,7 +653,7 @@ def _upsert_draft_view(name, page, source_group, scale, line_width):
         view.Y = {draft_view_y}
     except Exception as exc:
         FreeCAD.Console.PrintError(
-            f"[cloud2section] Could not add print view {name}: {exc}\n")
+            f"[ScanArc] Could not add print view {name}: {exc}\n")
     try:
         view.LineWidth = line_width
         view.FontSize = {font_size}
@@ -700,7 +700,7 @@ def _prune_stale_datums(current_keys):
     old Datum was silently orphaned forever, accumulating one stale cross
     per rename across repeated re-imports (reported as "Datum elements
     getting multiplied"). Safe to auto-remove: a Datum is pure
-    cloud2section-owned reference geometry (a plain Part::Feature, never a
+    ScanArc-owned reference geometry (a plain Part::Feature, never a
     group) that nothing else ever files content into, unlike its Level --
     an orphaned Level is deliberately left alone since it may hold the
     user's own traced Draft/BIM work (see the C2SKey-rename gap in

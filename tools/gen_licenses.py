@@ -122,7 +122,7 @@ def render_rust_texts(crates: list[dict]) -> str:
         text = path.read_text(encoding="utf-8").strip() + "\n"
         groups.setdefault(text, []).append(f"{name} ({path.name})")
     parts = [
-        "Licence texts of the Rust crates and fonts compiled into cloud2section's",
+        "Licence texts of the Rust crates and fonts compiled into ScanArc toolkit's",
         "native core (c2s_core), command-line tool (c2s) and desktop app. Generated",
         "by tools/gen_licenses.py from the Cargo.lock of rust/, rust-cli/ and",
         "rust-gui/ -- do not edit by hand.",
@@ -139,9 +139,9 @@ def render(crates: list[dict]) -> str:
         sys.exit("Rust crate licence not recognised as open source -- needs a "
                  "human look before shipping: " + ", ".join(unknown))
     return "\n".join([
-        "# Third-party software used by cloud2section",
+        "# Third-party software used by ScanArc toolkit",
         "",
-        "cloud2section itself is free software under the **AGPL-3.0-or-later**",
+        "ScanArc toolkit itself is free software under the **AGPL-3.0-or-later**",
         "(see `LICENSE`). It is built on the open-source crates below, with",
         "thanks to their authors. All of these licences are compatible with",
         "distributing the combined application under the AGPL-3.0.",

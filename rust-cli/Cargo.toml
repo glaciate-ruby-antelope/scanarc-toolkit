@@ -1,9 +1,9 @@
 [package]
 name = "c2s"
-version = "0.81.0"
+version = "0.81.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
-description = "cloud2section command line and project core"
+description = "ScanArc toolkit: command line and project core"
 publish = false
 
 [[bin]]

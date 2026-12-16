@@ -263,7 +263,7 @@ pub fn write_ifc(layout: &J, ifc_path: &Path, proj: Option<&Project>) -> Result<
         s.contain(&[ann], &building)?;
     }
 
-    let app = text(&format!("cloud2section {}", env!("CARGO_PKG_VERSION")));
+    let app = text(&format!("ScanArc toolkit {}", env!("CARGO_PKG_VERSION")));
     let fname = ifc_path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let mut o = String::from("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition[DesignTransferView]'),'2;1');\n");
     o += &format!("FILE_NAME({},'{}',(''),(''),{app},{app},'');\n", text(&fname), timestamp());

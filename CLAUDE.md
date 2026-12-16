@@ -14,9 +14,11 @@ text, no symbols (user's wish).
 
 The name shown is "ScanArc toolkit" (user's spelling, lowercase "toolkit");
 the repository folder, `~/.config/cloud-viewer/`, the command (`cloud2section`), crate
-names, the Flatpak ID `com.scanarc.Cloud2Section`, `C2SKey` and the macro's
-"cloud2section" names stay: renaming them would lose settings or break
-re-running the macro on existing FreeCAD documents.
+names, binary names, the Flatpak ID `com.scanarc.Cloud2Section`, `C2SKey`, the
+macro's "cloud2section" property group, `~/.config/cloud2section/` and the web
+page's `panoviewer_*` browser keys stay: renaming them would lose settings or
+break re-running the macro on existing FreeCAD documents. Everything people
+read (titles, messages, IFC author, release files) says "ScanArc toolkit".
 
 ## Read the matching note before changing something
 
@@ -246,7 +248,7 @@ and credited. Explain in plain language.
   entry in `gen_licenses.py`'s `EMBEDDED`.
 - **Licence** is AGPL-3.0-or-later: never relicense to something permissive.
 - **Version**: `rust-gui/Cargo.toml` and `rust-cli/Cargo.toml`, currently
-  **0.81.0**, always equal (then build once without `--locked`).
+  **0.81.1**, always equal (then build once without `--locked`).
 
 ## Roadmap (decided, not built)
 

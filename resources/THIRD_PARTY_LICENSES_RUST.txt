@@ -1,4 +1,4 @@
-Licence texts of the Rust crates and fonts compiled into cloud2section's
+Licence texts of the Rust crates and fonts compiled into ScanArc toolkit's
 native core (c2s_core), command-line tool (c2s) and desktop app. Generated
 by tools/gen_licenses.py from the Cargo.lock of rust/, rust-cli/ and
 rust-gui/ -- do not edit by hand.

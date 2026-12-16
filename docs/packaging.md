@@ -4,7 +4,7 @@ Distribution via **Flatpak** (`packaging/flatpak/`) and **AppImage**
 (`packaging/appimage/build-appimage.sh`, below). App ID
 `com.scanarc.Cloud2Section`. `build-flatpak.sh` builds against the
 `org.freedesktop.Platform//26.08` runtime and emits one
-`cloud2section-<version>.flatpak` bundle installable on any distro.
+`ScanArc-toolkit-<version>.flatpak` bundle installable on any distro.
 
 - **What it ships**: the desktop app `cloud2section-ui` (the `command`, from
   `rust-gui/`) and the command line `c2s` (`rust-cli/`), also installed as

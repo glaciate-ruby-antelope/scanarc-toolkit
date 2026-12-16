@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build a self-contained Flatpak bundle of cloud2section.
+# Build a self-contained Flatpak bundle of ScanArc toolkit.
 #
 #   bash packaging/flatpak/build-flatpak.sh
 #
-# Output: cloud2section-<version>.flatpak in the repo root — copy it to any Linux
-# machine and install with:  flatpak install --user cloud2section-<version>.flatpak
+# Output: ScanArc-toolkit-<version>.flatpak in the repo root — copy it to any Linux
+# machine and install with:  flatpak install --user ScanArc-toolkit-<version>.flatpak
 #
 # Prerequisite (once, on the build machine):  sudo dnf install -y flatpak-builder
 set -euo pipefail
@@ -19,9 +19,9 @@ cd "$PROJECT_ROOT"
 
 # Version: rust-gui/Cargo.toml (sync_metainfo.py checks rust-cli agrees).
 VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' rust-gui/Cargo.toml | head -1)"
-BUNDLE="$PROJECT_ROOT/cloud2section-$VERSION.flatpak"
+BUNDLE="$PROJECT_ROOT/ScanArc-toolkit-$VERSION.flatpak"
 
-echo "=== cloud2section Flatpak builder (v$VERSION) ==="
+echo "=== ScanArc toolkit Flatpak builder (v$VERSION) ==="
 
 # Never ship a build the tests reject: the engine, the command line (with the
 # 903 recorded cases, see rust-cli/tests/golden.rs) and the desktop app, and
@@ -120,7 +120,7 @@ echo ""
 echo "Done! Installed on this machine."
 echo ""
 echo "To update another machine, copy the bundle over and run:"
-echo "  flatpak install --user --reinstall \"cloud2section-$VERSION.flatpak\""
+echo "  flatpak install --user --reinstall \"ScanArc-toolkit-$VERSION.flatpak\""
 echo ""
 echo "Run the GUI:"
 echo "  flatpak run $APP_ID"

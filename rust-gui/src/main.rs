@@ -26,7 +26,7 @@ fn main() -> ExitCode {
         ..Default::default()
     };
     let project = args.first().map(std::path::PathBuf::from).filter(|p| p.extension().is_some_and(|e| e == "toml") && p.is_file());
-    let run = eframe::run_native("cloud2section", options, Box::new(move |cc| {
+    let run = eframe::run_native("ScanArc toolkit", options, Box::new(move |cc| {
         // Ctrl+plus/minus must not rescale the whole window
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let ctx = cc.egui_ctx.clone();
