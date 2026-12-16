@@ -251,8 +251,9 @@ and credited. Explain in plain language.
 ## Roadmap (decided, not built)
 
 1. Open-source on GitHub.
-2. .deb, .rpm (AppImage is built: `bash packaging/appimage/build-appimage.sh`).
-   A hosted Flatpak repository would also enable self-updates. Flathub
+2. Distribution is decided: GitHub releases carry the AppImage
+   (`bash packaging/appimage/build-appimage.sh`) and the `.flatpak` file,
+   plus the source. No .deb/.rpm. Flathub is on hold (user's decision): it
    requires AI disclosure and a hand-written manifest (no AI in the
    manifest or the submission PR).
 
