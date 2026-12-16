@@ -27,18 +27,18 @@ git clone https://github.com/glaciate-ruby-antelope/scanarc-toolkit.git && bash 
    and scale, ready to trace. DXF (other CAD programs), IFC (BIM) and plain
    images are also available.
 
-## What you get in FreeCAD
+## FreeCAD integration
 
 - **Every image in place.** One macro loads all rendered images at their
   true position and scale: plans from above, facades and sections laid out
-  beside them on one flat sheet, each in its own group ready for tracing.
+  beside them on one flat sheet, each in its own group (folder) ready for tracing.
 - **Update any time.** Add or change elements, render again and re-run the
   macro: the images are replaced or added, and what you have drawn stays
   untouched.
 - **Ready-made print pages.** Each element can get its own A3 or A1 page
   with a title block, drawing number, scale and north sign.
-- **Useful tools.** A ScanArc button bar with Trim, To Draft Lines, Surface
-  to Space, Light/Dark, Export PDF and Export DXF.
+- **Useful tools.** A ScanArc button bar with click to Trim, convert to Draft Lines, Surface
+  to Space (for adding surfaces and schedule to door, windows and rooms), Light/Dark converter for switching theme, Export PDF and Export DXF.
 
 Tested with point clouds of about **200 million points on a computer with
 32 GB of RAM**. Bigger `.e57` files are read in pieces, so they need more
