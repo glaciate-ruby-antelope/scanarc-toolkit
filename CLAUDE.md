@@ -226,6 +226,8 @@ planes are click-through (`Selectable = False`); toggle them with Space.
   office line. `tools/check_private.py` checks every commit (hook:
   `bash tools/install_hooks.sh` once per clone) and the Flatpak build; client
   words go in `~/.config/cloud-viewer/private-words.txt`, never in git.
+  Commit as `ScanArc <office@scan-arc.com>` (repository git config); a
+  personal e-mail as author is refused.
 
 ## Keeping everything up to date (Claude: do this unprompted)
 
