@@ -13,7 +13,7 @@ macros stay Python, because they run inside FreeCAD. All output is plain
 text, no symbols (user's wish).
 
 The name shown is "ScanArc toolkit" (user's spelling, lowercase "toolkit");
-the repository folder, `~/.config/cloud-viewer/`, the command (`cloud2section`), crate
+the repository folder (`scanarc-toolkit`, like the GitHub repository); `~/.config/cloud-viewer/`, the command (`cloud2section`), crate
 names, binary names, the Flatpak ID `com.scanarc.Cloud2Section`, `C2SKey`, the
 macro's "cloud2section" property group, `~/.config/cloud2section/` and the web
 page's `panoviewer_*` browser keys stay: renaming them would lose settings or
