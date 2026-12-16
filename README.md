@@ -8,9 +8,15 @@ source.
 
 ![The Plan view: floor plans, facades and sections placed on the scan](docs/screenshotPlanView.png)
 
-**Download** the latest release (the `.flatpak` file): [Releases](https://github.com/glaciate-ruby-antelope/scanarc-toolkit/releases/latest).
-Double-click it to install (Linux with [Flatpak](https://flatpak.org/setup/));
-to update, do the same with a newer release. Or from the command line:
+**Download** the latest release: [Releases](https://github.com/glaciate-ruby-antelope/scanarc-toolkit/releases/latest).
+Two files, pick one:
+
+- `ScanArc-toolkit-<version>-x86_64.AppImage`: nothing to install. Right-click it,
+  Properties, allow it to run as a program, then double-click it.
+- `cloud2section-<version>.flatpak`: double-click it to install it (Linux with
+  [Flatpak](https://flatpak.org/setup/)); it then sits in your app menu.
+
+To update, do the same with a newer release. The Flatpak from the command line:
 
 ```bash
 flatpak install --user cloud2section-<version>.flatpak

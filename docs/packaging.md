@@ -1,6 +1,7 @@
 # Packaging
 
-Distribution via **Flatpak**: `packaging/flatpak/`. App ID
+Distribution via **Flatpak** (`packaging/flatpak/`) and **AppImage**
+(`packaging/appimage/build-appimage.sh`, below). App ID
 `com.scanarc.Cloud2Section`. `build-flatpak.sh` builds against the
 `org.freedesktop.Platform//26.08` runtime and emits one
 `cloud2section-<version>.flatpak` bundle installable on any distro.
@@ -53,3 +54,16 @@ bash; they are build tooling, not part of the app.
   `tools/licences/`).
 - Runtime bumps are deliberate, not automatic: edit `runtime-version`
   (manifest) and `RUNTIME_VERSION` (script) together and do a full build.
+
+## AppImage
+
+- Compiled in an Ubuntu 22.04 podman container: glibc 2.35, so it runs on
+  older distros too (built on Fedora it would not).
+- Only glibc is linked; GL, Wayland/X11 and the file dialog (portal) come
+  from the host at run time, so nothing else is bundled.
+- appimagetool and the type2 runtime are pinned by SHA-256 in the script;
+  the static runtime needs no libfuse2.
+- AppRun is `cloud2section-ui`; resources sit in `usr/share/cloud2section`,
+  found by `resources_dir`. The mount path changes each run: never store
+  the executable's path in a project, macro or setting.
+- No sandbox, no app-menu entry, no self-update.

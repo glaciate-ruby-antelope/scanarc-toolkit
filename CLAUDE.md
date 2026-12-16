@@ -251,8 +251,10 @@ and credited. Explain in plain language.
 ## Roadmap (decided, not built)
 
 1. Open-source on GitHub.
-2. AppImage, .deb, .rpm. A hosted Flatpak repository would also enable
-   self-updates.
+2. .deb, .rpm (AppImage is built: `bash packaging/appimage/build-appimage.sh`).
+   A hosted Flatpak repository would also enable self-updates. Flathub
+   requires AI disclosure and a hand-written manifest (no AI in the
+   manifest or the submission PR).
 
 panoViewer (separate repo) is replaced by the Panorama View; keep it until
 the user confirms the replacement works, then archive it.

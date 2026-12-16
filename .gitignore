@@ -22,3 +22,7 @@ __pycache__/
 # Old reference exports over the sample scans
 /reference/
 /rust-gui/target/
+
+# AppImage build artifacts
+/*.AppImage
+packaging/appimage/.build/

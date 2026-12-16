@@ -8,7 +8,15 @@ the project file and the FreeCAD macro are explained in
 
 ScanArc toolkit comes as a Flatpak, which runs on any Linux system.
 
-**Easiest:** download the `.flatpak` file of the
+**Without installing:** download the `.AppImage` file of the
+[latest release](https://github.com/glaciate-ruby-antelope/scanarc-toolkit/releases/latest),
+right-click it, Properties, allow it to run as a program, and double-click
+it. Keep it anywhere; to update, replace it with a newer one. It does not
+appear in the app menu by itself (the app Gear Lever can add it). From the
+command line it also works as `./ScanArc-toolkit-<version>-x86_64.AppImage
+--cli run project.toml`.
+
+**Installed:** download the `.flatpak` file of the
 [latest release](https://github.com/glaciate-ruby-antelope/scanarc-toolkit/releases/latest)
 and double-click it: your software centre installs it, with what it
 needs from Flathub. To update, download a newer release and double-click
