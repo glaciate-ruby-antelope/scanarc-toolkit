@@ -57,6 +57,8 @@ git clone https://github.com/glaciate-ruby-antelope/scanarc-toolkit.git && bash 
 - **Useful tools.** A ScanArc button bar with click to Trim, convert to Draft Lines, Surface
   to Space (for adding surfaces and schedule to door, windows and rooms), Light/Dark converter for switching theme, Export PDF and Export DXF.
 
+![FreeCAD: a floor plan traced over the render, with its print page and the ScanArc button bar](docs/screenshotFreeCAD.png)
+
 ## Requirements
 
 Tested with point clouds of about **400 million points on a computer with
