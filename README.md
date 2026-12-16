@@ -33,7 +33,7 @@ git clone https://github.com/glaciate-ruby-antelope/scanarc-toolkit.git && bash 
 
 ## How it works
 
-1. **Import** a point cloud (`.e57`, `.las` or `.laz`) or a set of 360
+1. **Import** one or more point cloud (`.e57`, `.las` or `.laz`) or a set of 360
    degree photos.
 2. **Place** your floor plans, facades and sections on the scan, seen from
    above and from the side.
@@ -59,7 +59,7 @@ git clone https://github.com/glaciate-ruby-antelope/scanarc-toolkit.git && bash 
 
 ## Requirements
 
-Tested with point clouds of about **300 million points on a computer with
+Tested with point clouds of about **400 million points on a computer with
 32 GB of RAM**. Bigger `.e57` files are read in pieces, so they need more
 time rather than more memory; very big `.las`/`.laz` files may not fit.
 
