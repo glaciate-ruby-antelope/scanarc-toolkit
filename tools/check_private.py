@@ -9,7 +9,9 @@ Flags: home and server folder paths, phone numbers other than the ScanArc
 office line, e-mail addresses outside an allow-list, words from a private list
 kept OUTSIDE the repository (~/.config/cloud-viewer/private-words.txt, one
 client name, street or place per line), and new pictures or clouds over 100 KB
-(a render of a real scan is client data).
+(a render of a real scan is client data). The commit's own author and
+committer, and in --all every commit's, are checked against the private list
+too (a personal e-mail there is published with the commit).
 
 A file that must hold a flagged item on purpose: C2S_ALLOW_PRIVATE=1.
 Standard library only.
@@ -86,6 +88,21 @@ def check_staged(words):
     return problems
 
 
+def check_identity(words):
+    """The author and committer this commit will carry."""
+    out = []
+    for var in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+        ident = git("var", var).decode("utf-8", "replace").rsplit(">", 1)[0] + ">"
+        out += [f"commit identity {ident}: private word: {w}" for w in words if w.lower() in ident.lower()]
+    return out
+
+
+def check_history(words):
+    """Every author and committer already in the history."""
+    names = set(git("log", "--all", "--format=%an <%ae>%n%cn <%ce>").decode("utf-8", "replace").splitlines())
+    return [f"history: commits by {n}: private word: {w}" for n in sorted(names) for w in words if w.lower() in n.lower()]
+
+
 def check_all(words):
     problems = []
     for p in filter(None, git("ls-files", "-z").decode().split("\0")):
@@ -105,17 +122,20 @@ def main():
     if mode not in ("--staged", "--all"):
         print(__doc__)
         return 2
-    if os.environ.get("C2S_ALLOW_PRIVATE") == "1":
-        return 0
     words = private_words()
-    problems = check_staged(words) if mode == "--staged" else check_all(words)
+    # who the commits are by is never allowed through, not even with C2S_ALLOW_PRIVATE
+    problems = check_identity(words) if mode == "--staged" else check_history(words)
+    if os.environ.get("C2S_ALLOW_PRIVATE") != "1":
+        problems += check_staged(words) if mode == "--staged" else check_all(words)
     if not problems:
         print("PRIVATE DATA CHECK: OK" + ("" if words else f" (no private word list at {WORDS_FILE})"))
         return 0
     print("PRIVATE DATA CHECK: personal or client data found:")
     for p in problems:
         print("  " + p)
-    print("Remove it, or if it is meant to be public, rerun with C2S_ALLOW_PRIVATE=1.")
+    if any(p.startswith(("commit identity", "history:")) for p in problems):
+        print("Commit as the office: git config user.name ScanArc; git config user.email office@scan-arc.com")
+    print("Remove it, or if it is meant to be public, rerun with C2S_ALLOW_PRIVATE=1 (not for who commits).")
     return 1
 
 
