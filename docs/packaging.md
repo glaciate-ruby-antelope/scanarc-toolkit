@@ -18,6 +18,8 @@ Distribution via **Flatpak**: `packaging/flatpak/`. App ID
   `Cargo.lock`. No network at run time.
 - The manifest ends with smoke checks (`dump-layout`, `init`), so a broken
   bundle fails the build instead of the first render.
+- The bundle carries `--runtime-repo` (Flathub), so a double-click install
+  fetches the runtime itself; releases on GitHub carry the bundle.
 - Sandbox uses `--filesystem=host`: the generated `.FCMacro` embeds absolute
   image paths, and clouds are read from anywhere.
 - Desktop/icon/metainfo basenames must equal the app ID.

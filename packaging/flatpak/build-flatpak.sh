@@ -96,7 +96,10 @@ rm -rf "$REPO_DIR"
 flatpak-builder --user --force-clean --disable-cache \
     --state-dir="$STATE_DIR" --repo="$REPO_DIR" "$BUILD_DIR" "$MANIFEST"
 
-flatpak build-bundle "$REPO_DIR" "$BUNDLE" "$APP_ID"
+# --runtime-repo: a double-click install (GNOME Software, Discover) fetches
+# the runtime from Flathub by itself.
+flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+    "$REPO_DIR" "$BUNDLE" "$APP_ID"
 
 echo ""
 echo "Bundle written to:"

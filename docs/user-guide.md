@@ -8,6 +8,18 @@ the project file and the FreeCAD macro are explained in
 
 ScanArc toolkit comes as a Flatpak, which runs on any Linux system.
 
+**Easiest:** download the `.flatpak` file of the
+[latest release](https://github.com/glaciate-ruby-antelope/scanarc-toolkit/releases/latest)
+and double-click it: your software centre installs it, with what it
+needs from Flathub. To update, download a newer release and double-click
+it again (there are no automatic updates yet). From the command line:
+
+```bash
+flatpak install --user cloud2section-<version>.flatpak
+```
+
+**Or build it yourself:**
+
 ```bash
 sudo dnf install -y flatpak-builder       # once
 bash packaging/flatpak/build-flatpak.sh   # builds and installs it
@@ -15,11 +27,7 @@ bash packaging/flatpak/build-flatpak.sh   # builds and installs it
 
 The app then appears in your desktop's menu as **ScanArc toolkit**. The
 build also leaves a file `cloud2section-<version>.flatpak`; copy it to
-another computer and install it there with:
-
-```bash
-flatpak install --user cloud2section-<version>.flatpak
-```
+another computer and double-click it there.
 
 ## Getting started
 
