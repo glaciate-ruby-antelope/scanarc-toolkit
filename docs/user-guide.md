@@ -124,8 +124,11 @@ More details: [reference.md](reference.md).
   That takes a few minutes for a large scan.
 - 360 `.jpg` photos are a project of their own: they are never shown
   together with point clouds. The app asks before mixing them.
-- **Measure**: Point (coordinates), Height (difference between two points),
-  Horizontal (distance between two points). The distance shows first; the
+- **Measure** has four icons: a crosshair for one point (its elevation), a
+  vertical line for the height between two points, a horizontal line for the
+  distance between two points, and a bin to clear. Hold the mouse on an icon
+  to read what it does. A point shows its height above (+) or below (-) the
+  local zero, and its altitude when the project is georeferenced. The
   coordinates, in project and LV95 values, are folded below. Measurements
   are always yellow; nothing else is.
 - **Visibility** (under Station) shows the blue circles of the scan positions up to

@@ -141,11 +141,14 @@ impl App {
             self.pano.cam = c2s::pano::view::Camera { yaw: y.to_radians(), pitch: p.to_radians(), fov: f };
         }
         let ready = self.pano.current.is_some() && self.pano.wanted.is_none();
-        // C2S_SELFTEST_MEASURE=1: a horizontal measurement next to the station (the panel's result layout)
+        // C2S_SELFTEST_MEASURE=1: a horizontal measurement next to the station (the panel's result layout);
+        // =point: one measured point
         if ready && std::env::var_os("C2S_SELFTEST_MEASURE").is_some() && self.pano.points.is_empty() {
             if let Some(p) = self.pano.current.and_then(|i| self.pano.opened.as_ref()?.panos.get(i)?.position) {
-                self.pano.tool = Some(crate::pano::Tool::Horizontal);
                 self.pano.points = vec![[p[0] + 1.0, p[1] + 2.0, p[2] - 1.5], [p[0] + 4.25, p[1] + 5.5, p[2] - 1.2]];
+                let point = std::env::var("C2S_SELFTEST_MEASURE").is_ok_and(|v| v == "point");
+                self.pano.tool = Some(if point { crate::pano::Tool::Point } else { crate::pano::Tool::Horizontal });
+                self.pano.points.truncate(if point { 1 } else { 2 });
             }
         }
         if std::env::var_os("C2S_SELFTEST_VERBOSE").is_some() {

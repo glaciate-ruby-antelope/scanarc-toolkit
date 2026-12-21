@@ -25,7 +25,7 @@ below has to survive the port. "Why" lines come from real bugs.
 - Middle, tabs on top: **Plan** (top/XY), **Elevation** (side/XZ),
   **Panorama** (docs/panoramas.md). No station list: stations are
   reached by their blue circles or Space. The Plan tab shows no stations
-  (user's wish), but a north sign in its top right corner: true north from
+  (user's wish), but a north sign (`style::north_sign`) in its top right corner: true north from
   `north_deg`, turning with the preview while aligning.
 - A canvas that changes size (Parameters panel opening on select, window
   resize) keeps its drawing in place, anchored top left; only Fit re-centres.

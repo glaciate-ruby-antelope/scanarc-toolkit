@@ -877,8 +877,8 @@ impl PanoView {
     fn draw_measure(&self, painter: &egui::Painter, at: &dyn Fn(Vec3) -> Option<Pos2>) {
         let Some((_, me)) = self.here() else { return };
         let rel = |p: Vec3| sub(p, me);
-        let halo = Stroke::new(4.0, Color32::from_black_alpha(200));
-        let line = Stroke::new(2.0, MARK);
+        let halo = Stroke::new(3.0, Color32::from_black_alpha(200));
+        let line = Stroke::new(1.4, MARK);
         // a straight 3D segment stays straight on screen; clip at the camera
         let segment = |a: Vec3, b: Vec3, dashed: bool| {
             let n = 64;
@@ -926,14 +926,7 @@ impl PanoView {
         // scan +Y is north (LV95 grid north for a georeferenced scan); the
         // drawings are turned from it by north_deg, the compass is not
         let bearing = -self.cam.yaw;
-        let c = rect.right_top() + vec2(-34.0, 34.0);
-        painter.circle(c, 20.0, Color32::from_black_alpha(120), Stroke::new(1.5, Color32::from_white_alpha(200)));
-        let dir = vec2(bearing.sin() as f32, -bearing.cos() as f32);
-        let side = vec2(-dir.y, dir.x);
-        painter.add(egui::Shape::convex_polygon(vec![c + dir * 15.0, c + side * 4.0, c - side * 4.0], Color32::from_rgb(220, 50, 40), Stroke::NONE));
-        painter.add(egui::Shape::convex_polygon(vec![c - dir * 15.0, c - side * 4.0, c + side * 4.0], Color32::from_gray(170), Stroke::NONE));
-        painter.circle_filled(c + dir * 27.0, 7.0, Color32::from_black_alpha(140));
-        painter.text(c + dir * 27.0, egui::Align2::CENTER_CENTER, "N", egui::FontId::proportional(11.0), Color32::WHITE);
+        crate::style::north_sign(painter, rect, vec2(bearing.sin() as f32, -bearing.cos() as f32));
     }
 
     // ── the tools panel (left) ─────────────────────────────────────────
@@ -993,18 +986,18 @@ impl PanoView {
         }
         ui.horizontal_wrapped(|ui| {
             for (t, label, tip) in [
-                (Tool::Point, "Point", "Click a point: its coordinates"),
+                (Tool::Point, "Point", "Click a point: its elevation and coordinates"),
                 (Tool::Height, "Height", "Two clicks: the height difference"),
                 (Tool::Horizontal, "Horizontal", "Two clicks: the horizontal distance"),
             ] {
                 let on = self.tool == Some(t);
-                if ui.add_enabled(can_measure, egui::Button::selectable(on, label).min_size(vec2(0.0, row))).on_hover_text(tip).clicked() {
+                if icon_button(ui, can_measure, on, Some(t), label).on_hover_text(tip).clicked() {
                     self.tool = if on { None } else { Some(t) };
                     self.points.clear();
                     self.message.clear();
                 }
             }
-            if ui.add_enabled(!self.points.is_empty(), egui::Button::new("Clear").min_size(vec2(0.0, row))).clicked() {
+            if icon_button(ui, !self.points.is_empty(), false, None, "Clear").on_hover_text("Clear the measurement").clicked() {
                 self.points.clear();
                 self.message.clear();
             }
@@ -1042,26 +1035,37 @@ impl PanoView {
         })));
     }
 
-    /// The measured distance first, then the coordinates folded away
-    /// (Project, LV95) so the panel stays quiet.
+    /// The measured distance (or a point's elevation) first, then the
+    /// coordinates folded away (Project, LV95) so the panel stays quiet.
     fn results(&self, ui: &mut egui::Ui) {
         if self.points.is_empty() {
             return;
         }
-        if let [a, b] = self.points[..] {
+        let headline = |ui: &mut egui::Ui, what: &str, value: String| {
             ui.add_space(6.0);
-            let (what, d) = if self.tool == Some(Tool::Horizontal) {
-                ("Horizontal distance", (b[0] - a[0]).hypot(b[1] - a[1]))
-            } else {
-                ("Height difference", (b[2] - a[2]).abs())
-            };
             ui.weak(what);
             ui.horizontal(|ui| {
                 // the measurement's colour next to its value
                 let (r, _) = ui.allocate_exact_size(vec2(6.0, 22.0), egui::Sense::hover());
                 ui.painter().rect_filled(r, 2.0, crate::style::SURVEY);
-                ui.label(egui::RichText::new(format!("{d:.2} m")).heading().strong());
+                ui.label(egui::RichText::new(format!("{value} m")).heading().strong());
             });
+        };
+        if let ([p], Some(Tool::Point)) = (&self.points[..], self.tool) {
+            // the altitude when known, and always the height from the local zero
+            let (local, lv95) = self.coords(*p);
+            if let Some(alt) = lv95.and_then(|q| self.frame.altitude(q)) {
+                headline(ui, "Altitude", format!("{alt:.2}"));
+            }
+            headline(ui, "From local zero", signed(local[2]));
+        }
+        if let [a, b] = self.points[..] {
+            let (what, d) = if self.tool == Some(Tool::Horizontal) {
+                ("Horizontal distance", (b[0] - a[0]).hypot(b[1] - a[1]))
+            } else {
+                ("Height difference", (b[2] - a[2]).abs())
+            };
+            headline(ui, what, format!("{d:.2}"));
         }
         let both = self.points.len() == 2;
         let names = ["Point A", "Point B"];
@@ -1124,6 +1128,43 @@ impl PanoView {
     }
 }
 
+/// A square button with the drawing of a measure tool (None: the bin that
+/// clears), the same drawings as the web page's (index.html, a 20 x 20 box).
+/// `name` is what a screen reader says.
+fn icon_button(ui: &mut egui::Ui, enabled: bool, on: bool, tool: Option<Tool>, name: &str) -> egui::Response {
+    let lines: &[&[(f32, f32)]] = match tool {
+        Some(Tool::Point) => &[&[(10.0, 1.5), (10.0, 6.0)], &[(10.0, 14.0), (10.0, 18.5)], &[(1.5, 10.0), (6.0, 10.0)], &[(14.0, 10.0), (18.5, 10.0)]],
+        Some(Tool::Height) => &[&[(5.0, 2.5), (15.0, 2.5)], &[(5.0, 17.5), (15.0, 17.5)], &[(10.0, 3.0), (10.0, 17.0)],
+                                &[(7.5, 6.0), (10.0, 3.0), (12.5, 6.0)], &[(7.5, 14.0), (10.0, 17.0), (12.5, 14.0)]],
+        Some(Tool::Horizontal) => &[&[(2.5, 5.0), (2.5, 15.0)], &[(17.5, 5.0), (17.5, 15.0)], &[(3.0, 10.0), (17.0, 10.0)],
+                                    &[(6.0, 7.5), (3.0, 10.0), (6.0, 12.5)], &[(14.0, 7.5), (17.0, 10.0), (14.0, 12.5)]],
+        None => &[&[(3.5, 5.5), (16.5, 5.5)], &[(7.5, 5.5), (7.5, 2.5), (12.5, 2.5), (12.5, 5.5)], &[(5.0, 5.5), (6.0, 17.5), (14.0, 17.5), (15.0, 5.5)],
+                  &[(8.5, 8.5), (8.5, 14.5)], &[(11.5, 8.5), (11.5, 14.5)]],
+    };
+    let resp = ui.add_enabled(enabled, egui::Button::new("").selected(on).min_size(vec2(44.0, crate::style::ROW)));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name));
+    let mut ink = ui.style().interact_selectable(&resp, on).fg_stroke.color;
+    if !enabled {
+        ink = ink.gamma_multiply(0.4);
+    }
+    let stroke = Stroke::new(1.5, ink);
+    let at = |(x, y): (f32, f32)| resp.rect.center() + vec2(x - 10.0, y - 10.0);
+    for l in lines {
+        ui.painter().add(egui::Shape::line(l.iter().copied().map(at).collect(), stroke));
+    }
+    if tool == Some(Tool::Point) {
+        ui.painter().circle_stroke(resp.rect.center(), 3.2, stroke);
+    }
+    resp
+}
+
+/// "+1.25", "-0.30", or 0.00 with a plus-minus sign: a height above or below the local zero.
+fn signed(v: f64) -> String {
+    let s = format!("{:.2}", v.abs());
+    let sign = if s == "0.00" { "\u{b1}" } else if v < 0.0 { "-" } else { "+" };
+    format!("{sign}{s}")
+}
+
 fn fmt3(v: f64) -> String {
     let s = format!("{v:.3}");
     let (int, frac) = s.split_once('.').unwrap_or((&s, ""));
@@ -1145,5 +1186,12 @@ mod tests {
         assert_eq!(super::fmt3(2730560.017), "2'730'560.017");
         assert_eq!(super::fmt3(-1.5), "-1.500");
         assert_eq!(super::fmt3(812.0), "812.000");
+    }
+
+    #[test]
+    fn signed_heights() {
+        assert_eq!(super::signed(1.25), "+1.25");
+        assert_eq!(super::signed(-0.3), "-0.30");
+        assert_eq!(super::signed(-0.001), "\u{b1}0.00");
     }
 }

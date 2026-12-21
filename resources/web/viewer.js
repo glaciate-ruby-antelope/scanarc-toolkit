@@ -408,14 +408,35 @@ function showResultBoxes(points) {
   }
 }
 
-// The headline: what was measured, then the distance in large type.
-function showDistance(what, metres) {
-  measureExtra.replaceChildren();
-  measureExtra.append(what);
+// A headline: what was measured, then its value in large type.
+function addHeadline(what, value) {
+  const w = document.createElement("span");
+  w.className = "what";
+  w.textContent = what;
   const v = document.createElement("span");
   v.className = "value";
-  v.textContent = `${metres.toFixed(2)} m`;
-  measureExtra.appendChild(v);
+  v.textContent = `${value} m`;
+  measureExtra.append(w, v);
+}
+
+function showDistance(what, metres) {
+  measureExtra.replaceChildren();
+  addHeadline(what, metres.toFixed(2));
+}
+
+// "+1.25", "-0.30", "\u00b10.00": a height above or below the local zero
+// (the same as the app's `signed` in pano.rs).
+function signed(v) {
+  const s = Math.abs(v).toFixed(2);
+  return (s === "0.00" ? "\u00b1" : v < 0 ? "-" : "+") + s;
+}
+
+// The point tool: the altitude when the export knows it, and always the
+// height from the local zero.
+function showElevation(abs) {
+  measureExtra.replaceChildren();
+  if (localZero && localZero.altKnown) addHeadline(t("altitude"), abs.z.toFixed(2));
+  addHeadline(t("fromZero"), signed(abs.z - (localZero ? localZero.alt : 0)));
 }
 
 function showMeasureReadout(text) {
@@ -570,6 +591,7 @@ function handleMeasureClick(e) {
       addMeasurePoint(result);
       showMeasureReadout("");
       showResultBoxes([{ label: null, abs: result }]);
+      showElevation(result);
     } else if (measureMode === "height" || measureMode === "horizontal") {
       if (!measureFirstPoint) {
         clearMeasureVisuals();
@@ -967,7 +989,7 @@ function addMeasurePoint(point) {
 // restriction), silently rendering a 1px line no matter what it's set to.
 // A cylinder mesh gives reliable, visible thickness everywhere. Scaled down
 // to match the smaller MEASURE_MARKER_RADIUS above (same ratio as before).
-const MEASURE_LINE_RADIUS = 0.26;
+const MEASURE_LINE_RADIUS = 0.18;
 
 // One dash+gap cycle, tiled along a dashed leg's length via
 // texture.repeat.y (see makeMeasureCylinder/fitCylinderBetween below) --

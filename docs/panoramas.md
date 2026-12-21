@@ -63,7 +63,9 @@ panoViewer's own CLAUDE.md holds the long history behind the rules below.
 - Station > Visibility slider: 0 to 30 m, the top end means all.
 - The panel has no Export buttons, station arrows, station name (shown on the photo) or Change button (in the menu): menus and Space only. "Open panoramas ..." shows only while there are none.
 - The Plan tab does not show the stations (user's wish: they cluttered the plan).
-- Measure results: the distance first, then Project and LV95 folded
+- Measure results: the distance first; for a point its altitude (only when
+  known: `Frame::altitude`, web `__LOCAL_ZERO__.altKnown`) and always its
+  signed height from the local zero. Then Project and LV95 folded
   (desktop: CollapsingHeader; web: `<details>`). The web page shows LV95
   only when the export knew the georeference (local zero away from 0/0).
 - Window self-test: `bash tools/headless_selftest.sh project.toml out.png
@@ -83,8 +85,12 @@ panoViewer's own CLAUDE.md holds the long history behind the rules below.
 - The page looks like the app's Panorama tab: one panel (Station with < >,
   Measure, Export), no list of scans, the station name at the top left.
   The local-zero box is hidden in exports (the zero is fixed).
-- The measure tools are icon tiles (crosshair, vertical and horizontal
-  dimension line, inline SVG in `currentColor`).
+- The measure tools are icons without words, tooltips only (crosshair,
+  vertical and horizontal dimension line, bin for Clear): inline SVG here,
+  the same lines in pano.rs `icon_button`. Change both together.
+- The north sign (dark disc, red and white needle, no letter) is the same on
+  the Plan, the Panorama and the web page: `style::north_sign` and
+  `#compass`. The print pages keep their own.
 - Languages: English, German, French, Italian, from the browser's language
   (`navigator.languages`, English otherwise); `?lang=de` in the address
   forces one. All words are in `I18N` in index.html (elements carry

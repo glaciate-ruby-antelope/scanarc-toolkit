@@ -16,9 +16,6 @@ const HANDLE: f32 = 10.0;
 const GRAB: f32 = 9.0;
 const PAN_START: f32 = 8.0;
 const ALIGN_R: f64 = 280.0;
-/// North sign on the Plan View: radius and margin from the corner (px).
-const NORTH_R: f32 = 18.0;
-const NORTH_MARGIN: f32 = 16.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub enum Key {
@@ -694,7 +691,8 @@ impl Canvas {
         }
         if self.view == View::Top {
             // while aligning, north turns with the preview
-            self.paint_north(painter, rect, sc.dark, self.align.unwrap_or(sc.north_deg));
+            let o = g::align_offset(self.align.unwrap_or(sc.north_deg), 1.0);
+            crate::style::north_sign(painter, rect, vec2(o[0] as f32, o[1] as f32));
         }
         if let Some(a) = self.align {
             self.paint_align(painter, rect, xf, a);
@@ -824,22 +822,6 @@ impl Canvas {
     }
 
     /// A fixed 1 m grid to judge the rotation against, and the handle.
-    /// A north sign in the top right corner, fixed on screen: a circle, an
-    /// arrow towards true north and an "N" at its tip.
-    fn paint_north(&self, painter: &Painter, rect: Rect, dark: bool, north_deg: f64) {
-        let ink = if dark { Color32::from_gray(235) } else { Color32::from_gray(10) };
-        let c = pos2(rect.right() - NORTH_MARGIN - NORTH_R, rect.top() + NORTH_MARGIN + NORTH_R + 14.0);
-        let o = g::align_offset(north_deg, 1.0);
-        let up = vec2(o[0] as f32, o[1] as f32);
-        let side = vec2(-up.y, up.x);
-        painter.circle(c, NORTH_R, Color32::TRANSPARENT, Stroke::new(1.0, ink));
-        let tip = c + up * NORTH_R;
-        let tail = c - up * NORTH_R;
-        painter.add(Shape::convex_polygon(vec![tip, c - up * (NORTH_R * 0.45) + side * (NORTH_R * 0.42), c - up * (NORTH_R * 0.45) - side * (NORTH_R * 0.42)], ink, Stroke::NONE));
-        painter.line_segment([c, tail], Stroke::new(1.0, ink));
-        painter.text(c + up * (NORTH_R + 9.0), Align2::CENTER_CENTER, "N", FontId::new(13.0, egui::FontFamily::Name("bold".into())), ink);
-    }
-
     fn paint_align(&self, painter: &Painter, rect: Rect, xf: &Xf, angle: f64) {
         let (a, b) = (xf.to_world(self.scene(rect, rect.left_top())), xf.to_world(self.scene(rect, rect.right_bottom())));
         let grid = Stroke::new(1.0, rgba(0, 160, 255, 90));

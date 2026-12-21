@@ -7,7 +7,7 @@
 #
 #   bash tools/headless_selftest.sh project.toml out.png [yaw,pitch,fov[,station]]
 # Extra switches go through the environment: C2S_SELFTEST_PLAN=1 (Plan tab),
-# C2S_SELFTEST_MEASURE=1 (a sample measurement), C2S_SELFTEST_VERBOSE=1.
+# C2S_SELFTEST_MEASURE=1 (a sample measurement; =point: one point), C2S_SELFTEST_VERBOSE=1.
 set -euo pipefail
 toml=$(realpath "$1"); out=$(realpath -m "$2"); look=${3:-0,0,80}
 root=$(cd "$(dirname "$0")/.." && pwd)

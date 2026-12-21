@@ -165,6 +165,23 @@ pub fn title(text: &str) -> RichText {
     RichText::new(text).family(bold())
 }
 
+/// North sign: radius, and its centre's distance from the view's corner (px).
+const NORTH_R: f32 = 18.0;
+const NORTH_IN: f32 = 32.0;
+
+/// The one north sign of the app and the web page (`#compass` in index.html,
+/// same sizes and colours): a dark disc in the view's top right corner with a
+/// red (north) and white (south) needle, no letter. `north` is a unit vector
+/// on screen.
+pub fn north_sign(painter: &egui::Painter, view: egui::Rect, north: egui::Vec2) {
+    let c = view.right_top() + egui::vec2(-NORTH_IN, NORTH_IN);
+    painter.circle(c, NORTH_R, Color32::from_black_alpha(191), Stroke::new(1.0, Color32::from_white_alpha(153)));
+    let side = egui::vec2(-north.y, north.x) * 5.0;
+    for (tip, fill) in [(north * 15.0, Color32::from_rgb(229, 72, 77)), (north * -15.0, Color32::WHITE)] {
+        painter.add(egui::Shape::convex_polygon(vec![c + tip, c + side, c - side], fill, Stroke::NONE));
+    }
+}
+
 /// The button of the action that is meant.
 pub fn primary(text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.to_string()).color(Color32::WHITE)).fill(ACCENT)

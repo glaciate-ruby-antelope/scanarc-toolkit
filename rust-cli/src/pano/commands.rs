@@ -95,7 +95,7 @@ pub fn export_web(toml: &Path, code: &str, location: Option<&Path>) -> R<(String
                 }
             }
             let zero = frame.to_lv95(frame.from_project([0.0; 3])).unwrap();
-            Some(serde_json::json!({ "e": zero[0], "n": zero[1], "alt": zero[2], "north": p.north_deg }))
+            Some(serde_json::json!({ "e": zero[0], "n": zero[1], "alt": zero[2], "north": p.north_deg, "altKnown": frame.altitude(zero).is_some() }))
         }
         None if p.north_deg != 0.0 => Some(serde_json::json!({ "e": 0.0, "n": 0.0, "alt": 0.0, "north": p.north_deg })),
         None => None,

@@ -144,7 +144,7 @@ fn run(c: &Case, base: &Path, root: &str) -> Map<String, J> {
             let s = blank(&String::from_utf8_lossy(b));
             // the IFC names the app's version: a version bump must not count
             let s = if name.ends_with(".ifc") {
-                stamp.replace_all(&guid.replace_all(&s, "'guid'"), "time").replace(concat!("cloud2section ", env!("CARGO_PKG_VERSION")), "cloud2section VERSION")
+                stamp.replace_all(&guid.replace_all(&s, "'guid'"), "time").replace(concat!("ScanArc toolkit ", env!("CARGO_PKG_VERSION")), "ScanArc toolkit VERSION")
             } else {
                 s
             };

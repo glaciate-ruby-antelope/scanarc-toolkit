@@ -177,6 +177,13 @@ impl Frame {
     pub fn to_lv95(&self, p: Vec3) -> Option<Vec3> {
         self.to_lv95_shift().map(|s| [p[0] + s[0], p[1] + s[1], p[2] + s[2]])
     }
+
+    /// The altitude of a point already in LV95, or None when the project does
+    /// not know it: a local scan whose origin has E and N but no elevation
+    /// would otherwise show its local height as an altitude.
+    pub fn altitude(&self, lv95: Vec3) -> Option<f64> {
+        (self.georeferenced || (self.has_origin() && self.origin[2].is_some())).then_some(lv95[2])
+    }
 }
 
 #[cfg(test)]
@@ -214,6 +221,12 @@ mod tests {
         let q = [2_600_003.0, 1_200_004.0, 505.0];
         assert_eq!(geo.to_project(q), [3.0, 4.0, 5.0]);
         assert_eq!(geo.to_lv95(q), Some(q));
+
+        // an altitude only when the height of the local zero is known
+        assert_eq!(geo.altitude(q), Some(505.0));
+        assert_eq!(local.altitude([2_600_001.0, 1_200_002.0, 503.0]), Some(503.0));
+        let flat = Frame::new([Some(2_600_000.0), Some(1_200_000.0), None], 0.0, Some([-5.0, -5.0, 5.0, 5.0]));
+        assert_eq!(flat.altitude(flat.to_lv95(p).unwrap()), None);
 
         let none = Frame::new([None; 3], 0.0, Some([-1.0, -1.0, 1.0, 1.0]));
         assert_eq!(none.to_lv95(p), None);
