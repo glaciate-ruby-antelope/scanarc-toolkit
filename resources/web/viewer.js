@@ -465,12 +465,8 @@ function setMeasureMode(mode) {
 measurePointBtn.addEventListener("click", () => setMeasureMode("point"));
 measureHeightBtn.addEventListener("click", () => setMeasureMode("height"));
 measureHorizontalBtn.addEventListener("click", () => setMeasureMode("horizontal"));
-measureClearBtn.addEventListener("click", () => {
-  measureFirstPoint = null;
-  clearMeasureVisuals();
-  clearResultBoxes();
-  showMeasureReadout(measureMode ? t("clickPano") : t("pick"));
-});
+// the bin removes the measurement and puts the tool away
+measureClearBtn.addEventListener("click", () => setMeasureMode(null));
 
 // Best-effort client-side "YYYY-MM-DD NNN.jpg" name -- only ever the name
 // actually used for a plain-browser/static-export download (and even then

@@ -250,7 +250,7 @@ and credited. Explain in plain language.
   entry in `gen_licenses.py`'s `EMBEDDED`.
 - **Licence** is AGPL-3.0-or-later: never relicense to something permissive.
 - **Version**: `rust-gui/Cargo.toml` and `rust-cli/Cargo.toml`, currently
-  **0.82.0**, always equal (then build once without `--locked`).
+  **0.82.1**, always equal (then build once without `--locked`).
 
 ## Roadmap (decided, not built)
 

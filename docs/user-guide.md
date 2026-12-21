@@ -126,7 +126,8 @@ More details: [reference.md](reference.md).
   together with point clouds. The app asks before mixing them.
 - **Measure** has four icons: a crosshair for one point (its elevation), a
   vertical line for the height between two points, a horizontal line for the
-  distance between two points, and a bin to clear. Hold the mouse on an icon
+  distance between two points, and a bin that
+  removes the measurement and puts the tool away. Hold the mouse on an icon
   to read what it does. A point shows its height above (+) or below (-) the
   local zero, and its altitude when the project is georeferenced. The
   coordinates, in project and LV95 values, are folded below. Measurements

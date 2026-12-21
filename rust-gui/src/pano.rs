@@ -997,7 +997,8 @@ impl PanoView {
                     self.message.clear();
                 }
             }
-            if icon_button(ui, !self.points.is_empty(), false, None, "Clear").on_hover_text("Clear the measurement").clicked() {
+            if icon_button(ui, self.tool.is_some() || !self.points.is_empty(), false, None, "Clear").on_hover_text("Clear the measurement and put the tool away").clicked() {
+                self.tool = None;
                 self.points.clear();
                 self.message.clear();
             }
