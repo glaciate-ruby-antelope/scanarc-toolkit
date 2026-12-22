@@ -111,5 +111,8 @@ panoViewer's own CLAUDE.md holds the long history behind the rules below.
 - The page (`resources/web`) is plain scripts, no ES modules: browsers block
   modules over `file://`. three.js r160 is the last version with a classic
   build. The bundle must be served over HTTP(S).
+- The export removes all comments from index.html and viewer.js
+  (`pano::strip_comments`); the sources keep theirs. three.js is copied
+  unchanged: its MIT licence needs the notice at the top.
 - Range data travels as 8-bit RGBA PNGs (R high byte, G low byte): a browser
   canvas only reads 8 bits per channel.

@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::commands::CmdError;
-use crate::pano::{login_pdf, project::ScreenshotNamer, source, web_export};
+use crate::pano::{login_pdf, project::ScreenshotNamer, source, strip_comments, web_export};
 
 type R<T> = Result<T, CmdError>;
 
@@ -118,7 +118,11 @@ pub fn export_web(toml: &Path, code: &str, location: Option<&Path>) -> R<(String
     let web = crate::commands::resources_dir().join("web");
     let read = |f: &str| std::fs::read(web.join(f)).map_err(|e| err(format!("{}: {e}", web.join(f).display())));
     let (index, viewer, three) = (read("index.html")?, read("viewer.js")?, read("three.js")?);
-    let index = String::from_utf8(index).map_err(|_| err("index.html is not UTF-8"))?;
+    let text = |b: Vec<u8>, f: &str| String::from_utf8(b).map_err(|_| err(format!("{f} is not UTF-8")));
+    // the published page carries no comments; three.js stays as it is, its
+    // licence asks for the notice at the top
+    let index = strip_comments::html(&text(index, "index.html")?);
+    let viewer = strip_comments::js(&text(viewer, "viewer.js")?);
     // the browser tab tells the client's projects apart ("RUE - Pano Viewer");
     // the code is letters, digits, - and _ only (checked above)
     let index = index.replacen("<title>Pano Viewer</title>", &format!("<title>{code} - Pano Viewer</title>"), 1);
@@ -135,7 +139,7 @@ pub fn export_web(toml: &Path, code: &str, location: Option<&Path>) -> R<(String
             )
         }
     };
-    let assets = web_export::WebAssets { index_html: &index, viewer_js: &viewer, three_js: &three };
+    let assets = web_export::WebAssets { index_html: &index, viewer_js: viewer.as_bytes(), three_js: &three };
     let password = login_pdf::generate_password();
     let auth_user_file = format!("{}/{folder_name}/.htpasswd", office.web_server_path.trim_end_matches('/'));
     let url = format!("{}/{folder_name}/", office.web_url.trim_end_matches('/'));

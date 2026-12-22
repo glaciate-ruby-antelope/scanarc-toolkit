@@ -8,5 +8,6 @@ pub mod measure;
 pub mod panorama;
 pub mod project;
 pub mod source;
+mod strip_comments;
 pub mod view;
 pub mod web_export;
